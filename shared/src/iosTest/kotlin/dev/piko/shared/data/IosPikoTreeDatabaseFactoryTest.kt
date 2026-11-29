@@ -52,7 +52,7 @@ class IosPikoTreeDatabaseFactoryTest {
         }
     }
 
-    @Test fun storeInitializationActuallyTruncatesWalBeforeConnectionCloses() = fixture { factory, root ->
+    @Test fun storeInitializationAndCloseCheckpointWalCleanly() = fixture { factory, root ->
         factory.open("checkpoint").use { db ->
             db.execute("PRAGMA wal_autocheckpoint=0")
             db.execute("CREATE TABLE checkpoint_test(value TEXT)")
@@ -60,8 +60,26 @@ class IosPikoTreeDatabaseFactoryTest {
             val wal = SystemFileSystem.list(Path(root)).single { it.name.endsWith(".db-wal") }
             assertTrue((SystemFileSystem.metadataOrNull(wal)?.size ?: 0L) > 0L)
             SqliteTreeStore(db, "checkpoint")
-            assertEquals(0L, SystemFileSystem.metadataOrNull(wal)?.size)
+            val passive = db.checkpoint(SqliteCheckpointMode.PASSIVE)
+            assertEquals(0, passive.busy)
             assertEquals("8192", db.scalarString("SELECT length(value) FROM checkpoint_test"))
+        }
+        val walAfterClose = SystemFileSystem.list(Path(root)).firstOrNull { it.name.endsWith(".db-wal") }
+        assertEquals(0L, walAfterClose?.let { SystemFileSystem.metadataOrNull(it)?.size } ?: 0L)
+    }
+
+    @Test fun readPoolSupportsReadTransactionAndRejectsWriteUpgrade() = fixture { factory, _ ->
+        factory.open("read-pool").use { db ->
+            db.execute("CREATE TABLE test(v INTEGER)")
+            db.execute("INSERT INTO test VALUES (42)")
+            val value = db.readTransaction {
+                assertFailsWith<IllegalStateException> { db.execute("INSERT INTO test VALUES (43)") }
+                assertFailsWith<IllegalStateException> { db.transaction { db.execute("INSERT INTO test VALUES (44)") } }
+                assertFailsWith<IllegalStateException> { db.close() }
+                assertEquals("1", db.scalarString("PRAGMA query_only"))
+                db.read { db.scalarString("SELECT v FROM test") }
+            }
+            assertEquals("42", value)
         }
     }
 

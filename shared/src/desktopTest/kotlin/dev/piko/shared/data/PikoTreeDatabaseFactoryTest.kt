@@ -1,5 +1,7 @@
 package dev.piko.shared.data
 
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -7,8 +9,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -47,17 +49,14 @@ class PikoTreeDatabaseFactoryTest {
     fun failedInitializationAndCleanupStillReleaseFactoryLease() {
         val directory = Files.createTempDirectory("piko-init-failure").toFile()
         val executor = Executors.newSingleThreadExecutor()
-        val connection = java.lang.reflect.Proxy.newProxyInstance(
-            java.sql.Connection::class.java.classLoader, arrayOf(java.sql.Connection::class.java),
-        ) { _, method, _ ->
-            when (method.name) {
-                "close" -> error("Injected cleanup failure")
-                else -> error("Injected initialization failure")
-            }
-        } as java.sql.Connection
+        val failingConnection = object : SQLiteConnection {
+            override fun inTransaction(): Boolean = false
+            override fun prepare(sql: String): SQLiteStatement = error("Injected initialization failure")
+            override fun close(): Unit = error("Injected cleanup failure")
+        }
         try {
             val failure = assertFailsWith<IllegalStateException> {
-                DesktopPikoTreeDatabaseFactory(directory) { connection }.open("account")
+                DesktopPikoTreeDatabaseFactory(directory) { _, _ -> failingConnection }.open("account")
             }
             assertEquals("Injected cleanup failure", failure.suppressed.single().message)
             executor.submit { DesktopPikoTreeDatabaseFactory(directory).open("account").close() }.get(5, TimeUnit.SECONDS)
@@ -146,6 +145,8 @@ class PikoTreeDatabaseFactoryTest {
             database.query("PRAGMA synchronous").use { assertTrue(it.next()); assertEquals(1L, it.long(0)) }
             database.query("PRAGMA temp_store").use { assertTrue(it.next()); assertEquals(2L, it.long(0)) }
             database.query("PRAGMA busy_timeout").use { assertTrue(it.next()); assertEquals(5000L, it.long(0)) }
+            database.query("PRAGMA cache_size").use { assertTrue(it.next()); assertEquals(-16384L, it.long(0)) }
+            database.query("PRAGMA wal_autocheckpoint").use { assertTrue(it.next()); assertEquals(4000L, it.long(0)) }
         }
     }
 
@@ -212,6 +213,184 @@ class PikoTreeDatabaseFactoryTest {
             finish.countDown()
             database.close()
             executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun readersExecuteConcurrentlyWhileWriteTransactionHoldsWriterLock() = withFactory { factory ->
+        val database = factory.open("wal-concurrency")
+        database.execute("CREATE TABLE test(value INTEGER)")
+        database.execute("INSERT INTO test VALUES (1)")
+        val executor = Executors.newFixedThreadPool(2)
+        val writerHolding = CountDownLatch(1)
+        val releaseWriter = CountDownLatch(1)
+        try {
+            val writer = executor.submit<String?> {
+                database.transaction {
+                    database.execute("INSERT INTO test VALUES (2)")
+                    // Active write session reuses writer connection and sees uncommitted writes.
+                    val insideWriteRead = database.read { database.scalarString("SELECT count(*) FROM test") }
+                    writerHolding.countDown()
+                    check(releaseWriter.await(5, TimeUnit.SECONDS))
+                    insideWriteRead
+                }
+            }
+            assertTrue(writerHolding.await(5, TimeUnit.SECONDS))
+
+            // Concurrent reader slot runs immediately against WAL snapshot without blocking on writerLock.
+            val readerFuture = executor.submit<Triple<String?, String?, String?>> {
+                database.readTransaction {
+                    val count = database.scalarString("SELECT count(*) FROM test")
+                    val queryOnly = database.scalarString("PRAGMA query_only")
+                    val cacheSize = database.scalarString("PRAGMA cache_size")
+                    Triple(count, queryOnly, cacheSize)
+                }
+            }
+            val (visibleToReader, queryOnly, readerCache) = readerFuture.get(5, TimeUnit.SECONDS)
+            assertEquals("1", visibleToReader)
+            assertEquals("1", queryOnly)
+            assertEquals("-4096", readerCache)
+
+            releaseWriter.countDown()
+            assertEquals("2", writer.get(5, TimeUnit.SECONDS))
+            assertEquals("2", database.read { database.scalarString("SELECT count(*) FROM test") })
+        } finally {
+            releaseWriter.countDown()
+            database.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun nestedReadReusesSingleLeasedSlotAndForbidsWriteUpgradeOrClose() {
+        val directory = Files.createTempDirectory("piko-single-reader").toFile()
+        val file = treeDatabaseFile(directory, "single-reader")
+        val release = TreeDatabaseLeases.acquire(file)
+        val pool = PikoSqlitePool.open(
+            path = file.absolutePath,
+            config = PikoSqlitePoolConfig(readerCount = 1, writerCacheSizeKb = 8192, tempStore = "MEMORY"),
+            releaseLease = release,
+        )
+        try {
+            pool.execute("CREATE TABLE test(v INTEGER)")
+            pool.execute("INSERT INTO test VALUES (7)")
+
+            val nestedValue = pool.read {
+                assertFailsWith<IllegalStateException> { pool.execute("INSERT INTO test VALUES (8)") }
+                assertFailsWith<IllegalStateException> { pool.transaction { pool.execute("INSERT INTO test VALUES (9)") } }
+                assertFailsWith<IllegalStateException> { pool.checkpoint(SqliteCheckpointMode.PASSIVE) }
+                assertFailsWith<IllegalStateException> { pool.query("PRAGMA wal_checkpoint(PASSIVE)") }
+                assertFailsWith<IllegalStateException> { pool.close() }
+                // Re-entrant read and readTransaction must reuse the same single ReaderSlot without deadlocking.
+                pool.read {
+                    pool.readTransaction {
+                        pool.scalarString("SELECT v FROM test")
+                    }
+                }
+            }
+            assertEquals("7", nestedValue)
+
+            pool.transaction {
+                assertFailsWith<IllegalStateException> { pool.close() }
+            }
+        } finally {
+            pool.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun closeWaitsForActiveReaderOnOtherThreadAndTruncatesWal() = withFactory { factory ->
+        val database = factory.open("reader-drain")
+        database.execute("CREATE TABLE test(value TEXT)")
+        database.execute("INSERT INTO test VALUES (?)", listOf("x".repeat(8192)))
+        val executor = Executors.newFixedThreadPool(2)
+        val readerInside = CountDownLatch(1)
+        val releaseReader = CountDownLatch(1)
+        try {
+            val reader = executor.submit<String?> {
+                database.read {
+                    val value = database.scalarString("SELECT length(value) FROM test")
+                    readerInside.countDown()
+                    check(releaseReader.await(5, TimeUnit.SECONDS))
+                    value
+                }
+            }
+            assertTrue(readerInside.await(5, TimeUnit.SECONDS))
+            val closing = executor.submit { database.close() }
+            assertFailsWith<TimeoutException> { closing.get(100, TimeUnit.MILLISECONDS) }
+            releaseReader.countDown()
+            assertEquals("8192", reader.get(5, TimeUnit.SECONDS))
+            closing.get(5, TimeUnit.SECONDS)
+
+            // Subsequent open succeeds immediately proving lease was released cleanly.
+            factory.open("reader-drain").use { reopened ->
+                assertEquals("8192", reopened.scalarString("SELECT length(value) FROM test"))
+            }
+        } finally {
+            releaseReader.countDown()
+            database.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun pinnedPreparedStatementSurvivesLruEvictionWhileCursorIsStepping() {
+        val directory = Files.createTempDirectory("piko-stmt-pin").toFile()
+        val file = treeDatabaseFile(directory, "stmt-pin")
+        val release = TreeDatabaseLeases.acquire(file)
+        val pool = PikoSqlitePool.open(
+            path = file.absolutePath,
+            config = PikoSqlitePoolConfig(readerCount = 1, writerCacheSizeKb = 8192, tempStore = "MEMORY", statementCacheSize = 2),
+            releaseLease = release,
+        )
+        try {
+            pool.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, tag TEXT)")
+            pool.transaction {
+                for (i in 1..5) {
+                    pool.execute("INSERT INTO items VALUES (?, ?)", listOf(i, "row-$i"))
+                }
+            }
+            pool.read {
+                pool.query("SELECT id, tag FROM items ORDER BY id").use { pinned ->
+                    assertTrue(pinned.next())
+                    assertEquals(1L, pinned.long(0))
+                    // Exceed statementCacheSize = 2 with distinct SQL strings to trigger LRU eviction.
+                    for (k in 1..6) {
+                        assertEquals("row-1", pool.scalarString("SELECT tag FROM items WHERE id = 1 AND $k = $k"))
+                    }
+                    // Also open a re-entrant cursor on the exact same SQL as the pinned cursor.
+                    pool.query("SELECT id, tag FROM items ORDER BY id").use { duplicate ->
+                        assertTrue(duplicate.next())
+                        assertEquals(1L, duplicate.long(0))
+                    }
+                    // Pinned cursor must continue stepping cleanly through all remaining rows.
+                    val remaining = mutableListOf<Long>()
+                    while (pinned.next()) {
+                        remaining += pinned.long(0)!!
+                    }
+                    assertEquals(listOf(2L, 3L, 4L, 5L), remaining)
+                }
+            }
+        } finally {
+            pool.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun checkpointRunsSerializedAndKeepsWalAutoCheckpointEnabled() = withFactory { factory ->
+        factory.open("checkpoint").use { database ->
+            database.execute("CREATE TABLE payload(value TEXT)")
+            database.transaction {
+                repeat(16) {
+                    database.execute("INSERT INTO payload VALUES (?)", listOf("a".repeat(2048)))
+                }
+            }
+            val result = database.checkpoint(SqliteCheckpointMode.PASSIVE)
+            assertEquals(0, result.busy)
+            assertTrue(result.checkpointedFrames <= result.logFrames)
+            assertEquals("4000", database.scalarString("PRAGMA wal_autocheckpoint"))
         }
     }
 }

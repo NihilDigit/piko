@@ -290,6 +290,13 @@ jobs:
       - name: Verify classes
         run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko/app
 
+      - name: Verify bundled SQLite JNI
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:desktopTest --tests "*BundledNativesTest*" --tests "*DesktopPikoDownloadStorageTest*" `
+            --no-daemon --no-configuration-cache --stacktrace `
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true'
+
       # SignPath 正式生产证书尚未就绪，暂时注释掉签名步骤，直接用构建出的应用目录打包
       # - name: Upload unsigned launcher
       #   id: unsigned-launcher

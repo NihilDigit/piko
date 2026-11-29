@@ -87,28 +87,26 @@ class DesktopPikoDownloadStorageTest {
 
     @Test
     fun `bundled sqlite library opens WAL database without extracting a fresh native dll`() {
-        val osName = System.getProperty("os.name") ?: ""
-        if (!osName.startsWith("Windows", ignoreCase = true)) return
-
         val sqliteDirPath = System.getProperty("piko.test.sqlite")
-        assertNotNull(sqliteDirPath, "Expected piko.test.sqlite to be set on Windows")
-        val sqliteDir = File(sqliteDirPath)
-        assertTrue(sqliteDir.resolve("sqlitejdbc.dll").isFile, "Missing bundled sqlitejdbc.dll in $sqliteDir")
+        assertNotNull(sqliteDirPath, "Expected piko.test.sqlite to be set")
+        val sqliteDir = File(sqliteDirPath).canonicalFile
+        val expectedLibName = System.mapLibraryName("sqliteJni")
+        assertTrue(sqliteDir.resolve(expectedLibName).isFile, "Missing bundled $expectedLibName in $sqliteDir")
 
         val prevResourcesDir = System.getProperty("compose.application.resources.dir")
-        val prevLibPath = System.getProperty("org.sqlite.lib.path")
-        val prevLibName = System.getProperty("org.sqlite.lib.name")
+        val prevLibPath = System.getProperty("androidx.sqlite.driver.bundled.path")
+        val prevLibName = System.getProperty("androidx.sqlite.driver.bundled.name")
         val tempDbDir = Files.createTempDirectory("piko-bundled-sqlite-test").toFile()
         try {
             System.setProperty("compose.application.resources.dir", sqliteDir.parentFile.absolutePath)
             useBundledSqlite()
-            assertEquals(sqliteDir.absolutePath, System.getProperty("org.sqlite.lib.path"))
-            assertEquals("sqlitejdbc.dll", System.getProperty("org.sqlite.lib.name"))
+            assertEquals(sqliteDir.absolutePath, System.getProperty("androidx.sqlite.driver.bundled.path"))
+            assertEquals(expectedLibName, System.getProperty("androidx.sqlite.driver.bundled.name"))
 
-            val nativesDir = PikoHome.root.resolve("cache/natives").toFile()
-            val beforeDlls = nativesDir.listFiles()
+            val tmpDir = File(System.getProperty("java.io.tmpdir"))
+            val beforeExtracted = tmpDir.listFiles()
                 ?.map { it.name }
-                ?.filter { it.endsWith("sqlitejdbc.dll", ignoreCase = true) }
+                ?.filter { it.contains("sqliteJni", ignoreCase = true) }
                 ?.toSet()
                 .orEmpty()
 
@@ -117,24 +115,37 @@ class DesktopPikoDownloadStorageTest {
                     assertTrue(cursor.next())
                     assertEquals("wal", cursor.string(0)?.lowercase())
                 }
-                db.query("SELECT 1").use { cursor ->
+                db.query("PRAGMA cache_size").use { cursor ->
                     assertTrue(cursor.next())
-                    assertEquals(1L, cursor.long(0))
+                    assertEquals(-16384L, cursor.long(0))
+                }
+                db.query("PRAGMA wal_autocheckpoint").use { cursor ->
+                    assertTrue(cursor.next())
+                    assertEquals(4000L, cursor.long(0))
+                }
+                db.read {
+                    db.query("PRAGMA query_only").use { cursor ->
+                        assertTrue(cursor.next())
+                        assertEquals(1L, cursor.long(0))
+                    }
+                    db.query("SELECT 1").use { cursor ->
+                        assertTrue(cursor.next())
+                        assertEquals(1L, cursor.long(0))
+                    }
                 }
             }
 
-            val afterDlls = nativesDir.listFiles()
+            val afterExtracted = tmpDir.listFiles()
                 ?.map { it.name }
-                ?.filter { it.endsWith("sqlitejdbc.dll", ignoreCase = true) }
+                ?.filter { it.contains("sqliteJni", ignoreCase = true) }
                 ?.toSet()
                 .orEmpty()
-            // SQLiteJDBCLoader.cleanup() 会清理之前残留的旧 DLL，因此只需断言期间没有新释放的 DLL
-            assertEquals(emptySet(), afterDlls - beforeDlls)
+            assertEquals(emptySet(), afterExtracted - beforeExtracted)
         } finally {
             tempDbDir.deleteRecursively()
             restoreProperty("compose.application.resources.dir", prevResourcesDir)
-            restoreProperty("org.sqlite.lib.path", prevLibPath)
-            restoreProperty("org.sqlite.lib.name", prevLibName)
+            restoreProperty("androidx.sqlite.driver.bundled.path", prevLibPath)
+            restoreProperty("androidx.sqlite.driver.bundled.name", prevLibName)
         }
     }
 

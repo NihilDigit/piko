@@ -115,9 +115,12 @@ fun TaskbarDownloadProgress(window: Window, downloads: DownloadService) {
             val active = tasks.values.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING }
             val total = active.sumOf { it.totalBytes }
             if (isMacOs) {
-                val percent = if (active.isEmpty() || total <= 0) null else (active.sumOf { it.downloadedBytes } * 100 / total).toInt()
-                if (percent != lastDockPercent) {
+                val percent = if (active.isEmpty() || total <= 0) null else (active.sumOf { it.downloadedBytes } * 100 / total).toInt().coerceIn(0, 100)
+                val now = System.nanoTime()
+                val boundary = percent == null || percent == 0 || percent == 100 || lastDockPercent == null || lastDockPercent == -1
+                if (percent != lastDockPercent && (boundary || now - lastUpdateNanos >= 500_000_000L)) {
                     lastDockPercent = percent
+                    lastUpdateNanos = now
                     MacOs.setDockProgress(percent)
                 }
                 return@collect

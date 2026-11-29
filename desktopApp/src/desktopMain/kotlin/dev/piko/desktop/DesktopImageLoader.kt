@@ -20,7 +20,7 @@ import okio.Path.Companion.toOkioPath
 
 private const val DESKTOP_IMAGE_DISK_CACHE_BYTES = 512L * 1024L * 1024L
 private const val DESKTOP_IMAGE_MIN_MEMORY_BYTES = 32L * 1024L * 1024L
-private const val DESKTOP_IMAGE_MAX_MEMORY_BYTES = 128L * 1024L * 1024L
+private const val DESKTOP_IMAGE_MAX_MEMORY_BYTES = 96L * 1024L * 1024L
 
 /**
  * Coil 在桌面端默认把磁盘缓存放在系统临时目录的 `coil3_disk_cache`：缩略图是网盘里的私人内容，那里不随数据根目录走，

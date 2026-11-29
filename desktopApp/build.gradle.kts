@@ -218,8 +218,8 @@ val bundledAppResources = tasks.register<Sync>("bundledAppResources") {
     // JNA 的 jnidispatch 从实际打进包里的那个 jna jar 取：原生库与 Java 端版本不一致时 JNA 拒绝载入。
     // 免得它每次启动都解压到 %TEMP%，见 BundledNatives.kt 的 useBundledJnaDispatch。只做了 Windows：
     // 别的系统未验证 JNA 在禁止解压时的查找规则，照旧解压
+    val desktopRuntimeFiles = configurations.named("desktopRuntimeClasspath").flatMap { it.elements }
     if (isWindowsHost) {
-        val desktopRuntimeFiles = configurations.named("desktopRuntimeClasspath").flatMap { it.elements }
         from(
             desktopRuntimeFiles.map { files ->
                 files.filter { Regex("""jna-[0-9][0-9.]*\.jar""").matches(it.asFile.name) }
@@ -230,16 +230,29 @@ val bundledAppResources = tasks.register<Sync>("bundledAppResources") {
             eachFile { path = "jna/$name" }
             includeEmptyDirs = false
         }
-        from(
-            desktopRuntimeFiles.map { files ->
-                files.filter { Regex("""sqlite-jdbc-[0-9][0-9.]*\.jar""").matches(it.asFile.name) }
-                    .map { archiveOps.zipTree(it.asFile) }
-            },
-        ) {
-            include("org/sqlite/native/Windows/${if (hostArch == "arm64") "aarch64" else "x86_64"}/sqlitejdbc.dll")
-            eachFile { path = "sqlite/$name" }
-            includeEmptyDirs = false
-        }
+    }
+    // 桌面四架构统一将 androidx.sqlite:sqlite-bundled 的原生库（含 WoA64 自编 sqliteJni.dll）
+    // 预提取至单一规范路径 appResources/common/sqlite/，避免运行期释放临时文件，并供 Linux 规范路径 dlopen 预加载。
+    val sqliteJarRegex = if (isWindowsHost && hostArch == "arm64") {
+        Regex("""sqlite-woa64.*\.jar""")
+    } else {
+        Regex("""sqlite-bundled-jvm-[0-9].*\.jar""")
+    }
+    val sqliteNativeEntry = when {
+        isWindowsHost && hostArch == "arm64" -> "natives/windows_arm64/sqliteJni.dll"
+        isWindowsHost -> "natives/windows_x64/sqliteJni.dll"
+        isMacHost -> "natives/osx_arm64/libsqliteJni.dylib"
+        else -> "natives/linux_$hostArch/libsqliteJni.so"
+    }
+    from(
+        desktopRuntimeFiles.map { files ->
+            files.filter { sqliteJarRegex.matches(it.asFile.name) }
+                .map { archiveOps.zipTree(it.asFile) }
+        },
+    ) {
+        include(sqliteNativeEntry)
+        eachFile { path = "sqlite/$name" }
+        includeEmptyDirs = false
     }
     // Toast 的 AUMID 登记要一个磁盘上的图标文件，exe 里内嵌的那份用不上；.torrent 关联另用独立文档图标
     from("src/desktopMain/resources/app-icon.png")
@@ -296,6 +309,16 @@ val desktopPackageVersion = releaseVersion.getOrElse("1.0.0")
 // LinuxDesktop.setWmClass 经反射改 XToolkit 的字段，要开这个包。只在 Linux 上加：别的系统的 JDK
 // 没有这个包，启动时会打一行警告
 val linuxJvmArgs = if (isLinuxHost) listOf("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED") else emptyList()
+// 桌面端统一堆与直接缓冲区水位：兼顾 20 万文件搜索/查重峰值与 8-16 GB 机器常驻内存收敛，
+// 并启用 G1 周期 GC 在空闲时归还多余物理页（不影响 Zsync 使用的 MappedByteBuffer）。
+val desktopMemoryJvmArgs = listOf(
+    "-Xmx1536m",
+    "-XX:MaxDirectMemorySize=256m",
+    "-Djdk.nio.maxCachedBufferSize=262144",
+    "-XX:MaxHeapFreeRatio=35",
+    "-XX:MinHeapFreeRatio=15",
+    "-XX:G1PeriodicGCInterval=60000",
+)
 
 composeCompiler {
     stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose-stability.conf"))
@@ -316,6 +339,7 @@ compose.desktop {
         // Skiko FrameWatcher 在连续出帧期间每 30 秒主动调 System.gc() 催收原生 Skia 对象；
         // 默认触发整堆 STW G1Full（约 50ms 停顿），改为并发收集周期避免长停顿。
         jvmArgs += "-XX:+ExplicitGCInvokesConcurrent"
+        jvmArgs += desktopMemoryJvmArgs
         // 应用内更新据此在 Windows Installer 的登记里认出自己是不是 MSI 装的，见 DesktopAppUpdater
         jvmArgs += "-Dpiko.upgrade-code=$msiUpgradeUuid"
         if (shellId != "Piko") jvmArgs += "-Dpiko.shell-id=$shellId"
@@ -352,9 +376,9 @@ compose.desktop {
         }
         nativeDistributions {
             appResourcesRootDir = layout.buildDirectory.dir("appResources")
-            // Compose 默认的 jlink 模块集之外补 jdk.unsupported（sun.misc.Unsafe）与 java.sql（桌面端 sqlite-jdbc）。
+            // Compose 默认的 jlink 模块集之外补 jdk.unsupported（sun.misc.Unsafe）；桌面 SQLite 已切换至 sqlite-bundled，无需 java.sql。
             // suggestRuntimeModules 还列了 java.instrument 与 java.management，只有协程调试代理用到
-            modules("jdk.unsupported", "java.sql")
+            modules("jdk.unsupported")
             // MSI 安装器：开始菜单快捷方式、按用户安装（magnet 协议与 Toast 的 AUMID 都登记在 HKCU），
             // 并自带 JDK 25 运行时（FFM 原生调用与 AOT 缓存都要求）。
             // packageVersion 与 release tag（vMAJOR.MINOR.PATCH）对齐，CI 打包时可覆写：
@@ -458,12 +482,12 @@ tasks.withType<Test>().configureEach {
     jvmArgs(linuxJvmArgs)
     // 播放冒烟读仓库里的样片，路径由这里给出，不依赖测试进程的工作目录
     systemProperty("piko.testdata", testdataMediaDir)
-    // 差分还原的用例载入与安装包同一份 libzstd：release.yml 在 arm64 的打包机上也跑这些测试，验的就是那一份
+    // 差分还原与随包 SQLite 用例载入与安装包同一份原生库：release.yml 在 arm64 的打包机上也跑这些测试，验的就是那一份
+    dependsOn(bundledAppResources)
+    val resourcesDir = bundledAppResourcesDir.get().asFile
+    systemProperty("piko.test.sqlite", resourcesDir.resolve("sqlite").absolutePath)
     if (isWindowsHost) {
-        dependsOn(bundledAppResources)
-        val resourcesDir = bundledAppResourcesDir.get().asFile
         systemProperty("piko.test.zstd", resourcesDir.resolve("zstd").absolutePath)
-        systemProperty("piko.test.sqlite", resourcesDir.resolve("sqlite").absolutePath)
     }
 }
 tasks.withType<JavaExec>().configureEach {
@@ -872,6 +896,7 @@ tasks.register<WriteDevLaunchArgsTask>("prepareDevLaunch") {
         buildList {
             add("--enable-native-access=ALL-UNNAMED")
             add("-XX:+ExplicitGCInvokesConcurrent")
+            addAll(desktopMemoryJvmArgs)
             addAll(linuxJvmArgs)
             add("-Dcompose.application.resources.dir=" + bundledAppResourcesDir.get().asFile.absolutePath)
             add("-Dpiko.home=" + devHomeDir.path)
@@ -892,6 +917,7 @@ project.afterEvaluate {
     tasks.named<JavaExec>("run") {
         jvmArgs("--enable-native-access=ALL-UNNAMED")
         jvmArgs("-XX:+ExplicitGCInvokesConcurrent")
+        jvmArgs(desktopMemoryJvmArgs)
         jvmArgs(linuxJvmArgs)
         // 开发版的数据放在 ~/.piko-dev，与安装版的 ~/.piko 分开，见 PikoHome。不放进 build 目录：clean 一次就要重新登录
         jvmArgs("-Dpiko.home=" + devHomeDir.path)
@@ -910,6 +936,7 @@ project.afterEvaluate {
             }
             jvmArgs("--enable-native-access=ALL-UNNAMED")
             jvmArgs("-XX:+ExplicitGCInvokesConcurrent")
+            jvmArgs(desktopMemoryJvmArgs)
             jvmArgs(linuxJvmArgs)
             jvmArgs("-Dcompose.application.resources.dir=" + bundledAppResourcesDir.get().asFile.absolutePath)
             jvmArgs("-Dpiko.home=" + devHomeDir.path)

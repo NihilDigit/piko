@@ -330,12 +330,12 @@ class DesktopPikoPlatform(
 
     override val localFiles: LocalFileActions = object : LocalFileActions {
         override fun thumbnailModel(path: String): Any? {
-            val file = if (path.startsWith("file:", ignoreCase = true)) {
+            if (path.isBlank()) return null
+            return if (path.startsWith("file:", ignoreCase = true)) {
                 runCatching { File(java.net.URI(path)) }.getOrNull()
             } else {
                 File(path)
             }
-            return file?.takeIf { it.exists() }
         }
 
         override fun exists(path: String): Boolean = File(path).exists()

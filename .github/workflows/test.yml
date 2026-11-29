@@ -126,7 +126,7 @@ jobs:
                   flags["ios"] = True
               elif f.startswith(("app/", "shared/src/androidMain/")) or is_ui_platform_src(f, "androidMain"):
                   flags["android"] = True
-              elif f.startswith("desktopApp/"):
+              elif f.startswith(("desktopApp/", "sqlite-woa64/")):
                   flags["jvm"] = True
                   flags["desktop_unit"] = True
               elif f.startswith("shared/src/desktopMain/"):
@@ -254,6 +254,40 @@ jobs:
             desktopApp/build/reports/tests-attempt1
           if-no-files-found: ignore
           retention-days: 7
+
+  # Windows ARM64 上验证 :sqlite-woa64 原生编译产物与 sqlite-bundled JNI 加载及 WAL 连接池
+  desktop-unit-arm64:
+    needs: [changes]
+    if: needs.changes.outputs.desktop_unit == 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/checkout@v5
+        if: format('{0}', inputs.sdk-main) != 'false'
+        with:
+          repository: NihilDigit/pikpak-kotlin
+          path: pikpak-kotlin
+
+      - name: Build against the SDK source
+        if: format('{0}', inputs.sdk-main) != 'false'
+        shell: bash
+        run: echo "pikpak.sdk.dir=pikpak-kotlin" >> local.properties
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Verify bundled SQLite on Windows ARM64
+        shell: pwsh
+        run: |
+          .\gradlew.bat :shared:desktopTest --tests "*PikoTreeDatabaseFactoryTest*" `
+            :desktopApp:desktopTest --tests "*BundledNativesTest*" --tests "*DesktopPikoDownloadStorageTest*" `
+            --stacktrace
 
   # 凭据存进钥匙串的行为（-U 覆盖、-i 的行长上限、锁着时的退出码）只能在真实的 macOS 上验
   macos-keychain:

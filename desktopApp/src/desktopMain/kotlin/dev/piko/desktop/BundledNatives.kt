@@ -2,10 +2,21 @@ package dev.piko.desktop
 
 import dev.piko.shared.log.PikoLog
 import java.io.File
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout.ADDRESS
+import java.lang.foreign.ValueLayout.JAVA_INT
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.openani.mediamp.mpv.MpvMediampPlayer
+
+private const val LINUX_RTLD_NOW_GLOBAL = 0x0002 or 0x0100
+
+@Volatile
+private var preloadedLinuxSqliteHandle: MemorySegment? = null
 
 private val bundledResources: File?
     get() = System.getProperty("compose.application.resources.dir")?.let(::File)
@@ -24,16 +35,52 @@ internal fun useBundledJnaDispatch() {
 }
 
 /**
- * sqlite-jdbc 默认每次启动都在 tmpdir 下释放带随机 UUID 的 `sqlite-<ver>-<uuid>-sqlitejdbc.dll` 并写 `.lck` 后载入。
- * 安装包在构建期从 sqlite-jdbc jar 预提取随包 `sqlite/` 目录里的同一份 DLL，启动时指向该目录免去运行期释放。
- * 必须在首次加载 `org.sqlite.JDBC` 之前设置；资源目录里没有时（开发版、测试）沿用原有提取逻辑。
+ * 安装包在构建期将当前架构的 `androidx.sqlite:sqlite-bundled` 原生库预提取至单一规范路径
+ * `resources/sqlite/<sqliteJni>`，启动时指向该规范文件以跳过运行期临时目录解压。
+ * Linux 下赶在 AWT/Skiko/libmpv 与驱动初始化前经 Java 25 FFM 以 `RTLD_NOW | RTLD_GLOBAL`
+ * 预加载同一规范路径，防止宿主其他原生库引入的系统 `libsqlite3.so` 劫持 PLT 符号导致段错误。
  */
 internal fun useBundledSqlite() {
     val dir = bundledResources?.resolve("sqlite") ?: return
-    val libName = System.mapLibraryName("sqlitejdbc")
-    if (!dir.resolve(libName).isFile) return
-    System.setProperty("org.sqlite.lib.path", dir.absolutePath)
-    System.setProperty("org.sqlite.lib.name", libName)
+    val libName = System.mapLibraryName("sqliteJni")
+    val candidate = dir.resolve(libName)
+    if (!candidate.isFile) return
+    val canonicalFile = runCatching { candidate.canonicalFile }.getOrElse { candidate.absoluteFile }
+    System.setProperty("androidx.sqlite.driver.bundled.path", canonicalFile.parentFile.absolutePath)
+    System.setProperty("androidx.sqlite.driver.bundled.name", canonicalFile.name)
+    if (isLinux) {
+        preloadLinuxSqliteLibrary(canonicalFile.absolutePath)
+    }
+}
+
+private fun preloadLinuxSqliteLibrary(canonicalPath: String) {
+    if (preloadedLinuxSqliteHandle != null) return
+    runCatching {
+        val linker = Linker.nativeLinker()
+        val lookup = linker.defaultLookup()
+        val dlopenSym = lookup.find("dlopen").orElse(null) ?: run {
+            PikoLog.w("SQLite", "POSIX dlopen symbol unavailable; skipping RTLD_NOW|RTLD_GLOBAL preload")
+            return
+        }
+        val dlerrorSym = lookup.find("dlerror").orElse(null)
+        val dlopen = linker.downcallHandle(dlopenSym, FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT))
+        val dlerror = dlerrorSym?.let { linker.downcallHandle(it, FunctionDescriptor.of(ADDRESS)) }
+        Arena.ofConfined().use { arena ->
+            val pathSeg = arena.allocateFrom(canonicalPath)
+            val handle = dlopen.invokeExact(pathSeg, LINUX_RTLD_NOW_GLOBAL) as MemorySegment
+            if (handle == MemorySegment.NULL) {
+                val errMsg = dlerror?.let {
+                    val ptr = it.invokeExact() as MemorySegment
+                    if (ptr == MemorySegment.NULL) null else ptr.reinterpret(4096).getString(0)
+                }
+                PikoLog.w("SQLite", "Failed to preload $canonicalPath via dlopen(RTLD_NOW|RTLD_GLOBAL): ${errMsg ?: "unknown error"}")
+            } else {
+                preloadedLinuxSqliteHandle = handle
+            }
+        }
+    }.onFailure { err ->
+        PikoLog.w("SQLite", "Exception while preloading bundled SQLite library $canonicalPath on Linux", err)
+    }
 }
 
 /**

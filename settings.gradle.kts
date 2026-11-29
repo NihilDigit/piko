@@ -48,6 +48,7 @@ if (enableAndroid) {
     include(":app")
 }
 include(":shared")
+include(":sqlite-woa64")
 include(":ui-core")
 include(":ui-drive")
 include(":ui-player")
