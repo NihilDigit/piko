@@ -72,21 +72,44 @@ data class PlaybackCacheItem(
  * - 仅由播放器写入的持久化分块经 `.pplay` 记录访问时间戳与块位图，关闭播放后保留在盘上供重播与 ABR 复用，
  *   并受 [PikoCacheManager] 统一容量上限与 TTL 策略约束。
  */
-class PikoFileCachePool(
+class PikoFileCachePool internal constructor(
     private val scope: CoroutineScope,
     private val nowMillis: () -> Long,
     private val target: suspend (name: String) -> String,
+    private val storeFactory: (path: String, key: String, size: Long, scope: CoroutineScope, durable: Boolean) -> PersistentFileStore,
 ) {
     constructor(
         scope: CoroutineScope,
+        nowMillis: () -> Long,
         target: suspend (name: String) -> String,
-    ) : this(scope, { Clock.System.now().toEpochMilliseconds() }, target)
+    ) : this(scope, nowMillis, target, ::persistentFileStore)
+
+    constructor(
+        scope: CoroutineScope,
+        target: suspend (name: String) -> String,
+    ) : this(scope, { Clock.System.now().toEpochMilliseconds() }, target, ::persistentFileStore)
+
     private val lock = Mutex()
     private val entries = mutableMapOf<String, Entry>()
     private val diskReaders = mutableMapOf<String, DiskReader>()
+    private val closing = mutableMapOf<String, ClosingGate>()
+    private var poolClosed = false
     private val paths = MutableStateFlow<Map<String, String>>(emptyMap())
     private val owners = mutableMapOf<String, MutableSet<String>>()
     private val cleanupScope = CoroutineScope(scope.coroutineContext.minusKey(Job) + SupervisorJob())
+
+    private class ClosingGate(
+        val path: String,
+        val done: CompletableDeferred<Unit> = CompletableDeferred(),
+        val heldBytes: Long = 0L,
+        val deliveredBytes: Long = 0L,
+        val exposeInSnapshot: Boolean = false,
+    )
+
+    private sealed interface GateStep<out T> {
+        data class Wait(val gate: CompletableDeferred<Unit>) : GateStep<Nothing>
+        data class Ready<T>(val value: T) : GateStep<T>
+    }
 
     private class DiskReader(
         val key: String,
@@ -97,45 +120,135 @@ class PikoFileCachePool(
     )
 
     private fun activePathsLocked(): Set<String> {
-        if (entries.isEmpty() && diskReaders.isEmpty()) return emptySet()
-        val out = HashSet<String>(entries.size + diskReaders.size)
+        if (entries.isEmpty() && diskReaders.isEmpty() && closing.isEmpty()) return emptySet()
+        val out = HashSet<String>(entries.size + diskReaders.size + closing.size)
         for (e in entries.values) out += e.store.path
         for (r in diskReaders.values) out += r.path
+        for (g in closing.values) out += g.path
         return out
+    }
+
+    private suspend inline fun <T> withKeyGate(
+        key: String,
+        waitForDiskReader: Boolean = false,
+        crossinline block: suspend () -> T,
+    ): T {
+        while (true) {
+            val step: GateStep<T> = lock.withLock {
+                val activeClosing = closing[key]
+                if (activeClosing != null) {
+                    GateStep.Wait(activeClosing.done)
+                } else if (waitForDiskReader) {
+                    val activeReader = diskReaders[key]
+                    if (activeReader != null) {
+                        GateStep.Wait(activeReader.closed)
+                    } else {
+                        GateStep.Ready(block())
+                    }
+                } else {
+                    GateStep.Ready(block())
+                }
+            }
+            when (step) {
+                is GateStep.Wait -> step.gate.await()
+                is GateStep.Ready -> return step.value
+            }
+        }
+    }
+
+    private suspend inline fun runClosingGate(
+        key: String,
+        gate: ClosingGate,
+        crossinline block: suspend () -> Unit,
+    ) {
+        try {
+            block()
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    if (closing[key] === gate) closing.remove(key)
+                }
+                gate.done.complete(Unit)
+            }
+        }
     }
 
     init {
         scope.coroutineContext[Job]?.invokeOnCompletion {
-            cleanupScope.launch {
-                try { lock.withLock {
-                    diskReaders.values.forEach { reader ->
-                        runCatching { reader.store.close() }
+            cleanupScope.launch { close() }
+        }
+    }
+
+    suspend fun close() {
+        withContext(NonCancellable) {
+            val detachedReaders = mutableListOf<Pair<DiskReader, ClosingGate>>()
+            val detachedEntries = mutableListOf<Pair<Entry, ClosingGate>>()
+            lock.withLock {
+                poolClosed = true
+                for ((key, reader) in diskReaders) {
+                    val gate = ClosingGate(path = reader.path, exposeInSnapshot = false)
+                    closing[key] = gate
+                    detachedReaders += reader to gate
+                }
+                diskReaders.clear()
+                for ((key, entry) in entries) {
+                    val gate = ClosingGate(
+                        path = entry.store.path,
+                        heldBytes = entry.store.heldBytes.value,
+                        deliveredBytes = entry.cache.deliveredBytes,
+                        exposeInSnapshot = true,
+                    )
+                    closing[key] = gate
+                    detachedEntries += entry to gate
+                }
+                entries.clear()
+            }
+            try {
+                for ((reader, gate) in detachedReaders) {
+                    try {
+                        runClosingGate(reader.key, gate) {
+                            runCatching { reader.store.close() }
+                                .logFailure(TAG, "Failed to close disk reader on pool shutdown: cache=${fileCacheName(reader.key).take(12)}")
+                        }
+                    } finally {
                         reader.closed.complete(Unit)
                     }
-                    diskReaders.clear()
-                    entries.values.forEach { entry ->
-                        entry.cache.close()
-                        entry.handle.close()
-                        runCatching {
-                            closeOrDeleteEntryStore(entry)
-                        }.logFailure(TAG, "Failed to close/delete cache store on pool shutdown: cache=${fileCacheName(entry.key).take(12)}, retained=${entry.retained}")
+                }
+                for ((entry, gate) in detachedEntries) {
+                    runClosingGate(entry.key, gate) {
+                        runCatching { entry.cache.close() }
+                            .logFailure(TAG, "Failed to close cache on pool shutdown: cache=${fileCacheName(entry.key).take(12)}")
+                        runCatching { entry.handle.close() }
+                            .logFailure(TAG, "Failed to close file handle on pool shutdown: cache=${fileCacheName(entry.key).take(12)}")
+                        runCatching { closeOrDeleteEntryStore(entry) }
+                            .logFailure(TAG, "Failed to close/delete cache store on pool shutdown: cache=${fileCacheName(entry.key).take(12)}, retained=${entry.retained}")
                     }
-                    entries.clear()
-                } } finally { cleanupScope.cancel() }
+                }
+                while (true) {
+                    val pendingGates = lock.withLock { closing.values.map { it.done } }
+                    if (pendingGates.isEmpty()) break
+                    for (done in pendingGates) {
+                        done.await()
+                    }
+                }
+            } finally {
+                cleanupScope.cancel()
             }
         }
     }
 
     private suspend fun pathOf(key: String): String = target(fileCacheName(key))
 
-    suspend fun remember(account: String, gcid: String, size: Long, owner: String, mediaId: String? = null) = lock.withLock {
+    suspend fun remember(account: String, gcid: String, size: Long, owner: String, mediaId: String? = null) {
         val key = identity(account, gcid, size, mediaId)
         val path = pathOf(key)
-        paths.update { it + (key to path) }
-        owners.getOrPut(key) { mutableSetOf() }.add(owner)
-        entries[key]?.let {
-            it.retained = true
-            it.store.setDurable(true)
+        withKeyGate(key) {
+            paths.update { it + (key to path) }
+            owners.getOrPut(key) { mutableSetOf() }.add(owner)
+            entries[key]?.let {
+                it.retained = true
+                it.store.setDurable(true)
+            }
         }
     }
 
@@ -187,92 +300,85 @@ class PikoFileCachePool(
         qualityLabel: String = "",
     ): Lease {
         val key = identity(client.account, gcid, streamSize, mediaId)
-        while (true) {
-            val pendingDiskReader = lock.withLock {
-                val activeReader = diskReaders[key]
-                if (activeReader != null) {
-                    activeReader.closed
+        return withKeyGate(key, waitForDiskReader = true) {
+            if (poolClosed) throw CancellationException("File cache pool is closed")
+            val old = entries[key]
+            // 换号后的旧客户端不能用于新请求；旧读者会随账号切换结束。
+            if (old != null && old.client !== client) {
+                check(old.references == 0) { tr("正在切换账号，请稍后重试", "Switching account. Try again shortly", "アカウントを切り替え中です。しばらくしてから再試行してください", "계정을 전환 중입니다. 잠시 후 다시 시도해 주세요", "正在切換帳號，請稍後重試") }
+            }
+            val path = old?.store?.path ?: pathOf(key)
+            val alreadyPlaybackMarked = if (old != null) old.playbackCached else hasPlaybackMarker(path)
+            val willRetain = retained || key in paths.value || owners[key]?.isNotEmpty() == true
+            val willPlaybackCache = retainForPlayback || alreadyPlaybackMarked
+            val durable = willRetain || willPlaybackCache
+            val entry = old ?: run {
+                val store = storeFactory(path, key, streamSize, scope, durable)
+                val handle = if (detail != null) {
+                    client.fileHandle(detail, mediaId = mediaId, streamSize = streamSize, leased = leased, onRangeAttempt = ::logRangeAttempt)
                 } else {
-                    val old = entries[key]
-                    // 换号后的旧客户端不能用于新请求；旧读者会随账号切换结束。
-                    if (old != null && old.client !== client) {
-                        check(old.references == 0) { tr("正在切换账号，请稍后重试", "Switching account. Try again shortly", "アカウントを切り替え中です。しばらくしてから再試行してください", "계정을 전환 중입니다. 잠시 후 다시 시도해 주세요", "正在切換帳號，請稍後重試") }
-                    }
-                    val path = old?.store?.path ?: pathOf(key)
-                    val alreadyPlaybackMarked = if (old != null) old.playbackCached else hasPlaybackMarker(path)
-                    val willRetain = retained || key in paths.value || owners[key]?.isNotEmpty() == true
-                    val willPlaybackCache = retainForPlayback || alreadyPlaybackMarked
-                    val durable = willRetain || willPlaybackCache
-                    val entry = old ?: run {
-                        val store = persistentFileStore(path, key, streamSize, scope, durable = durable)
-                        val handle = if (detail != null) {
-                            client.fileHandle(detail, mediaId = mediaId, streamSize = streamSize, leased = leased, onRangeAttempt = ::logRangeAttempt)
-                        } else {
-                            PikPakFileHandle(
-                                client, gcid, size, name,
-                                initialFileId = fileId.takeUnless { leased }, mediaId = mediaId, parentId = parentId,
-                                leased = leased, connectionBudget = concurrency, onRangeAttempt = ::logRangeAttempt,
-                                streamSize = streamSize,
-                            )
-                        }
-                        try {
-                            Entry(
-                                key = key,
-                                client = client,
-                                handle = handle,
-                                cache = client.fileCache(
-                                    source = handle, size = streamSize, storeKey = handle.contentKey,
-                                    blockStore = store, connectionBudget = concurrency, coroutineContext = scope.coroutineContext + Dispatchers.IO,
-                                    mediaBytesPerSecond = mediaBytesPerSecond,
-                                ),
-                                store = store,
-                                retained = willRetain,
-                                playbackCached = willPlaybackCache,
-                                fileId = fileId,
-                                fileName = name,
-                                qualityLabel = qualityLabel,
-                                account = client.account,
-                            ).also { entries[key] = it }
-                        } catch (e: Throwable) {
-                            handle.close()
-                            withContext(NonCancellable) { store.close() }
-                            throw e
-                        }
-                    }
-                    if (fileId.isNotBlank()) entry.fileId = fileId
-                    if (name.isNotBlank()) entry.fileName = name
-                    if (qualityLabel.isNotBlank()) entry.qualityLabel = qualityLabel
-                    if (client.account.isNotBlank()) entry.account = client.account
-                    if (old != null && mediaBytesPerSecond != null && mediaBytesPerSecond > 0L) {
-                        entry.cache.updateMediaBytesPerSecond(mediaBytesPerSecond)
-                    }
-                    entry.references++
-                    if (willRetain) {
-                        entry.retained = true
-                        entry.store.setDurable(true)
-                    }
-                    if (willPlaybackCache) {
-                        entry.playbackCached = true
-                        entry.store.setDurable(true)
-                        touchPlaybackMarkerAccess(path, nowMillis(), entry)
-                    }
-                    if (retained) {
-                        paths.update { it + (key to entry.store.path) }
-                        owners.getOrPut(key) { mutableSetOf() }.add(owner)
-                    }
-                    return Lease(entry) { release(entry) }.also { lease ->
-                        lease.releaseInBackground = { cleanupScope.launch { lease.release() } }
-                    }
+                    PikPakFileHandle(
+                        client, gcid, size, name,
+                        initialFileId = fileId.takeUnless { leased }, mediaId = mediaId, parentId = parentId,
+                        leased = leased, connectionBudget = concurrency, onRangeAttempt = ::logRangeAttempt,
+                        streamSize = streamSize,
+                    )
+                }
+                try {
+                    Entry(
+                        key = key,
+                        client = client,
+                        handle = handle,
+                        cache = client.fileCache(
+                            source = handle, size = streamSize, storeKey = handle.contentKey,
+                            blockStore = store, connectionBudget = concurrency, coroutineContext = scope.coroutineContext + Dispatchers.IO,
+                            mediaBytesPerSecond = mediaBytesPerSecond,
+                        ),
+                        store = store,
+                        retained = willRetain,
+                        playbackCached = willPlaybackCache,
+                        fileId = fileId,
+                        fileName = name,
+                        qualityLabel = qualityLabel,
+                        account = client.account,
+                    ).also { entries[key] = it }
+                } catch (e: Throwable) {
+                    handle.close()
+                    withContext(NonCancellable) { store.close() }
+                    throw e
                 }
             }
-            pendingDiskReader.await()
+            if (fileId.isNotBlank()) entry.fileId = fileId
+            if (name.isNotBlank()) entry.fileName = name
+            if (qualityLabel.isNotBlank()) entry.qualityLabel = qualityLabel
+            if (client.account.isNotBlank()) entry.account = client.account
+            if (old != null && mediaBytesPerSecond != null && mediaBytesPerSecond > 0L) {
+                entry.cache.updateMediaBytesPerSecond(mediaBytesPerSecond)
+            }
+            entry.references++
+            if (willRetain) {
+                entry.retained = true
+                entry.store.setDurable(true)
+            }
+            if (willPlaybackCache) {
+                entry.playbackCached = true
+                entry.store.setDurable(true)
+                touchPlaybackMarkerAccess(path, nowMillis(), entry)
+            }
+            if (retained) {
+                paths.update { it + (key to entry.store.path) }
+                owners.getOrPut(key) { mutableSetOf() }.add(owner)
+            }
+            Lease(entry) { release(entry) }.also { lease ->
+                lease.releaseInBackground = { cleanupScope.launch { lease.release() } }
+            }
         }
     }
 
     suspend fun progress(account: String, gcid: String, size: Long, mediaId: String? = null): Long {
         val key = identity(account, gcid, size, mediaId)
-        return lock.withLock { entries[key]?.store?.heldBytes?.value }
-            ?: persistedFileBytes(pathOf(key), key, size)
+        val activeHeld = withKeyGate(key) { entries[key]?.store?.heldBytes?.value }
+        return activeHeld ?: persistedFileBytes(pathOf(key), key, size)
     }
 
     /**
@@ -290,7 +396,7 @@ class PikoFileCachePool(
     ): CachedRenditionInfo {
         if (gcid.isBlank() || totalBytes <= 0L) return CachedRenditionInfo(totalBytes = totalBytes.coerceAtLeast(0L))
         val key = identity(account, gcid, totalBytes, mediaId)
-        val pinnedEntry = lock.withLock {
+        val pinnedEntry = withKeyGate(key) {
             entries[key]?.also { it.references++ }
         }
         if (pinnedEntry != null) {
@@ -363,7 +469,7 @@ class PikoFileCachePool(
         val start = offset
         val end = offset + effectiveLen - 1L
 
-        val pinnedEntry = lock.withLock {
+        val pinnedEntry = withKeyGate(key) {
             entries[key]?.also { it.references++ }
         }
         if (pinnedEntry != null) {
@@ -380,11 +486,12 @@ class PikoFileCachePool(
             if (marker.totalBytes != totalBytes || !marker.isRangeCached(start, effectiveLen.toLong())) {
                 return@withContext null
             }
-            // 通过同一把 lock 协调单路径唯一 PersistentFileStore 租约：
-            // 优先复用并发刚打开的 Entry 或共享 DiskReader，绝不脱离管理表重复打开底层文件通道。
+            // 通过统一的按 key 门控协议协调单路径唯一 PersistentFileStore 租约：
+            // 等待在途关闭完成后再复用并发刚打开的 Entry 或共享 DiskReader，绝不脱离管理表重复打开底层文件通道。
             var racedEntry: Entry? = null
             var reader: DiskReader? = null
-            lock.withLock {
+            withKeyGate(key) {
+                if (poolClosed) return@withKeyGate
                 val existingEntry = entries[key]
                 if (existingEntry != null) {
                     existingEntry.references++
@@ -395,7 +502,7 @@ class PikoFileCachePool(
                         existingReader.references++
                         reader = existingReader
                     } else if (SystemFileSystem.exists(Path(path))) {
-                        val store = persistentFileStore(path, key, totalBytes, cleanupScope, durable = false)
+                        val store = storeFactory(path, key, totalBytes, cleanupScope, false)
                         val created = DiskReader(key = key, path = path, store = store, references = 1)
                         diskReaders[key] = created
                         reader = created
@@ -418,13 +525,21 @@ class PikoFileCachePool(
         }
     }
 
-    private suspend fun releaseDiskReader(reader: DiskReader) = lock.withLock {
-        if (diskReaders[reader.key] !== reader) return@withLock
-        reader.references--
-        if (reader.references != 0) return@withLock
-        diskReaders.remove(reader.key)
+    private suspend fun releaseDiskReader(reader: DiskReader) {
+        val gate = lock.withLock {
+            if (diskReaders[reader.key] !== reader) return
+            reader.references--
+            if (reader.references != 0) return
+            diskReaders.remove(reader.key)
+            ClosingGate(path = reader.path, exposeInSnapshot = false).also { closing[reader.key] = it }
+        }
         try {
-            runCatching { reader.store.close() }
+            runClosingGate(reader.key, gate) {
+                withContext(NonCancellable) {
+                    runCatching { reader.store.close() }
+                        .logFailure(TAG, "Failed to close disk reader cache store: cache=${fileCacheName(reader.key).take(12)}")
+                }
+            }
         } finally {
             reader.closed.complete(Unit)
         }
@@ -460,7 +575,17 @@ class PikoFileCachePool(
 
     /** 按 [identity] 分组。 */
     suspend fun progressSnapshot(): Map<String, Snapshot> = lock.withLock {
-        entries.values.associate { it.key to Snapshot(it.store.heldBytes.value, it.cache.deliveredBytes) }
+        val activeEntries = this.entries
+        buildMap(activeEntries.size + closing.size) {
+            for ((key, gate) in closing) {
+                if (gate.exposeInSnapshot) {
+                    put(key, Snapshot(gate.heldBytes, gate.deliveredBytes))
+                }
+            }
+            for (entry in activeEntries.values) {
+                put(entry.key, Snapshot(entry.store.heldBytes.value, entry.cache.deliveredBytes))
+            }
+        }
     }
 
     suspend fun complete(lease: Lease, owner: String) = lock.withLock {
@@ -492,27 +617,27 @@ class PikoFileCachePool(
     }
 
     private suspend fun discardKey(key: String, owner: String) {
-        while (true) {
-            val pendingReader = lock.withLock {
-                unpin(key, owner)
-                if (owners[key]?.isNotEmpty() == true) return
-                entries[key]?.let {
-                    it.retained = false
-                    it.store.setDurable(it.playbackCached)
-                    return
-                }
-                val activeReader = diskReaders[key]
-                if (activeReader != null) {
-                    activeReader.closed
-                } else {
-                    val path = pathOf(key)
-                    if (!hasPlaybackMarker(path)) {
-                        deleteCacheFiles(path)
-                    }
-                    return
+        val resolvedPath = pathOf(key)
+        val stillOwned = lock.withLock {
+            unpin(key, owner)
+            owners[key]?.isNotEmpty() == true
+        }
+        if (stillOwned) return
+        val deleteGate = withKeyGate(key, waitForDiskReader = true) {
+            if (owners[key]?.isNotEmpty() == true) return@withKeyGate null
+            entries[key]?.let {
+                it.retained = false
+                it.store.setDurable(it.playbackCached)
+                return@withKeyGate null
+            }
+            ClosingGate(path = resolvedPath, exposeInSnapshot = false).also { closing[key] = it }
+        } ?: return
+        runClosingGate(key, deleteGate) {
+            withContext(Dispatchers.IO) {
+                if (!hasPlaybackMarker(resolvedPath)) {
+                    deleteCacheFiles(resolvedPath)
                 }
             }
-            pendingReader.await()
         }
     }
 
@@ -863,16 +988,39 @@ class PikoFileCachePool(
         ) = this@PikoFileCachePool.backfillPlaybackMetadata(cachePath, fileId, fileName, qualityLabel, account)
     }
 
-    private suspend fun release(entry: Entry) = lock.withLock {
-        if (entries[entry.key] !== entry) return@withLock
-        entry.references--
-        if (entry.references != 0) return@withLock
-        entry.cache.close()
-        entry.handle.close()
-        try {
-            closeOrDeleteEntryStore(entry)
-        } finally {
-            if (entries[entry.key] === entry) entries.remove(entry.key)
+    private suspend fun release(entry: Entry) {
+        val gate = lock.withLock {
+            if (entries[entry.key] !== entry) return
+            entry.references--
+            if (entry.references != 0) return
+            entries.remove(entry.key)
+            ClosingGate(
+                path = entry.store.path,
+                heldBytes = entry.store.heldBytes.value,
+                deliveredBytes = entry.cache.deliveredBytes,
+                exposeInSnapshot = true,
+            ).also { closing[entry.key] = it }
+        }
+        runClosingGate(entry.key, gate) {
+            withContext(NonCancellable) {
+                var firstError: Throwable? = null
+                try {
+                    entry.cache.close()
+                } catch (e: Throwable) {
+                    firstError = e
+                }
+                try {
+                    entry.handle.close()
+                } catch (e: Throwable) {
+                    if (firstError == null) firstError = e else firstError.addSuppressed(e)
+                }
+                try {
+                    closeOrDeleteEntryStore(entry)
+                } catch (e: Throwable) {
+                    if (firstError == null) firstError = e else firstError.addSuppressed(e)
+                }
+                if (firstError != null) throw firstError
+            }
         }
     }
 

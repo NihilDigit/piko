@@ -108,12 +108,12 @@ class PikoMemoryGovernor(
             availableBytes = (maxBytes - usedBytes).coerceAtLeast(0)
             val ratio = usedBytes.toDouble() / maxBytes
             when {
-                ratio >= 0.95 -> {
+                ratio >= 0.90 -> {
                     if (++criticalSamples >= 2) pressure = MemoryPolicy.Critical
                     else if (pressure == MemoryPolicy.Normal) pressure = MemoryPolicy.Constrained
                     lowSamples = 0
                 }
-                ratio >= 0.85 -> {
+                ratio >= 0.80 -> {
                     if (pressure == MemoryPolicy.Normal) pressure = MemoryPolicy.Constrained
                     lowSamples = 0
                     criticalSamples = 0

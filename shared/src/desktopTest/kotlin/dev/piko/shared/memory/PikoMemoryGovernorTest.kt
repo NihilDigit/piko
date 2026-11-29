@@ -108,4 +108,31 @@ class PikoMemoryGovernorTest {
         assertEquals(8L, MemoryPolicy.Constrained.cacheBudget(16))
         assertEquals(4L, MemoryPolicy.Background.cacheBudget(16))
     }
+
+    @Test
+    fun tightenedThresholdsTriggerAt80And90AndRecoverAt65() {
+        val governor = PikoMemoryGovernor()
+        governor.onHeapSample(79, 100)
+        assertEquals(MemoryPolicy.Normal, governor.policy.value)
+
+        governor.onHeapSample(80, 100)
+        assertEquals(MemoryPolicy.Constrained, governor.policy.value)
+
+        governor.onHeapSample(89, 100)
+        assertEquals(MemoryPolicy.Constrained, governor.policy.value)
+
+        governor.onHeapSample(90, 100)
+        assertEquals(MemoryPolicy.Constrained, governor.policy.value)
+        governor.onHeapSample(90, 100)
+        assertEquals(MemoryPolicy.Critical, governor.policy.value)
+
+        repeat(3) { governor.onHeapSample(66, 100) }
+        assertEquals(MemoryPolicy.Critical, governor.policy.value)
+
+        repeat(3) { governor.onHeapSample(65, 100) }
+        assertEquals(MemoryPolicy.Constrained, governor.policy.value)
+
+        repeat(3) { governor.onHeapSample(65, 100) }
+        assertEquals(MemoryPolicy.Normal, governor.policy.value)
+    }
 }

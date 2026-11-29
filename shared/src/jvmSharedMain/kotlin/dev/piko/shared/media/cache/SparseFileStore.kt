@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -34,6 +35,13 @@ import java.util.zip.CRC32
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 
+enum class FileCloneOutcome { Cloned, Unsupported }
+
+object PlatformFileClone {
+    @Volatile
+    var tryClone: ((sourcePath: String, destPath: String) -> FileCloneOutcome)? = null
+}
+
 actual fun fileCacheName(key: String): String = MessageDigest.getInstance("SHA-256")
     .digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
@@ -41,7 +49,14 @@ actual fun persistentFileStore(path: String, key: String, size: Long, scope: Cor
     if (path.endsWith(".pack")) PackFileStore(path, key, size, scope, durable = durable)
     else SparseFileStore(path, key, size, scope, durable = durable)
 
-actual suspend fun copyCachedFile(source: String, destination: String) = withContext(Dispatchers.IO) {
+actual suspend fun copyCachedFile(source: String, destination: String) =
+    exportCachedFile(source = source, destination = destination, expectedCloneSize = null)
+
+private suspend fun exportCachedFile(
+    source: String,
+    destination: String,
+    expectedCloneSize: Long?,
+) = withContext(Dispatchers.IO) {
     val from = File(source)
     val to = File(destination)
     if (from.canonicalPath != to.canonicalPath) {
@@ -53,31 +68,55 @@ actual suspend fun copyCachedFile(source: String, destination: String) = withCon
         val staging = File(to.parentFile, stagingName)
         var moved = false
         try {
-            FileInputStream(from).channel.use { input ->
-                FileChannel.open(staging.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
-                    val total = input.size()
-                    var offset = 0L
-                    var fallbackBuffer: ByteBuffer? = null
-                    while (offset < total) {
-                        coroutineContext.ensureActive()
-                        val chunk = minOf(COPY_CHUNK_BYTES, total - offset)
-                        val transferred = input.transferTo(offset, chunk, output)
-                        if (transferred > 0L) {
-                            offset += transferred
-                        } else {
-                            val buffer = fallbackBuffer ?: ByteBuffer.allocateDirect(64 * 1024).also { fallbackBuffer = it }
-                            buffer.clear()
-                            buffer.limit(minOf(buffer.capacity().toLong(), total - offset).toInt())
-                            val read = input.read(buffer, offset)
-                            if (read < 0) break
-                            buffer.flip()
-                            while (buffer.hasRemaining()) {
-                                output.write(buffer)
-                            }
-                            offset += read
+            var cloned = false
+            val cloneHook = if (expectedCloneSize != null) PlatformFileClone.tryClone else null
+            if (cloneHook != null) {
+                coroutineContext.ensureActive()
+                when (cloneHook(from.path, staging.path)) {
+                    FileCloneOutcome.Cloned -> {
+                        val clonedLength = staging.length()
+                        if (!staging.isFile || clonedLength != expectedCloneSize) {
+                            throw IOException(
+                                "Cloned cache export size mismatch: expected=$expectedCloneSize, actual=$clonedLength",
+                            )
                         }
+                        FileChannel.open(staging.toPath(), StandardOpenOption.WRITE).use { output ->
+                            output.force(true)
+                        }
+                        cloned = true
                     }
-                    output.force(true)
+                    FileCloneOutcome.Unsupported -> {
+                        if (staging.exists()) staging.delete()
+                    }
+                }
+            }
+            if (!cloned) {
+                FileInputStream(from).channel.use { input ->
+                    FileChannel.open(staging.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                        val total = input.size()
+                        var offset = 0L
+                        var fallbackBuffer: ByteBuffer? = null
+                        while (offset < total) {
+                            coroutineContext.ensureActive()
+                            val chunk = minOf(COPY_CHUNK_BYTES, total - offset)
+                            val transferred = input.transferTo(offset, chunk, output)
+                            if (transferred > 0L) {
+                                offset += transferred
+                            } else {
+                                val buffer = fallbackBuffer ?: ByteBuffer.allocateDirect(64 * 1024).also { fallbackBuffer = it }
+                                buffer.clear()
+                                buffer.limit(minOf(buffer.capacity().toLong(), total - offset).toInt())
+                                val read = input.read(buffer, offset)
+                                if (read < 0) break
+                                buffer.flip()
+                                while (buffer.hasRemaining()) {
+                                    output.write(buffer)
+                                }
+                                offset += read
+                            }
+                        }
+                        output.force(true)
+                    }
                 }
             }
             coroutineContext.ensureActive()
@@ -142,6 +181,7 @@ private const val SLOT_ALIGNMENT_BYTES = 4096
 private const val MAGIC_V1 = 0x50494b31
 private const val MAGIC_V2 = 0x50494b32
 private const val TAG = "SparseCache"
+private const val PERIODIC_FLUSH_INTERVAL_MS = 15_000L
 private const val FLUSH_WARN_INTERVAL_NANOS = 60_000_000_000L
 
 /** 数据同步成功后才发布位图；使用双槽乒乓直写 .blocks，避免定期写临时文件再原子覆盖。 */
@@ -186,7 +226,7 @@ internal class SparseFileStore(
 
     private val persistence = scope.launch(Dispatchers.IO) {
         while (true) {
-            delay(5_000)
+            delay(PERIODIC_FLUSH_INTERVAL_MS)
             if (!synchronized(lock) { isDurable && !closed }) continue
             try {
                 flushInternal(metaData = false)
@@ -288,6 +328,16 @@ internal class SparseFileStore(
             }
         }
         flush()
+    }
+
+    override suspend fun exportTo(destination: String) {
+        val expectedSize = size
+        val canClone = heldBytes.value == expectedSize && file.isFile && file.length() == expectedSize
+        exportCachedFile(
+            source = path,
+            destination = destination,
+            expectedCloneSize = expectedSize.takeIf { canClone },
+        )
     }
 
     /** 写数据前若恢复阶段发现失效或截断位图，先将裁剪后的有效位落到双槽并淘汰旧槽，防止 .data 扩长后旧位复活。 */

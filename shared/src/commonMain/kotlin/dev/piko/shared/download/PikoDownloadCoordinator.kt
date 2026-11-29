@@ -102,7 +102,7 @@ class PikoDownloadCoordinator(
         cacheStore = cacheStore,
     )
 
-    private val taskExecutor = DownloadTaskExecutor(
+    internal val taskExecutor = DownloadTaskExecutor(
         clientProvider = clientProvider,
         preferences = preferences,
         scope = scope,

@@ -367,4 +367,82 @@ class SparseFileStoreTest {
             directory.deleteRecursively()
         }
     }
+
+    @Test
+    fun `exportTo uses PlatformFileClone when complete falls back on Unsupported and cleans up on IOException`() = smoke { scope ->
+        val directory = Files.createTempDirectory("piko-clone-export").toFile()
+        val previousHook = PlatformFileClone.tryClone
+        try {
+            val size = block + 123L
+            val path = directory.resolve("complete.data").path
+            val store = SparseFileStore(path, "clone-key", size, scope)
+            val part0 = ByteArray(block) { ((it * 3 + 1) % 251).toByte() }
+            val part1 = ByteArray(123) { ((it * 11 + 7) % 251).toByte() }
+            val expected = part0 + part1
+
+            // Incomplete store must skip PlatformFileClone entirely.
+            store.write("clone-key", 0L, part0)
+            var cloneInvocations = 0
+            PlatformFileClone.tryClone = { _, _ ->
+                cloneInvocations++
+                FileCloneOutcome.Cloned
+            }
+            val partialDest = directory.resolve("partial.bin")
+            store.exportTo(partialDest.path)
+            assertEquals(0, cloneInvocations, "Incomplete sparse store must not attempt PlatformFileClone")
+
+            // Complete the store and flush.
+            store.write("clone-key", block.toLong(), part1)
+            store.flush()
+
+            // Same canonical path early return must not invoke clone hook.
+            store.exportTo(path)
+            assertEquals(0, cloneInvocations, "Same canonical path must return early without cloning")
+
+            // 1. Cloned path: receives non-existent unique .piko-export staging path, atomically replaces destination, keeps source intact.
+            val destCloned = directory.resolve("exported-cloned.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            PlatformFileClone.tryClone = { src, dst ->
+                cloneInvocations++
+                val dstFile = File(dst)
+                assertFalse(dstFile.exists(), "Staging target must not exist before clonefile")
+                assertTrue(dstFile.name.endsWith(".piko-export"), "Staging target must use .piko-export suffix")
+                Files.copy(File(src).toPath(), dstFile.toPath())
+                FileCloneOutcome.Cloned
+            }
+            store.exportTo(destCloned.path)
+            assertEquals(1, cloneInvocations)
+            assertContentEquals(expected, destCloned.readBytes())
+            assertTrue(File(path).exists(), "Non-destructive clone export must preserve source .data file")
+            assertTrue(directory.listFiles().orEmpty().none { it.name.endsWith(".piko-export") })
+
+            // 2. Unsupported path: transparently falls back to transferTo.
+            val destFallback = directory.resolve("exported-fallback.bin")
+            PlatformFileClone.tryClone = { _, _ ->
+                cloneInvocations++
+                FileCloneOutcome.Unsupported
+            }
+            store.exportTo(destFallback.path)
+            assertEquals(2, cloneInvocations)
+            assertContentEquals(expected, destFallback.readBytes())
+            assertTrue(directory.listFiles().orEmpty().none { it.name.endsWith(".piko-export") })
+
+            // 3. IOException path (e.g. ENOSPC / EACCES): propagates error and removes staging temp file.
+            val destFailed = directory.resolve("exported-failed.bin")
+            PlatformFileClone.tryClone = { _, dst ->
+                cloneInvocations++
+                File(dst).writeBytes(byteArrayOf(9, 9))
+                throw IOException("ENOSPC")
+            }
+            assertFailsWith<IOException> { store.exportTo(destFailed.path) }
+            assertEquals(3, cloneInvocations)
+            assertFalse(destFailed.exists())
+            assertTrue(directory.listFiles().orEmpty().none { it.name.endsWith(".piko-export") })
+            assertTrue(File(path).exists(), "Failed clone export must keep source .data file intact")
+
+            store.close()
+        } finally {
+            PlatformFileClone.tryClone = previousHook
+            directory.deleteRecursively()
+        }
+    }
 }
