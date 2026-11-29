@@ -484,6 +484,11 @@ class DriveWorkspace(
      */
     fun enterAccount(account: String?) {
         repository.enterAccount(account)
+        bindActivatedAccount(account)
+    }
+
+    /** 绑定已完成仓库激活的账号，避免工作区回调再次发起账号切换。 */
+    fun bindActivatedAccount(account: String?) {
         pinnedTabs.switchAccount(account)
         while (true) {
             val previous = navigationAccount.value

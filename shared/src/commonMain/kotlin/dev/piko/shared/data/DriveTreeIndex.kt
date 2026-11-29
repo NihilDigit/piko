@@ -1,6 +1,7 @@
 package dev.piko.shared.data
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.util.PikoThreadLocal
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.withPikoLock
 import dev.piko.data.repository.NaturalOrder
@@ -177,6 +178,7 @@ internal class DriveTreeIndex(
         val lastUsageBytes: Long? = null,
         val complete: Boolean = false,
         val revision: Long = 0L,
+        val storageSequence: Long = 0L,
         val contentMetadata: Map<ContentKey, ContentMetadata> = emptyMap(),
         val entryMetadata: Map<String, EntryMetadata> = emptyMap(),
         /** SQLite mode publishes only immutable folder projections, including their captured aggregates. */
@@ -440,7 +442,7 @@ internal class DriveTreeIndex(
         }
         disk?.let { store ->
             return if (closed) SortContext(state.value.revision, emptyMap(), emptyMap(), emptyMap(), emptyMap())
-            else store.sortContext(state.value, files = files, order = order)
+            else withReadState { store.sortContext(it, files = files, order = order) }
         }
         return withPikoLock(lock) { sortContextOf(state.value) }
     }
@@ -449,8 +451,27 @@ internal class DriveTreeIndex(
     fun fastSortContext(): SortContext = flow.value.sortProjection ?: sortContextOf(flow.value)
 
     /** A non-suspending scope for compound reads. Published State itself contains immutable folder projections. */
-    fun <T> withReadState(block: (State) -> T): T =
-        if (disk != null) block(state.value) else withPikoLock(lock) { block(state.value) }
+    private val readState = PikoThreadLocal<State>()
+
+    fun <T> withReadState(block: (State) -> T): T {
+        readState.get()?.let { return block(it) }
+        val store = disk ?: return withPikoLock(lock) { block(state.value) }
+        fun read(captured: State): SqliteTreeStore.SnapshotResult<T>? =
+            store.readAtSequence(captured.storageSequence) {
+                readState.set(captured)
+                try { block(captured) } finally { readState.set(null) }
+            }
+        repeat(3) {
+            val captured = state.value
+            if (closed) return block(captured)
+            read(captured)?.let { return it.value }
+        }
+        // 写入已提交但内存投影尚未发布时，等待发布完成再获取一致快照。
+        return withPikoLock(lock) {
+            if (closed) block(state.value)
+            else checkNotNull(read(state.value)) { "Tree projection does not match its database sequence" }.value
+        }
+    }
 
     fun sortContext(): SortContext = sortContextOf(flow.value)
 
@@ -468,7 +489,7 @@ internal class DriveTreeIndex(
         withContext(Dispatchers.Default) {
             disk?.let { store ->
                 if (closed) SortContext(captured.revision, emptyMap(), emptyMap(), emptyMap(), emptyMap())
-                else store.sortContext(captured, folderId)
+                else withReadState { store.sortContext(it, folderId) }
             } ?: withPikoLock(lock) { sortContextOf(captured) }
         }
     }
@@ -1325,7 +1346,7 @@ internal class DriveTreeIndex(
      * 若 [rootId] 子树在本地树中已完整且无脏目录，直接内存 $O(K)$ 汇总真实文件数与总字节数；否则返回 null 交由网络遍历兜底。
      */
     fun folderUsage(rootId: String): FolderUsage? {
-        disk?.let { return if (closed) null else it.folderUsage(rootId, state.value) }
+        disk?.let { return if (closed) null else withReadState { captured -> it.folderUsage(rootId, captured) } }
         val current = flow.value
         if (!current.complete && rootId !in current.listedFolders) return null
         if (rootId in current.dirtyFolders) return null
@@ -1368,8 +1389,7 @@ internal class DriveTreeIndex(
         val preparedQuery = prepareCjkQuery(query)
         disk?.let { store ->
             if (closed) return emptyList()
-            repeat(3) { attempt ->
-                val before = state.value
+            return withReadState { before ->
                 val entries = before.entries
                 val nodes = folderIndex.flow.value.nodes
                 val hits = ArrayList<Pair<Int, SearchHit>>()
@@ -1378,15 +1398,13 @@ internal class DriveTreeIndex(
                         resolveBreadcrumb(file, parentId, entries, nodes)?.let { hits += score to SearchHit(transformFile(file), it) }
                     }
                 }
-                if (state.value.revision == before.revision || attempt == 2) {
-                    hits.sortWith { a, b ->
+                hits.sortWith { a, b ->
                         val byScore = b.first.compareTo(a.first)
                         if (byScore != 0) byScore else if (a.second.file.isFolder != b.second.file.isFolder) {
                             if (a.second.file.isFolder) -1 else 1
                         } else NaturalOrder.compare(a.second.file.name, b.second.file.name)
                     }
-                    return hits.map { it.second }
-                }
+                hits.map { it.second }
             }
         }
         val currentEntries = flow.value.entries

@@ -10,6 +10,7 @@ import dev.piko.shared.util.PikoConditionLock
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.PikoThreadLocal
 import dev.piko.shared.util.withConditionLock
+import dev.piko.shared.util.withPikoLock
 
 internal data class PikoSqlitePoolConfig(
     val readerCount: Int,
@@ -53,7 +54,7 @@ internal object SharedBundledSqliteDriver {
  * - 显式线程局部会话状态维护单向锁序：活跃写事务内嵌套 `read`/`query` 复用写连接，
  *   活跃读槽位内嵌套 `read`/`query` 复用同一读槽位，读会话内发起写操作或事务内关闭库立即抛错。
  * - 全部 `wal_checkpoint` 操作严格在唯一写连接的 `writerLock` 内串行执行，并始终保持
- *   `wal_autocheckpoint` 开启以防止并发长读下 WAL 无界膨胀。
+ *   `wal_autocheckpoint` 开启；长读快照仍会阻止 WAL 回收，调用方应及时结束读取。
  */
 internal class PikoSqlitePool private constructor(
     private val path: String,
@@ -99,7 +100,7 @@ internal class PikoSqlitePool private constructor(
         threadSession.get() ?: ThreadSession().also { threadSession.set(it) }
 
     private fun cleanupSessionIfEmpty(session: ThreadSession) {
-        if (session.isEmpty()) threadSession.set(null)
+        if (currentSessionOrNull() === session && withConditionLock(poolLock) { session.isEmpty() }) threadSession.set(null)
     }
 
     private fun isClosingOrClosed(): Boolean = withConditionLock(poolLock) { closing || closed }
@@ -315,7 +316,7 @@ internal class PikoSqlitePool private constructor(
         }
         val activeSession = session ?: currentSession()
         val wrapped = StandaloneReaderCursor(leased, rawCursor, activeSession)
-        activeSession.standaloneCursors.add(wrapped)
+        withConditionLock(poolLock) { activeSession.standaloneCursors.add(wrapped) }
         return wrapped
     }
 
@@ -398,12 +399,11 @@ internal class PikoSqlitePool private constructor(
 
         var shouldCloseOpened = false
         val leased = withConditionLock(poolLock) {
-            openingReaders--
             if (closing || closed) {
                 shouldCloseOpened = true
-                poolLock.signalAll()
                 null
             } else {
+                openingReaders--
                 createdReaders++
                 allReaders.add(opened)
                 activeReaderLeases++
@@ -411,7 +411,14 @@ internal class PikoSqlitePool private constructor(
             }
         }
         if (shouldCloseOpened) {
-            runCatching { opened.slot.closeAll() }
+            try {
+                opened.slot.closeAll()
+            } finally {
+                withConditionLock(poolLock) {
+                    openingReaders--
+                    poolLock.signalAll()
+                }
+            }
         }
         return leased
     }
@@ -452,6 +459,9 @@ internal class PikoSqlitePool private constructor(
             check(session.readDepth == 0) { "Cannot close a tree database from inside an active read session" }
         }
 
+        // 先归还本线程游标，再等待其他关闭者，避免关闭者等待我们持有的租约。
+        withConditionLock(poolLock) { session?.standaloneCursors?.toList().orEmpty() }.forEach { it.close() }
+
         val becameCloser = withConditionLock(poolLock) {
             if (closed) return
             if (closing) {
@@ -468,18 +478,6 @@ internal class PikoSqlitePool private constructor(
         fun record(error: Throwable) {
             val prev = failure
             if (prev == null) failure = error else prev.addSuppressed(error)
-        }
-
-        // Reclaim any standalone cursors left open on the calling thread before draining other threads' leases.
-        if (session != null && session.standaloneCursors.isNotEmpty()) {
-            session.standaloneCursors.toList().forEach { cursor ->
-                try {
-                    cursor.close()
-                } catch (error: Throwable) {
-                    record(error)
-                }
-            }
-            cleanupSessionIfEmpty(session)
         }
 
         try {
@@ -515,21 +513,18 @@ internal class PikoSqlitePool private constructor(
                     record(error)
                 }
             } finally {
-                withConditionLock(poolLock) {
-                    closed = true
-                    poolLock.signalAll()
-                }
                 writerLock.unlock()
             }
         } finally {
-            withConditionLock(poolLock) {
-                closed = true
-                poolLock.signalAll()
-            }
             try {
                 releaseLeaseOnce()
             } catch (error: Throwable) {
                 record(error)
+            } finally {
+                withConditionLock(poolLock) {
+                    closed = true
+                    poolLock.signalAll()
+                }
             }
         }
 
@@ -541,18 +536,19 @@ internal class PikoSqlitePool private constructor(
         private val delegate: PikoTreeCursor,
         private val ownerSession: ThreadSession,
     ) : PikoTreeCursor {
+        private val cursorLock = PikoLock()
         private var cursorClosed = false
 
-        override fun next(): Boolean = if (cursorClosed) false else delegate.next()
+        override fun next(): Boolean = withPikoLock(cursorLock) { if (cursorClosed) false else delegate.next() }
 
-        override fun string(index: Int): String? = if (cursorClosed) null else delegate.string(index)
+        override fun string(index: Int): String? = withPikoLock(cursorLock) { if (cursorClosed) null else delegate.string(index) }
 
-        override fun long(index: Int): Long? = if (cursorClosed) null else delegate.long(index)
+        override fun long(index: Int): Long? = withPikoLock(cursorLock) { if (cursorClosed) null else delegate.long(index) }
 
-        override fun close() {
+        override fun close(): Unit = withPikoLock(cursorLock) {
             if (cursorClosed) return
             cursorClosed = true
-            ownerSession.standaloneCursors.remove(this)
+            withConditionLock(poolLock) { ownerSession.standaloneCursors.remove(this) }
             cleanupSessionIfEmpty(ownerSession)
             try {
                 delegate.close()
@@ -601,7 +597,7 @@ internal class PikoSqlitePool private constructor(
 }
 
 /**
- * 单连接准备语句缓存与游标生命周期管理器（非线程安全，调用方须持有该槽位的独占租约或 writerLock）。
+ * 单连接准备语句缓存与游标生命周期管理器，原生调用由槽位锁串行化。
  * 活跃中的语句通过 [CachedStatement.pinCount] 钉住，LRU 淘汰仅回收空闲语句，绝不释放步进中的游标语句。
  */
 internal class SqliteConnectionSlot(
@@ -614,6 +610,8 @@ internal class SqliteConnectionSlot(
         var pinCount: Int = 0,
         var retired: Boolean = false,
     )
+
+    private val accessLock = PikoLock()
 
     private val writeCache = LinkedHashMap<String, CachedStatement>()
     private val queryCache = LinkedHashMap<String, CachedStatement>()
@@ -674,6 +672,8 @@ internal class SqliteConnectionSlot(
     }
 
     fun executeRaw(sql: String, parameters: List<Any?>) {
+        accessLock.lock()
+        try {
         if (connectionClosed) return
         if (isSchemaChanging(sql)) {
             invalidateCaches()
@@ -706,10 +706,10 @@ internal class SqliteConnectionSlot(
         } else {
             val created = CachedStatement(sql, connection.prepare(sql))
             writeCache[sql] = created
-            evictIfNeeded(writeCache)
             created
         }
         entry.pinCount++
+        evictIfNeeded(writeCache)
         var healthy = false
         try {
             entry.stmt.reset()
@@ -726,9 +726,15 @@ internal class SqliteConnectionSlot(
                 runCatching { entry.stmt.close() }
             }
         }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     fun queryRaw(sql: String, parameters: List<Any?>): PikoTreeCursor {
+        accessLock.lock()
+        try {
         if (connectionClosed) return EmptyTreeCursor
         if (!isCacheableQuery(sql)) {
             return openUncachedCursor(sql, parameters)
@@ -744,10 +750,10 @@ internal class SqliteConnectionSlot(
         } else {
             val created = CachedStatement(sql, connection.prepare(sql))
             queryCache[sql] = created
-            evictIfNeeded(queryCache)
             created
         }
         entry.pinCount++
+        evictIfNeeded(queryCache)
         try {
             entry.stmt.reset()
             entry.stmt.clearBindings()
@@ -762,6 +768,10 @@ internal class SqliteConnectionSlot(
         val cursor = SlotCursor(entry.stmt, cachedEntry = entry)
         openCursors.add(cursor)
         return cursor
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     private fun openUncachedCursor(sql: String, parameters: List<Any?>): PikoTreeCursor {
@@ -778,13 +788,21 @@ internal class SqliteConnectionSlot(
     }
 
     fun scalarStringRaw(sql: String, parameters: List<Any?>): String? {
+        accessLock.lock()
+        try {
         if (connectionClosed) return null
         queryRaw(sql, parameters).use { cursor ->
             return if (cursor.next()) cursor.string(0) else null
         }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     fun runCheckpoint(mode: SqliteCheckpointMode): SqliteCheckpointResult {
+        accessLock.lock()
+        try {
         if (connectionClosed) return SqliteCheckpointResult(0, 0, 0)
         val stmt = connection.prepare("PRAGMA wal_checkpoint(${mode.sqlKeyword})")
         return try {
@@ -800,9 +818,15 @@ internal class SqliteConnectionSlot(
         } finally {
             stmt.close()
         }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     fun materializeQuery(sql: String, parameters: List<Any?>): PikoTreeCursor {
+        accessLock.lock()
+        try {
         if (connectionClosed) return EmptyTreeCursor
         val stmt = connection.prepare(sql)
         return try {
@@ -826,17 +850,29 @@ internal class SqliteConnectionSlot(
         } finally {
             stmt.close()
         }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     fun closeLeakedCursors() {
+        accessLock.lock()
+        try {
         if (openCursors.isEmpty()) return
         val snapshot = openCursors.toList()
         for (cursor in snapshot) {
             runCatching { cursor.close() }
         }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     fun closeAll() {
+        accessLock.lock()
+        try {
         if (connectionClosed) return
         connectionClosed = true
         var failure: Throwable? = null
@@ -871,6 +907,10 @@ internal class SqliteConnectionSlot(
             record(error)
         }
         failure?.let { throw it }
+    
+        } finally {
+            accessLock.unlock()
+        }
     }
 
     private inner class SlotCursor(
@@ -880,7 +920,7 @@ internal class SqliteConnectionSlot(
         private var closed = false
         private var exhausted = false
 
-        override fun next(): Boolean {
+        override fun next(): Boolean = withPikoLock(accessLock) {
             if (closed || exhausted || connectionClosed) return false
             val hasRow = stmt.step()
             if (!hasRow) exhausted = true
@@ -888,12 +928,12 @@ internal class SqliteConnectionSlot(
         }
 
         override fun string(index: Int): String? =
-            if (closed || connectionClosed || stmt.isNull(index)) null else stmt.getText(index)
+            withPikoLock(accessLock) { if (closed || connectionClosed || stmt.isNull(index)) null else stmt.getText(index) }
 
         override fun long(index: Int): Long? =
-            if (closed || connectionClosed || stmt.isNull(index)) null else stmt.getLong(index)
+            withPikoLock(accessLock) { if (closed || connectionClosed || stmt.isNull(index)) null else stmt.getLong(index) }
 
-        override fun close() {
+        override fun close(): Unit = withPikoLock(accessLock) {
             if (closed) return
             closed = true
             openCursors.remove(this)
@@ -912,6 +952,7 @@ internal class SqliteConnectionSlot(
                     if (queryCache[cachedEntry.sql] === cachedEntry) queryCache.remove(cachedEntry.sql)
                     runCatching { stmt.close() }
                 }
+                evictIfNeeded(queryCache)
             } else {
                 runCatching { stmt.close() }
             }

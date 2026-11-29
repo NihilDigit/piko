@@ -52,6 +52,44 @@ class SqliteTreeStoreV4RegressionTest {
     )
 
     @Test
+    fun laterCandidatePageUpdatesDurationOfEarlierSharedContent() = fixture { factory ->
+        val db = factory.open("shared-content-pages")
+        val index = DriveTreeIndex(database = db, ownerAccount = "shared-content-pages")
+        try {
+            val generation = index.beginCandidate()
+            index.appendCandidate(generation, listOf(folder("d"), file("a", "d", hash = "SAME")))
+            index.appendCandidate(generation, listOf(file("b", "d", hash = "SAME", params = mapOf("duration" to "12"))))
+            index.commitCandidate(generation, 2048L, 100L)
+            assertEquals("12000", db.scalarString("SELECT duration FROM tree_nodes WHERE generation=0 AND id='a'"))
+            assertEquals(24_000L, index.sortContext().subtreeStats.getValue("d").physical.durationMillis)
+        } finally {
+            index.close()
+        }
+    }
+
+    @Test
+    fun compoundReadsKeepTheirDatabaseSnapshotAndPublishedProjection() = fixture { factory ->
+        val index = DriveTreeIndex(database = factory.open("snapshot"), ownerAccount = "snapshot")
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            index.putFiles(listOf(folder("d")))
+            index.putFolderListing("d", listOf(file("a", "d", size = 10L)), complete = true)
+            index.withReadState { captured ->
+                assertEquals(10L, index.file("a")?.sizeBytes)
+                executor.submit { index.putFiles(listOf(file("a", "d", size = 20L))) }.get(5, TimeUnit.SECONDS)
+                assertEquals(10L, index.file("a")?.sizeBytes)
+                index.withReadState { nested -> assertEquals(captured.revision, nested.revision) }
+                assertEquals(10L, index.folderUsage("d")?.bytes)
+            }
+            assertEquals(20L, index.file("a")?.sizeBytes)
+            assertEquals(20L, index.folderUsage("d")?.bytes)
+        } finally {
+            executor.shutdownNow()
+            index.close()
+        }
+    }
+
+    @Test
     fun inPlaceV3ToV4MigrationMigratesResumableCandidateReplacesLegacyIndexesAndPreservesData() = fixture { factory ->
         val account = "v3-migrate@piko.dev"
         // Build an exact v1.6.0 / schema_migration=3 database with live rows, content metadata,
@@ -267,9 +305,11 @@ class SqliteTreeStoreV4RegressionTest {
             // Reopen and finish candidate commit.
             index = DriveTreeIndex(database = factory.open(resumeAcct), ownerAccount = resumeAcct)
             val resumed = assertNotNull(index.resumableCandidate())
+            index.appendCandidate(resumed.generation, listOf(file("v3", "d1", size = 100L, hash = "VH3")))
+            index.observeContentMetadata(ContentKey("VH3", 100L), ContentMetadata(durationMillis = 12_000L))
             index.commitCandidate(resumed.generation, 6000L, 300L)
             assertEquals(44.0, index.file("v2")?.params?.get("duration")?.toDoubleOrNull())
-            assertEquals(44_000L, index.sortContext().subtreeStats.getValue("d1").physical.durationMillis)
+            assertEquals(56_000L, index.sortContext().subtreeStats.getValue("d1").physical.durationMillis)
         } finally {
             index.close()
         }

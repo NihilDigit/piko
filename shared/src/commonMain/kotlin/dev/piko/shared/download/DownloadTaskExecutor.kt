@@ -385,6 +385,7 @@ internal class DownloadTaskExecutor(
         val ids = store.batchTaskIds(batchId)
         val batch = ids.firstNotNullOfOrNull { store.tasks.value[it]?.batch }
         var pausedCount = 0
+        var pausedJobs = emptyList<Job>()
         store.clearInterruptedTasks(ids.toSet())
         withPikoLock(attemptLock) {
             store.updateTasks { tasks ->
@@ -403,8 +404,9 @@ internal class DownloadTaskExecutor(
                         }
                 }
             }
+            pausedJobs = ids.mapNotNull { jobs.value[it] }
         }
-        ids.forEach { id -> jobs.value[id]?.cancel() }
+        pausedJobs.forEach { it.cancel() }
         if (log && pausedCount > 0) {
             PikoLog.i(DOWNLOAD_LOG_TAG, "Paused download batch: batch=$batchId, ${logFolder(batch?.sourceFolderId)}, paused=$pausedCount")
         }
@@ -466,7 +468,7 @@ internal class DownloadTaskExecutor(
             }
             PikoLog.d(DOWNLOAD_LOG_TAG, "Paused download: task=${logDownloadTask(taskId)}, ${logFile(current.fileId, current.fileName)}, $progressDetail")
         }
-        withPikoLock(attemptLock) {
+        val pausedJob = withPikoLock(attemptLock) {
             store.updateTask(taskId) {
                 if (it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING) {
                     activeAttempts[taskId] = ++nextAttemptId
@@ -480,15 +482,16 @@ internal class DownloadTaskExecutor(
                     it
                 }
             }
+            jobs.value[taskId]
         }
-        jobs.value[taskId]?.cancel()
+        pausedJob?.cancel()
         pumpQueue()
     }
 
     fun pauseAll() {
         store.clearAllInterruptedTasks()
         val ids = ArrayList<String>()
-        withPikoLock(attemptLock) {
+        val pausedJobs = withPikoLock(attemptLock) {
             store.updateTasks { tasks ->
                 ids.clear()
                 tasks + tasks.values.mapNotNull { task ->
@@ -506,9 +509,10 @@ internal class DownloadTaskExecutor(
                     }
                 }
             }
+            ids.mapNotNull { jobs.value[it] }
         }
         if (ids.isNotEmpty()) PikoLog.i(DOWNLOAD_LOG_TAG, "Paused all active downloads: count=${ids.size}")
-        ids.forEach { jobs.value[it]?.cancel() }
+        pausedJobs.forEach { it.cancel() }
         pumpQueue()
     }
 

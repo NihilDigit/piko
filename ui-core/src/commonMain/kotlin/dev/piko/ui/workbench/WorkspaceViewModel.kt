@@ -66,7 +66,7 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
                 account = account,
                 isStillBound = { !closed && repository.currentAccount == account },
                 launchRepositoryActivation = repository::enterAccountAsync,
-                enterWorkspace = driveWorkspace::enterAccount,
+                enterWorkspace = driveWorkspace::bindActivatedAccount,
             )
         } else {
             dev.piko.shared.log.PikoLog.w("Workspace", "Skipped WorkspaceViewModel initialization for stale account during switch")
@@ -498,13 +498,13 @@ internal object WorkspaceAccountActivator {
         enterWorkspace: (String) -> Unit,
     ): Job {
         val requestSeq = activationSeq.updateAndGet { it + 1L }
-        val repoJob = if (isStillBound()) launchRepositoryActivation(account) else null
+        val shouldActivate = isStillBound()
+        val repoJob = if (shouldActivate) launchRepositoryActivation(account) else null
         return scope.launch {
-            withContext(Dispatchers.IO) {
-                repoJob?.join()
-                if (!isStillBound() || requestSeq != activationSeq.value) return@withContext
-                enterWorkspace(account)
-            }
+            if (!shouldActivate) return@launch
+            repoJob?.join()
+            if (repoJob?.isCancelled == true || !isStillBound() || requestSeq != activationSeq.value) return@launch
+            enterWorkspace(account)
         }
     }
 }

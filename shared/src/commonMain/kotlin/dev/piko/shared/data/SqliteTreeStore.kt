@@ -449,9 +449,11 @@ internal class SqliteTreeStore(
                 }
             }
             if (matchedFiles.isNotEmpty()) {
-                val resolved = filesByIds(matchedFiles.map { it.first })
-                for ((id, score) in matchedFiles) {
-                    resolved[id]?.let { consume(score, it) }
+                for (batch in matchedFiles.chunked(256)) {
+                    val resolved = filesByIds(batch.map { it.first })
+                    for ((id, score) in batch) {
+                        resolved[id]?.let { consume(score, it) }
+                    }
                 }
             }
         }
@@ -656,6 +658,13 @@ internal class SqliteTreeStore(
         return stats
     }
 
+    data class SnapshotResult<T>(val value: T)
+
+    fun <T> readAtSequence(expected: Long, block: () -> T): SnapshotResult<T>? = db.readTransaction {
+        if ((meta("sequence")?.toLongOrNull() ?: 0L) != expected) null
+        else SnapshotResult(block())
+    }
+
     fun projection(): DriveTreeIndex.State {
         if (closed) return DriveTreeIndex.State(revision = revision)
         val (folderProj, coverage, manifestRows, stats, lastUsage, isComplete) = db.readTransaction {
@@ -688,6 +697,7 @@ internal class SqliteTreeStore(
             lastUsageBytes = lastUsage,
             complete = isComplete,
             revision = revision,
+            storageSequence = sequence,
             sortProjection = SortContext(revision, stats, folderProj.created, folderProj.modified, emptyMap()),
         )
     }
@@ -1067,9 +1077,11 @@ internal class SqliteTreeStore(
         } else if (candidates.isNotEmpty()) {
             candidateContentCache.remove(key)
         }
-        if (updateLiveDuration && previous?.durationMillis != metadata.durationMillis) {
-            rows("SELECT DISTINCT parent FROM tree_nodes WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(key.gcid, key.sizeBytes)) { touchedFolders += it.string(0)!! }
-            db.execute("UPDATE tree_nodes SET duration=? WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(metadata.durationMillis, key.gcid, key.sizeBytes))
+        if (previous?.durationMillis != metadata.durationMillis) {
+            if (updateLiveDuration) {
+                rows("SELECT DISTINCT parent FROM tree_nodes WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(key.gcid, key.sizeBytes)) { touchedFolders += it.string(0)!! }
+                db.execute("UPDATE tree_nodes SET duration=? WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(metadata.durationMillis, key.gcid, key.sizeBytes))
+            }
             if (candidates.isNotEmpty() || meta("candidate_resume_gen") != null) {
                 candidateContentCache.remove(key)
                 candidateContentExhaustive = false
@@ -1078,6 +1090,7 @@ internal class SqliteTreeStore(
             }
         }
     }
+
     fun observeContent(key: ContentKey, value: ContentMetadata) {
         if (closed) return
         val normalized = ContentKey.of(key.gcid, key.sizeBytes) ?: return
@@ -1627,7 +1640,7 @@ internal class SqliteTreeStore(
 
     fun commitCandidate(generation: Long, usage: Long?, syncedAt: Long, syncCursor: String? = null): Set<String> {
         if (closed) return emptySet()
-        val baseline = candidates.remove(generation) ?: return emptySet()
+        val baseline = candidates[generation] ?: return emptySet()
         val changed = HashSet<String>()
         mutate {
             // Phase 1: Complete reconciliation inside WITHOUT ROWID tree_staging_nodes.
@@ -1700,40 +1713,25 @@ internal class SqliteTreeStore(
             // Reconcile staged durations against authoritative tree_content so durations probed mid-sync are preserved.
             val needsContentReconcile = dirtyCandidateContentKeys.isNotEmpty() || meta("candidate_content_dirty") == "1"
             if (needsContentReconcile) {
-                if (dirtyCandidateContentKeys.isNotEmpty()) {
-                    val authoritative = contentBatch(dirtyCandidateContentKeys)
-                    val updates = ArrayList<Pair<String, Long?>>()
-                    rows("SELECT id,gcid,bytes,duration FROM tree_staging_nodes WHERE generation=? AND gcid IS NOT NULL", listOf(generation)) { c ->
-                        val gcid = c.string(1) ?: return@rows
-                        val key = ContentKey.of(gcid, c.long(2) ?: 0L) ?: return@rows
-                        if (key !in dirtyCandidateContentKeys) return@rows
-                        val authDuration = authoritative[key]?.durationMillis
-                        if (authDuration != c.long(3)) {
-                            updates += c.string(0)!! to authDuration
+                // 持久标记可能包含重启前的变化，按主键分页对账全部候选，避免遗漏或常驻全表。
+                var after: String? = null
+                while (true) {
+                    val page = ArrayList<Triple<String, ContentKey, Long?>>(256)
+                    val predicate = if (after == null) "" else " AND id>?"
+                    val args = if (after == null) listOf(generation) else listOf(generation, after)
+                    rows("SELECT id,gcid,bytes,duration FROM tree_staging_nodes WHERE generation=? AND gcid IS NOT NULL$predicate ORDER BY id LIMIT 256", args) { c ->
+                        val key = ContentKey(c.string(1)!!, c.long(2)!!)
+                        page += Triple(c.string(0)!!, key, c.long(3))
+                    }
+                    if (page.isEmpty()) break
+                    val authoritative = contentBatch(page.map { it.second })
+                    for ((id, key, duration) in page) {
+                        val next = authoritative[key]?.durationMillis
+                        if (next != duration) {
+                            db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND id=?", listOf(next, generation, id))
                         }
                     }
-                    for ((id, authDuration) in updates) {
-                        db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND id=?", listOf(authDuration, generation, id))
-                    }
-                } else {
-                    // Crash-resumed candidate where in-memory dirty key set was lost: reconcile all staged content keys.
-                    val stagedKeys = HashSet<ContentKey>()
-                    val stagedRows = ArrayList<Triple<String, ContentKey, Long?>>()
-                    rows("SELECT id,gcid,bytes,duration FROM tree_staging_nodes WHERE generation=? AND gcid IS NOT NULL", listOf(generation)) { c ->
-                        val gcid = c.string(1) ?: return@rows
-                        val key = ContentKey.of(gcid, c.long(2) ?: 0L) ?: return@rows
-                        stagedKeys += key
-                        stagedRows += Triple(c.string(0)!!, key, c.long(3))
-                    }
-                    if (stagedKeys.isNotEmpty()) {
-                        val authoritative = contentBatch(stagedKeys)
-                        for ((id, key, stagedDuration) in stagedRows) {
-                            val authDuration = authoritative[key]?.durationMillis
-                            if (authDuration != stagedDuration) {
-                                db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND id=?", listOf(authDuration, generation, id))
-                            }
-                        }
-                    }
+                    after = page.last().first
                 }
             }
             // Phase 2: Apply diff from reconciled tree_staging_nodes into live tree_nodes (generation=0) using NULL-safe IS NOT.
@@ -1926,7 +1924,10 @@ internal class SqliteTreeStore(
         val affected = HashSet<String>()
         fun addAncestors(start: String, topology: Map<String, FileStat>) {
             var id = start
-            while (affected.add(id) && id.isNotEmpty()) {
+            val visited = HashSet<String>()
+            while (visited.add(id)) {
+                affected += id
+                if (id.isEmpty()) break
                 id = topology[id]?.parentId ?: break
             }
         }
@@ -2127,13 +2128,13 @@ internal class SqliteTreeStore(
         }
         return db.readTransaction {
             val stats = state.sortProjection?.subtreeStats ?: publishedSubtreeStats ?: readSubtreeStatsFromDb()
-            val folderProj = publishedFolderProjection
+            val folderSort = state.sortProjection
             val created = HashMap<String, Long>(); val modified = HashMap<String, Long>()
             val metadataByKey = HashMap<ContentKey, ContentMetadata>()
             fun collect(f: FileStat, original: Long?) {
-                if (f.isFolder && original == null && folderProj != null && f.id in folderProj.folders) {
-                    folderProj.created[f.id]?.let { created[f.id] = it }
-                    folderProj.modified[f.id]?.let { modified[f.id] = it }
+                if (f.isFolder && original == null && folderSort != null && f.id in state.entries) {
+                    folderSort.createdAtMillis[f.id]?.let { created[f.id] = it }
+                    folderSort.modifiedAtMillis[f.id]?.let { modified[f.id] = it }
                     return
                 }
                 (original ?: treeEpochMillis(f.createdTime))?.let { created[f.id] = it }

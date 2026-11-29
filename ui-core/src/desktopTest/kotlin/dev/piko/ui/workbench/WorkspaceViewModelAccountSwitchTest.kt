@@ -152,6 +152,7 @@ class WorkspaceViewModelAccountSwitchTest {
 
         try {
             val callerThread = Thread.currentThread()
+            val mainThread = kotlinx.coroutines.withContext(Dispatchers.Main) { Thread.currentThread() }
             val startMark = TimeSource.Monotonic.markNow()
             val jobA1 = WorkspaceAccountActivator.launchActivation(
                 scope = scope,
@@ -159,7 +160,8 @@ class WorkspaceViewModelAccountSwitchTest {
                 isStillBound = { activeAccount.get() == accountA },
                 launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
-                    driveWorkspace.enterAccount(acct)
+                    assertEquals(mainThread, Thread.currentThread(), "Workspace binding must run on Main")
+                    driveWorkspace.bindActivatedAccount(acct)
                     workspaceEvents.add("A1:$acct")
                 },
             )
@@ -182,7 +184,8 @@ class WorkspaceViewModelAccountSwitchTest {
                 isStillBound = { activeAccount.get() == accountB },
                 launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
-                    driveWorkspace.enterAccount(acct)
+                    assertEquals(mainThread, Thread.currentThread(), "Workspace binding must run on Main")
+                    driveWorkspace.bindActivatedAccount(acct)
                     workspaceEvents.add("B:$acct")
                 },
             )
@@ -195,7 +198,8 @@ class WorkspaceViewModelAccountSwitchTest {
                 isStillBound = { activeAccount.get() == accountA },
                 launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
-                    driveWorkspace.enterAccount(acct)
+                    assertEquals(mainThread, Thread.currentThread(), "Workspace binding must run on Main")
+                    driveWorkspace.bindActivatedAccount(acct)
                     workspaceEvents.add("A2:$acct")
                 },
             )
@@ -211,6 +215,21 @@ class WorkspaceViewModelAccountSwitchTest {
             assertFalse(openEvents.any { it.first == accountB }, "Superseded B token must skip opening B database")
             assertEquals(listOf("A2:$accountA"), workspaceEvents, "Only latest active activation A2 should complete")
             assertTrue(driveWorkspace.tabsFlow.value.isNotEmpty())
+
+            // Default DriveService.enterAccountAsync returns null after synchronous activation; workspace must still bind on Main.
+            val syncEvents = CopyOnWriteArrayList<String>()
+            val syncJob = WorkspaceAccountActivator.launchActivation(
+                scope = scope,
+                account = accountA,
+                isStillBound = { activeAccount.get() == accountA },
+                launchRepositoryActivation = { null },
+                enterWorkspace = { acct ->
+                    assertEquals(mainThread, Thread.currentThread(), "Synchronous repo activation must still bind workspace on Main")
+                    syncEvents.add(acct)
+                },
+            )
+            withTimeout(5_000) { syncJob.join() }
+            assertEquals(listOf(accountA), syncEvents)
         } finally {
             releaseOpenForA.countDown()
             repository.enterAccount(null)

@@ -93,6 +93,7 @@ class PikoFileCachePool internal constructor(
     private val entries = mutableMapOf<String, Entry>()
     private val diskReaders = mutableMapOf<String, DiskReader>()
     private val closing = mutableMapOf<String, ClosingGate>()
+    private val deletingPaths = mutableMapOf<String, CompletableDeferred<Unit>>()
     private var poolClosed = false
     private val paths = MutableStateFlow<Map<String, String>>(emptyMap())
     private val owners = mutableMapOf<String, MutableSet<String>>()
@@ -120,24 +121,29 @@ class PikoFileCachePool internal constructor(
     )
 
     private fun activePathsLocked(): Set<String> {
-        if (entries.isEmpty() && diskReaders.isEmpty() && closing.isEmpty()) return emptySet()
-        val out = HashSet<String>(entries.size + diskReaders.size + closing.size)
+        if (entries.isEmpty() && diskReaders.isEmpty() && closing.isEmpty() && deletingPaths.isEmpty()) return emptySet()
+        val out = HashSet<String>(entries.size + diskReaders.size + closing.size + deletingPaths.size)
         for (e in entries.values) out += e.store.path
         for (r in diskReaders.values) out += r.path
         for (g in closing.values) out += g.path
+        out.addAll(deletingPaths.keys)
         return out
     }
 
     private suspend inline fun <T> withKeyGate(
         key: String,
+        path: String? = null,
         waitForDiskReader: Boolean = false,
         crossinline block: suspend () -> T,
     ): T {
         while (true) {
             val step: GateStep<T> = lock.withLock {
                 val activeClosing = closing[key]
+                val activeDeleting = if (path != null) deletingPaths[path] else null
                 if (activeClosing != null) {
                     GateStep.Wait(activeClosing.done)
+                } else if (activeDeleting != null) {
+                    GateStep.Wait(activeDeleting)
                 } else if (waitForDiskReader) {
                     val activeReader = diskReaders[key]
                     if (activeReader != null) {
@@ -170,6 +176,18 @@ class PikoFileCachePool internal constructor(
                 }
                 gate.done.complete(Unit)
             }
+        }
+    }
+
+    private suspend fun releasePathGates(gates: Map<String, CompletableDeferred<Unit>>) {
+        if (gates.isEmpty()) return
+        withContext(NonCancellable) {
+            lock.withLock {
+                for ((path, gate) in gates) {
+                    if (deletingPaths[path] === gate) deletingPaths.remove(path)
+                }
+            }
+            for (gate in gates.values) gate.complete(Unit)
         }
     }
 
@@ -225,7 +243,9 @@ class PikoFileCachePool internal constructor(
                     }
                 }
                 while (true) {
-                    val pendingGates = lock.withLock { closing.values.map { it.done } }
+                    val pendingGates = lock.withLock {
+                        closing.values.map { it.done } + deletingPaths.values.toList()
+                    }
                     if (pendingGates.isEmpty()) break
                     for (done in pendingGates) {
                         done.await()
@@ -242,7 +262,7 @@ class PikoFileCachePool internal constructor(
     suspend fun remember(account: String, gcid: String, size: Long, owner: String, mediaId: String? = null) {
         val key = identity(account, gcid, size, mediaId)
         val path = pathOf(key)
-        withKeyGate(key) {
+        withKeyGate(key, path = path) {
             paths.update { it + (key to path) }
             owners.getOrPut(key) { mutableSetOf() }.add(owner)
             entries[key]?.let {
@@ -300,14 +320,15 @@ class PikoFileCachePool internal constructor(
         qualityLabel: String = "",
     ): Lease {
         val key = identity(client.account, gcid, streamSize, mediaId)
-        return withKeyGate(key, waitForDiskReader = true) {
+        val resolvedPath = pathOf(key)
+        return withKeyGate(key, path = resolvedPath, waitForDiskReader = true) {
             if (poolClosed) throw CancellationException("File cache pool is closed")
             val old = entries[key]
             // 换号后的旧客户端不能用于新请求；旧读者会随账号切换结束。
             if (old != null && old.client !== client) {
                 check(old.references == 0) { tr("正在切换账号，请稍后重试", "Switching account. Try again shortly", "アカウントを切り替え中です。しばらくしてから再試行してください", "계정을 전환 중입니다. 잠시 후 다시 시도해 주세요", "正在切換帳號，請稍後重試") }
             }
-            val path = old?.store?.path ?: pathOf(key)
+            val path = old?.store?.path ?: resolvedPath
             val alreadyPlaybackMarked = if (old != null) old.playbackCached else hasPlaybackMarker(path)
             val willRetain = retained || key in paths.value || owners[key]?.isNotEmpty() == true
             val willPlaybackCache = retainForPlayback || alreadyPlaybackMarked
@@ -377,8 +398,9 @@ class PikoFileCachePool internal constructor(
 
     suspend fun progress(account: String, gcid: String, size: Long, mediaId: String? = null): Long {
         val key = identity(account, gcid, size, mediaId)
-        val activeHeld = withKeyGate(key) { entries[key]?.store?.heldBytes?.value }
-        return activeHeld ?: persistedFileBytes(pathOf(key), key, size)
+        val path = pathOf(key)
+        val activeHeld = withKeyGate(key, path = path) { entries[key]?.store?.heldBytes?.value }
+        return activeHeld ?: persistedFileBytes(path, key, size)
     }
 
     /**
@@ -396,7 +418,8 @@ class PikoFileCachePool internal constructor(
     ): CachedRenditionInfo {
         if (gcid.isBlank() || totalBytes <= 0L) return CachedRenditionInfo(totalBytes = totalBytes.coerceAtLeast(0L))
         val key = identity(account, gcid, totalBytes, mediaId)
-        val pinnedEntry = withKeyGate(key) {
+        val path = pathOf(key)
+        val pinnedEntry = withKeyGate(key, path = path) {
             entries[key]?.also { it.references++ }
         }
         if (pinnedEntry != null) {
@@ -420,7 +443,6 @@ class PikoFileCachePool internal constructor(
                 withContext(NonCancellable) { release(pinnedEntry) }
             }
         }
-        val path = pathOf(key)
         return withContext(Dispatchers.IO) {
             val marker = readPlaybackMarker(path)
             if (marker != null && marker.totalBytes == totalBytes && SystemFileSystem.exists(Path(path))) {
@@ -466,10 +488,11 @@ class PikoFileCachePool internal constructor(
         val effectiveLen = minOf(length.toLong(), totalBytes - offset).toInt()
         if (effectiveLen <= 0) return null
         val key = identity(account, gcid, totalBytes, mediaId)
+        val path = pathOf(key)
         val start = offset
         val end = offset + effectiveLen - 1L
 
-        val pinnedEntry = withKeyGate(key) {
+        val pinnedEntry = withKeyGate(key, path = path) {
             entries[key]?.also { it.references++ }
         }
         if (pinnedEntry != null) {
@@ -480,7 +503,6 @@ class PikoFileCachePool internal constructor(
             }
         }
 
-        val path = pathOf(key)
         return withContext(Dispatchers.IO) {
             val marker = readPlaybackMarker(path) ?: return@withContext null
             if (marker.totalBytes != totalBytes || !marker.isRangeCached(start, effectiveLen.toLong())) {
@@ -490,7 +512,7 @@ class PikoFileCachePool internal constructor(
             // 等待在途关闭完成后再复用并发刚打开的 Entry 或共享 DiskReader，绝不脱离管理表重复打开底层文件通道。
             var racedEntry: Entry? = null
             var reader: DiskReader? = null
-            withKeyGate(key) {
+            withKeyGate(key, path = path) {
                 if (poolClosed) return@withKeyGate
                 val existingEntry = entries[key]
                 if (existingEntry != null) {
@@ -623,7 +645,7 @@ class PikoFileCachePool internal constructor(
             owners[key]?.isNotEmpty() == true
         }
         if (stillOwned) return
-        val deleteGate = withKeyGate(key, waitForDiskReader = true) {
+        val deleteGate = withKeyGate(key, path = resolvedPath, waitForDiskReader = true) {
             if (owners[key]?.isNotEmpty() == true) return@withKeyGate null
             entries[key]?.let {
                 it.retained = false
@@ -654,22 +676,36 @@ class PikoFileCachePool internal constructor(
      */
     suspend fun prune() {
         val candidates = ownedCacheFiles(target("probe"))
-        var deletedCount = 0
+        val claimed = LinkedHashMap<String, CompletableDeferred<Unit>>()
         lock.withLock {
             val retained = paths.value.values.toSet() + activePathsLocked()
             for (path in candidates) {
-                if (path !in retained && !hasPlaybackMarker(path)) {
-                    try {
-                        deleteCacheFiles(path)
-                        deletedCount++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        val safeId = path.substringAfterLast('/').substringAfterLast('\\').take(12)
-                        PikoLog.w(TAG, "Failed to prune orphan sparse cache entry: cache=$safeId", e)
+                if (path !in retained) {
+                    val gate = CompletableDeferred<Unit>()
+                    deletingPaths[path] = gate
+                    claimed[path] = gate
+                }
+            }
+        }
+        var deletedCount = 0
+        try {
+            withContext(Dispatchers.IO) {
+                for (path in claimed.keys) {
+                    if (!hasPlaybackMarker(path)) {
+                        try {
+                            deleteCacheFiles(path)
+                            deletedCount++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            val safeId = path.substringAfterLast('/').substringAfterLast('\\').take(12)
+                            PikoLog.w(TAG, "Failed to prune orphan sparse cache entry: cache=$safeId", e)
+                        }
                     }
                 }
             }
+        } finally {
+            releasePathGates(claimed)
         }
         if (deletedCount > 0) {
             PikoLog.i(TAG, "Pruned $deletedCount orphan sparse cache entries")
@@ -729,7 +765,12 @@ class PikoFileCachePool internal constructor(
      */
     suspend fun clearPlaybackCache(): Long = withContext(Dispatchers.IO) {
         val candidates = runCatching { ownedCacheFiles(target("probe")) }.getOrDefault(emptyList())
-        var freed = 0L
+        val markedCandidates = candidates.mapNotNull { path ->
+            readPlaybackMarker(path)?.let { path to it }
+        }
+        val markerOnlyPaths = LinkedHashSet<String>()
+        val toDelete = ArrayList<Pair<String, Long>>()
+        val claimed = LinkedHashMap<String, CompletableDeferred<Unit>>()
         lock.withLock {
             val downloadPaths = paths.value.values.toSet()
             val activePaths = activePathsLocked()
@@ -738,18 +779,29 @@ class PikoFileCachePool internal constructor(
                 if (entry.playbackCached && !entry.retained) {
                     entry.playbackCached = false
                     entry.store.setDurable(false)
-                    deletePlaybackMarkerSafe(entry.store.path)
+                    markerOnlyPaths += entry.store.path
                 }
             }
-            for (path in candidates) {
-                val marker = readPlaybackMarker(path) ?: continue
+            for ((path, marker) in markedCandidates) {
                 if (path in downloadPaths) {
                     // 同时被活跃下载占用：仅摘除播放缓存标记，不动下载暂存！
-                    deletePlaybackMarkerSafe(path)
+                    markerOnlyPaths += path
                     continue
                 }
-                if (path in activePaths) continue
-                val size = estimateEntryDiskBytes(path, marker.cachedBytes)
+                if (path in activePaths || path in claimed) continue
+                val gate = CompletableDeferred<Unit>()
+                deletingPaths[path] = gate
+                claimed[path] = gate
+                toDelete += path to marker.cachedBytes
+            }
+        }
+        var freed = 0L
+        try {
+            for (path in markerOnlyPaths) {
+                deletePlaybackMarkerSafe(path)
+            }
+            for ((path, cachedBytes) in toDelete) {
+                val size = estimateEntryDiskBytes(path, cachedBytes)
                 runCatching {
                     deleteCacheFiles(path)
                     deletePlaybackMarkerSafe(path)
@@ -759,6 +811,8 @@ class PikoFileCachePool internal constructor(
                     PikoLog.w(TAG, "Failed to clear playback cache entry", err)
                 }
             }
+        } finally {
+            releasePathGates(claimed)
         }
         freed
     }
@@ -773,62 +827,69 @@ class PikoFileCachePool internal constructor(
     ): Long = withContext(Dispatchers.IO) {
         val candidates = runCatching { ownedCacheFiles(target("probe")) }.getOrDefault(emptyList())
         val now = nowMillis()
-        var freed = 0L
+        val (initialDownloadPaths, initialActivePaths) = lock.withLock {
+            paths.value.values.toSet() to activePathsLocked()
+        }
+        val evictable = ArrayList<PlaybackDiskEntry>()
+        var protectedActiveBytes = 0L
+        for (path in candidates) {
+            if (path in initialDownloadPaths) continue
+            val marker = readPlaybackMarker(path) ?: continue
+            val size = estimateEntryDiskBytes(path, marker.cachedBytes)
+            if (path in initialActivePaths) {
+                protectedActiveBytes += size
+                continue
+            }
+            evictable += PlaybackDiskEntry(
+                path = path,
+                diskBytes = size,
+                lastAccessEpochMillis = marker.lastAccessEpochMillis,
+            )
+        }
+        val plannedDeletes = ArrayList<PlaybackDiskEntry>()
+        val remaining = ArrayList<PlaybackDiskEntry>(evictable.size)
+        // 1. TTL 过期清理
+        for (item in evictable) {
+            val expired = maxAgeMillis > 0L && (now - item.lastAccessEpochMillis) > maxAgeMillis
+            if (expired) plannedDeletes += item else remaining += item
+        }
+        // 2. LRU 容量上限淘汰
+        if (targetMaxBytes >= 0L) {
+            var currentTotal = protectedActiveBytes + remaining.sumOf { it.diskBytes }
+            if (currentTotal > targetMaxBytes) {
+                for (item in remaining.sortedBy { it.lastAccessEpochMillis }) {
+                    if (currentTotal <= targetMaxBytes) break
+                    plannedDeletes += item
+                    currentTotal -= item.diskBytes
+                }
+            }
+        }
+        if (plannedDeletes.isEmpty()) return@withContext 0L
+        val claimed = LinkedHashMap<String, CompletableDeferred<Unit>>()
+        val confirmedDeletes = ArrayList<PlaybackDiskEntry>(plannedDeletes.size)
         lock.withLock {
             val downloadPaths = paths.value.values.toSet()
             val activePaths = activePathsLocked()
-            val evictable = ArrayList<PlaybackDiskEntry>()
-            var protectedActiveBytes = 0L
-
-            for (path in candidates) {
-                if (path in downloadPaths) continue
-                val marker = readPlaybackMarker(path) ?: continue
-                val size = estimateEntryDiskBytes(path, marker.cachedBytes)
-                if (path in activePaths) {
-                    protectedActiveBytes += size
-                    continue
-                }
-                evictable += PlaybackDiskEntry(
-                    path = path,
-                    diskBytes = size,
-                    lastAccessEpochMillis = marker.lastAccessEpochMillis,
-                )
+            for (item in plannedDeletes) {
+                if (item.path in downloadPaths || item.path in activePaths || item.path in claimed) continue
+                val gate = CompletableDeferred<Unit>()
+                deletingPaths[item.path] = gate
+                claimed[item.path] = gate
+                confirmedDeletes += item
             }
-
-            // 1. TTL 过期清理
-            val remaining = ArrayList<PlaybackDiskEntry>(evictable.size)
-            for (item in evictable) {
-                val expired = maxAgeMillis > 0L && (now - item.lastAccessEpochMillis) > maxAgeMillis
-                if (expired) {
-                    val deleted = runCatching {
-                        deleteCacheFiles(item.path)
-                        deletePlaybackMarkerSafe(item.path)
-                        true
-                    }.getOrDefault(false)
-                    if (deleted) freed += item.diskBytes else remaining += item
-                } else {
-                    remaining += item
-                }
+        }
+        var freed = 0L
+        try {
+            for (item in confirmedDeletes) {
+                val deleted = runCatching {
+                    deleteCacheFiles(item.path)
+                    deletePlaybackMarkerSafe(item.path)
+                    true
+                }.getOrDefault(false)
+                if (deleted) freed += item.diskBytes
             }
-
-            // 2. LRU 容量上限淘汰
-            if (targetMaxBytes >= 0L) {
-                var currentTotal = protectedActiveBytes + remaining.sumOf { it.diskBytes }
-                if (currentTotal > targetMaxBytes) {
-                    for (item in remaining.sortedBy { it.lastAccessEpochMillis }) {
-                        if (currentTotal <= targetMaxBytes) break
-                        val deleted = runCatching {
-                            deleteCacheFiles(item.path)
-                            deletePlaybackMarkerSafe(item.path)
-                            true
-                        }.getOrDefault(false)
-                        if (deleted) {
-                            currentTotal -= item.diskBytes
-                            freed += item.diskBytes
-                        }
-                    }
-                }
-            }
+        } finally {
+            releasePathGates(claimed)
         }
         freed
     }
@@ -913,8 +974,22 @@ class PikoFileCachePool internal constructor(
         qualityLabel: String,
         account: String,
     ): Unit = withContext(Dispatchers.IO) {
-        lock.withLock {
-            val existing = readPlaybackMarker(cachePath) ?: return@withLock
+        val gate = CompletableDeferred<Unit>()
+        while (true) {
+            val pending = lock.withLock {
+                val activeDeleting = deletingPaths[cachePath]
+                if (activeDeleting != null) {
+                    activeDeleting
+                } else {
+                    deletingPaths[cachePath] = gate
+                    null
+                }
+            }
+            if (pending == null) break
+            pending.await()
+        }
+        try {
+            val existing = readPlaybackMarker(cachePath) ?: return@withContext
             val nextFileId = existing.fileId.ifBlank { fileId }
             val nextFileName = existing.fileName.ifBlank { fileName }
             val nextQuality = existing.qualityLabel.ifBlank { qualityLabel }
@@ -925,7 +1000,7 @@ class PikoFileCachePool internal constructor(
                 nextQuality == existing.qualityLabel &&
                 nextAccount == existing.account
             ) {
-                return@withLock
+                return@withContext
             }
             runCatching {
                 writePlaybackMarker(
@@ -938,6 +1013,8 @@ class PikoFileCachePool internal constructor(
                     ),
                 )
             }
+        } finally {
+            releasePathGates(mapOf(cachePath to gate))
         }
     }
 
@@ -946,15 +1023,25 @@ class PikoFileCachePool internal constructor(
      * 若条目正被下载任务或活跃播放流占用则拒绝删除（下载租约仅摘除 `.pplay` 标记）。
      */
     suspend fun deletePlaybackCacheEntry(path: String): Long = withContext(Dispatchers.IO) {
-        lock.withLock {
+        val gate = CompletableDeferred<Unit>()
+        var markerOnly = false
+        val claimed = lock.withLock {
             val downloadPaths = paths.value.values.toSet()
             val activePaths = activePathsLocked()
-            if (path in activePaths) return@withLock 0L
-            val marker = readPlaybackMarker(path)
+            if (path in activePaths) return@withLock false
             if (path in downloadPaths) {
-                deletePlaybackMarkerSafe(path)
-                return@withLock 0L
+                markerOnly = true
             }
+            deletingPaths[path] = gate
+            true
+        }
+        if (!claimed) return@withContext 0L
+        try {
+            if (markerOnly) {
+                deletePlaybackMarkerSafe(path)
+                return@withContext 0L
+            }
+            val marker = readPlaybackMarker(path)
             val size = estimateEntryDiskBytes(path, marker?.cachedBytes ?: 0L)
             runCatching {
                 deleteCacheFiles(path)
@@ -964,6 +1051,8 @@ class PikoFileCachePool internal constructor(
                 if (err is CancellationException) throw err
                 PikoLog.w(TAG, "Failed to delete single playback cache entry", err)
             }.getOrDefault(0L)
+        } finally {
+            releasePathGates(mapOf(path to gate))
         }
     }
 

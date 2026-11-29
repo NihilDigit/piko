@@ -16,6 +16,60 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PikoTreeDatabaseFactoryTest {
+    @Test
+    fun allPinnedStatementsCanTemporarilyExceedCacheCapacity() {
+        val directory = Files.createTempDirectory("piko-all-pinned").toFile()
+        try {
+            PikoSqlitePool.open(
+                directory.resolve("test.db").path,
+                PikoSqlitePoolConfig(1, 8192, tempStore = "MEMORY", statementCacheSize = 1),
+                releaseLease = {},
+            ).use { db ->
+                db.read {
+                    db.query("SELECT 1").use { first ->
+                        db.query("SELECT 2").use { second ->
+                            assertTrue(first.next())
+                            assertEquals(1L, first.long(0))
+                            assertTrue(second.next())
+                            assertEquals(2L, second.long(0))
+                        }
+                    }
+                    assertEquals("3", db.scalarString("SELECT 3"))
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cursorOwnerCanJoinConcurrentCloseWithoutDeadlock() = withFactory { factory ->
+        val db = factory.open("concurrent-close")
+        val executor = Executors.newFixedThreadPool(2)
+        val cursorReady = CountDownLatch(1)
+        val allowOwnerClose = CountDownLatch(1)
+        try {
+            val owner = executor.submit {
+                db.query("SELECT 1").use {
+                    cursorReady.countDown()
+                    check(allowOwnerClose.await(5, TimeUnit.SECONDS))
+                    db.close()
+                    assertFalse(it.next())
+                }
+            }
+            assertTrue(cursorReady.await(5, TimeUnit.SECONDS))
+            val closer = executor.submit { db.close() }
+            assertFailsWith<TimeoutException> { closer.get(100, TimeUnit.MILLISECONDS) }
+            allowOwnerClose.countDown()
+            owner.get(5, TimeUnit.SECONDS)
+            closer.get(5, TimeUnit.SECONDS)
+        } finally {
+            allowOwnerClose.countDown()
+            executor.shutdownNow()
+            db.close()
+        }
+    }
+
     private fun withFactory(block: (DesktopPikoTreeDatabaseFactory) -> Unit) {
         val directory = Files.createTempDirectory("piko-tree-test").toFile()
         try { block(DesktopPikoTreeDatabaseFactory(directory)) } finally { directory.deleteRecursively() }
