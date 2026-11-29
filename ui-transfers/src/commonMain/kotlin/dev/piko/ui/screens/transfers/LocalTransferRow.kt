@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.piko.data.repository.isPlayableVideo
+import dev.piko.data.repository.isPreviewableImage
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
 import dev.piko.ui.components.ItemDetailsContent
@@ -37,7 +38,28 @@ import dev.piko.ui.theme.LocalStatusColors
 
 private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "m4a", "aac")
 
-internal val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif")
+/** Coil 未接入视频抽帧解码器，仅静态与动图扩展名允许回退读取本机文件作为缩略图。 */
+internal fun hasLocalImageThumbnailExtension(fileName: String): Boolean = fileName.isPreviewableImage()
+
+internal fun resolveLocalTransferThumbnailModel(
+    task: DownloadTask,
+    files: LocalFileActions,
+): Any? {
+    task.thumbnailLink.ifEmpty { null }?.let { return it }
+    val canHaveLocalThumbnail = task.status == DownloadStatus.COMPLETED &&
+        task.destinationPath.isNotEmpty() &&
+        hasLocalImageThumbnailExtension(task.fileName)
+    return if (canHaveLocalThumbnail) files.thumbnailModel(task.destinationPath) else null
+}
+
+internal fun resolveLocalUploadThumbnailModel(
+    fileName: String,
+    sourceUri: String,
+    files: LocalFileActions,
+): Any? {
+    if (sourceUri.isEmpty() || !hasLocalImageThumbnailExtension(fileName)) return null
+    return files.thumbnailModel(sourceUri)
+}
 
 internal fun DownloadTask.isMedia(): Boolean =
     fileName.isPlayableVideo() || fileName.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
@@ -52,13 +74,8 @@ internal fun DownloadTask.canPlayNow(): Boolean =
 @Composable
 internal fun LocalTransferVisual(task: DownloadTask, isSpoilerBlurred: Boolean) {
     val files = LocalPikoPlatform.current.localFiles
-    val isMedia = task.isMedia()
-    val canHaveLocalThumbnail = task.status == DownloadStatus.COMPLETED &&
-        task.destinationPath.isNotEmpty() &&
-        (isMedia || task.fileName.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS)
-    val imageModel = remember(files, task.thumbnailLink, task.destinationPath, canHaveLocalThumbnail) {
-        task.thumbnailLink.ifEmpty { null }
-            ?: if (canHaveLocalThumbnail) files.thumbnailModel(task.destinationPath) else null
+    val imageModel = remember(files, task.status, task.thumbnailLink, task.destinationPath, task.fileName) {
+        resolveLocalTransferThumbnailModel(task, files)
     }
     ListLeadingMedia(
         thumbnail = imageModel,

@@ -427,11 +427,10 @@ internal fun TransferItemLeadingVisual(
         is TransferItem.LocalBatch -> TaskFolderVisual(item.batch.folderName)
         is TransferItem.UploadBatch -> if (item.isFolder) TaskFolderVisual(item.title) else ListLeadingIcon(Icons.Outlined.Upload)
         is TransferItem.Upload -> {
-            val isVisualFile = item.task.fileName.isPlayableVideo() ||
-                item.task.fileName.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
-            val uploadThumb = remember(item.task.sourceUri, item.task.fileName) {
-                localFiles.thumbnailModel(item.task.sourceUri).takeIf { isVisualFile }
-            } ?: item.task.fileId?.let(state::thumbnailOf)
+            val localUploadThumb = remember(localFiles, item.task.sourceUri, item.task.fileName) {
+                resolveLocalUploadThumbnailModel(item.task.fileName, item.task.sourceUri, localFiles)
+            }
+            val uploadThumb = localUploadThumb ?: item.task.fileId?.let(state::thumbnailOf)
             ListLeadingMedia(
                 thumbnail = uploadThumb,
                 fallback = { FileListLeadingVisual(fileName = item.task.fileName, fallbackIcon = Icons.Outlined.Upload) },

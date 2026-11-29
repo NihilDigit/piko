@@ -13,9 +13,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toPath
+import platform.Foundation.NSURL
 
 private const val IOS_IMAGE_DISK_CACHE_BYTES = 256L * 1024L * 1024L
 private const val IOS_IMAGE_BASE_MEMORY_BYTES = 32L * 1024L * 1024L
+
+internal fun createIosLocalImageGuardInterceptor(
+    maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,
+): LocalImageGuardInterceptor = LocalImageGuardInterceptor(
+    maxBytes = maxBytes,
+    platformLocalPath = { data ->
+        if (data is NSURL && data.scheme?.lowercase() == "file") {
+            data.path?.takeIf { it.isNotBlank() }?.toPath()
+        } else {
+            null
+        }
+    },
+)
 
 /**
  * iOS 上 Coil 既没有 OkHttp 也没有 JVM 的 ServiceLoader，取图的网络层必须显式接上：
@@ -42,7 +56,10 @@ fun installIosImageLoader(
         }
         ImageLoader.Builder(context)
             .memoryCache { memoryCache }
-            .components { add(KtorNetworkFetcherFactory(httpClient = httpClient)) }
+            .components {
+                add(createIosLocalImageGuardInterceptor())
+                add(KtorNetworkFetcherFactory(httpClient = httpClient))
+            }
             .apply {
                 if (!imageCacheDir.isNullOrBlank()) {
                     diskCache {
