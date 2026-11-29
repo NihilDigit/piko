@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.piko.shared.data.DriveChange
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.data.VaultEntry
 import dev.piko.shared.download.DownloadService
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFile
@@ -42,7 +43,7 @@ internal class ClipActions(
                 if (change is DriveChange.Starred) {
                     change.ids.forEach { id ->
                         if (id !in pending) {
-                            if (change.starred) starred[id] = true else starred.remove(id)
+                            starred[id] = change.starred
                         }
                     }
                     refreshStars()
@@ -63,10 +64,13 @@ internal class ClipActions(
             }
     }
 
-    fun isStarred(clip: Clip): Boolean =
-        starred[clip.fileId]
-            ?: driveRepo.knownFile(clip.fileId)?.isStarred
-            ?: if (starsLoaded) false else (session.listedFile(clip.fileId)?.isStarred ?: false)
+    fun isStarred(clip: Clip): Boolean {
+        starred[clip.fileId]?.let { return it }
+        VaultEntry.entryIdOf(clip.fileId)?.let { entryId ->
+            if (driveRepo.vaultStars.isStarred(entryId)) return true
+        }
+        return if (starsLoaded) false else (session.listedFile(clip.fileId)?.isStarred ?: clip.file.isStarred)
+    }
 
     /** [value] 为 null 时切换。双击画面只加不减，与短视频应用的点赞一致。真实文件与归档条目均支持星标。 */
     fun setStarred(clip: Clip, value: Boolean? = null) {

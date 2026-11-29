@@ -34,10 +34,16 @@ import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.withContext
 
 /** 界面重建和隐藏窗口不销毁浏览上下文；账号退出或工作区释放才清除。 */
 class WorkspaceViewModel(private val services: PikoServices, private val account: String) : ViewModel() {
@@ -48,16 +54,28 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
     val fileCommands = dev.piko.shared.presentation.FileCommands(repository, services.fileWrites, account, services.folderVaultSession, services.receivingActivity) {
         !closed && repository.currentAccount == account
     }
+    val driveWorkspace = services.driveWorkspace
+    val fileWorkspace: FileWorkspace get() = driveWorkspace
+    val contexts = driveWorkspace.contexts
+    private var accountActivationJob: Job? = null
+
     init {
         if (boundToWorkspace) {
-            repository.enterAccount(account)
+            accountActivationJob = WorkspaceAccountActivator.launchActivation(
+                scope = viewModelScope,
+                account = account,
+                isStillBound = { !closed && repository.currentAccount == account },
+                enterRepository = repository::enterAccount,
+                enterWorkspace = driveWorkspace::enterAccount,
+            )
         } else {
             dev.piko.shared.log.PikoLog.w("Workspace", "Skipped WorkspaceViewModel initialization for stale account during switch")
         }
     }
-    val driveWorkspace = services.driveWorkspace.also { if (boundToWorkspace) it.enterAccount(account) }
-    val fileWorkspace: FileWorkspace get() = driveWorkspace
-    val contexts = driveWorkspace.contexts
+
+    internal suspend fun awaitAccountActivation() {
+        accountActivationJob?.join()
+    }
     var tabCreationRevision by mutableStateOf(0L)
         private set
     var tabCountBeforeCreation by mutableStateOf(contexts.contextsFlow.value.size)
@@ -449,6 +467,8 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
 
     override fun onCleared() {
         closed = true
+        accountActivationJob?.cancel()
+        accountActivationJob = null
         if (boundToWorkspace) {
             contexts.onCreated = null
             contexts.contextsFlow.value.filter { it !is WorkspaceContext.File }.toList().forEach { closeContext(it.id) }
@@ -464,6 +484,28 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
         pageSnapshots.clear()
         contextOrigins.clear()
         fileOrigins.clear()
+    }
+}
+
+internal object WorkspaceAccountActivator {
+    private val activationSeq = MutableStateFlow(0L)
+
+    fun launchActivation(
+        scope: CoroutineScope,
+        account: String,
+        isStillBound: () -> Boolean,
+        enterRepository: (String) -> Unit,
+        enterWorkspace: (String) -> Unit,
+    ): Job {
+        val requestSeq = activationSeq.updateAndGet { it + 1L }
+        return scope.launch {
+            withContext(Dispatchers.IO) {
+                if (!isStillBound() || requestSeq != activationSeq.value) return@withContext
+                enterRepository(account)
+                if (!isStillBound() || requestSeq != activationSeq.value) return@withContext
+                enterWorkspace(account)
+            }
+        }
     }
 }
 

@@ -50,6 +50,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.repository.isPlayableMedia
+import dev.piko.shared.data.ContentKey
+import dev.piko.shared.data.ContentMetadata
 import dev.piko.shared.data.FolderUsage
 import dev.piko.shared.data.isDriveFolderId
 import dev.piko.shared.data.isVaulted
@@ -76,6 +78,9 @@ import dev.piko.ui.theme.LocalFixedColors
 import dev.piko.ui.theme.tabular
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
 
 /**
  * 属性看的是哪几项：一项、几项，或者没指着条目时的当前目录。在打开的那一刻取定，之后选中怎么变都不跟，照资源管理器。
@@ -238,14 +243,28 @@ private fun SingleDetails(
     }
 
     val usage = if (file.isFolder) folderUsageById(file.id) else ""
-    val contentMetadata = if (!file.isFolder) {
-        driveRepo.contentMetadataOf(file) ?: driveRepo.contentMetadataByFileId(file.id)
-    } else null
+    val inlineOriginalCreatedAtMillis = file.params["piko_original_created_at"]?.toLongOrNull()
+    val asyncMetadata by produceState(
+        initialValue = SinglePropertiesAsyncMetadata(originalCreatedAtMillis = inlineOriginalCreatedAtMillis),
+        key1 = file.id,
+        key2 = file.hash,
+        key3 = driveRepo,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val content = if (!file.isFolder) {
+                driveRepo.contentMetadataOf(file) ?: driveRepo.contentMetadataByFileId(file.id)
+            } else {
+                null
+            }
+            val originalCreated = driveRepo.originalCreatedAtMillis(file.id) ?: inlineOriginalCreatedAtMillis
+            SinglePropertiesAsyncMetadata(contentMetadata = content, originalCreatedAtMillis = originalCreated)
+        }
+    }
+    val contentMetadata = asyncMetadata.contentMetadata
     val folderSubtreeStats = if (file.isFolder && isDriveFolderId(file.id)) {
         driveRepo.folderSubtreeStats(file.id)
     } else null
-    val originalCreatedAtMillis = driveRepo.originalCreatedAtMillis(file.id)
-        ?: file.params["piko_original_created_at"]?.toLongOrNull()
+    val originalCreatedAtMillis = asyncMetadata.originalCreatedAtMillis
     DetailSection(
         buildList {
             if (file.isFolder) {
@@ -498,15 +517,33 @@ private fun SelectionDetails(target: PropertiesTarget.Selection) {
             file.sizeBytes
         }
     }
-    val totalDurationSeconds = target.files.sumOf { file ->
-        if (file.isFolder) {
-            driveRepo.folderSubtreeStats(file.id)?.let { (it.physical + it.vaulted).durationMillis } ?: 0L
-        } else {
-            file.params["duration"]?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (it * 1000).toLong() }
-                ?: driveRepo.contentMetadataOf(file)?.durationMillis?.takeIf { it > 0 }
-                ?: 0L
+    val baseDurationMillis = remember(target.files, driveRepo) {
+        target.files.sumOf { file ->
+            if (file.isFolder) {
+                driveRepo.folderSubtreeStats(file.id)?.let { (it.physical + it.vaulted).durationMillis } ?: 0L
+            } else {
+                file.params["duration"]?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (it * 1000).toLong() } ?: 0L
+            }
         }
-    } / 1000L
+    }
+    val extraDurationMillis by produceState(initialValue = 0L, key1 = target.files, key2 = driveRepo) {
+        val missingFiles = target.files.filter { file ->
+            !file.isFolder && file.params["duration"]?.toDoubleOrNull()?.takeIf { it > 0 } == null
+        }
+        if (missingFiles.isEmpty()) {
+            value = 0L
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val keysByFile = missingFiles.mapNotNull { file ->
+                ContentKey.of(file)?.let { file to it }
+            }
+            if (keysByFile.isEmpty()) return@withContext 0L
+            val batch = driveRepo.contentMetadataBatch(keysByFile.map { it.second })
+            keysByFile.sumOf { (_, key) -> batch[key]?.durationMillis?.takeIf { it > 0 } ?: 0L }
+        }
+    }
+    val totalDurationSeconds = (baseDurationMillis + extraDurationMillis) / 1000L
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Surface(
@@ -621,6 +658,11 @@ private fun summarizeSourceUrl(url: String): String {
 private fun FullName(name: DriveItemName) {
     DetailHeading(name.headingText, name.headingOriginal)
 }
+
+private data class SinglePropertiesAsyncMetadata(
+    val contentMetadata: ContentMetadata? = null,
+    val originalCreatedAtMillis: Long? = null,
+)
 
 private sealed interface PropertiesFolderUsage {
     data object Loading : PropertiesFolderUsage

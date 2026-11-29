@@ -65,9 +65,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import io.github.nihildigit.pikpak.FileStat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -447,6 +449,29 @@ internal fun CacheSectionContent(
                                             )
                                         }
                                     } else {
+                                        val knownFilesById by produceState<Map<String, FileStat>>(
+                                            initialValue = emptyMap(),
+                                            key1 = identifiedEntries,
+                                            key2 = driveRepository,
+                                        ) {
+                                            val repo = driveRepository
+                                            val ids = identifiedEntries.asSequence()
+                                                .map { it.fileId }
+                                                .filter { it.isNotBlank() }
+                                                .distinct()
+                                                .toList()
+                                            if (repo == null || ids.isEmpty()) {
+                                                value = emptyMap()
+                                                return@produceState
+                                            }
+                                            value = withContext(Dispatchers.IO) {
+                                                buildMap(ids.size) {
+                                                    for (id in ids) {
+                                                        repo.knownFile(id)?.let { put(id, it) }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         LazyColumn(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -455,9 +480,7 @@ internal fun CacheSectionContent(
                                         ) {
                                             itemsIndexed(identifiedEntries, key = { _, it -> it.cachePath }) { index, item ->
                                                 val isLastRow = index == identifiedEntries.lastIndex && legacyEntries.isEmpty()
-                                                val knownFile = remember(item.fileId, driveRepository) {
-                                                    if (item.fileId.isNotBlank()) driveRepository?.knownFile(item.fileId) else null
-                                                }
+                                                val knownFile = if (item.fileId.isNotBlank()) knownFilesById[item.fileId] else null
                                                 val percent = (item.coverageRatio * 100f).toInt().coerceIn(0, 100)
                                                 val localizedQuality = when {
                                                     item.qualityLabel.isBlank() -> null

@@ -53,9 +53,12 @@ internal fun DownloadTask.canPlayNow(): Boolean =
 internal fun LocalTransferVisual(task: DownloadTask, isSpoilerBlurred: Boolean) {
     val files = LocalPikoPlatform.current.localFiles
     val isMedia = task.isMedia()
-    val imageModel = remember(task.thumbnailLink, task.destinationPath) {
-        task.thumbnailLink.ifEmpty { null } ?: files.thumbnailModel(task.destinationPath)
-            .takeIf { isMedia || task.fileName.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS }
+    val canHaveLocalThumbnail = task.status == DownloadStatus.COMPLETED &&
+        task.destinationPath.isNotEmpty() &&
+        (isMedia || task.fileName.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS)
+    val imageModel = remember(files, task.thumbnailLink, task.destinationPath, canHaveLocalThumbnail) {
+        task.thumbnailLink.ifEmpty { null }
+            ?: if (canHaveLocalThumbnail) files.thumbnailModel(task.destinationPath) else null
     }
     ListLeadingMedia(
         thumbnail = imageModel,

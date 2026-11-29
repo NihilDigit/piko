@@ -61,6 +61,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -112,7 +113,10 @@ import dev.piko.ui.components.PikoSheet
 import androidx.compose.material3.TextButton
 import dev.piko.ui.components.fileDropTarget
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.focusable
@@ -451,6 +455,9 @@ private fun filtered(
         val allFolders = driveRepo.allDescendantFolders(rootCrumb.id)
         if (allFolders.isNotEmpty()) {
             val byId = allFolders.associateBy { it.id }
+            val fallbackById by lazy {
+                if (rootCrumb.id.isEmpty()) byId else driveRepo.allDescendantFolders("").associateBy { it.id }
+            }
             fun buildStack(folder: FileStat): List<PikoPathBreadcrumb>? {
                 val chain = ArrayDeque<PikoPathBreadcrumb>()
                 val visited = HashSet<String>()
@@ -460,7 +467,7 @@ private fun filtered(
                     chain.addFirst(PikoPathBreadcrumb(cur.id, cur.name))
                     val parentId = cur.parentId
                     if (parentId == rootCrumb.id) return root + chain
-                    cur = byId[parentId] ?: driveRepo.knownFile(parentId)?.takeIf { it.isFolder }
+                    cur = byId[parentId] ?: fallbackById[parentId]
                 }
                 return if (chain.isEmpty()) null else root + chain
             }
@@ -519,6 +526,10 @@ private fun FolderMapTree(
     val driveRepo = dev.piko.ui.LocalPikoServices.current.driveRepository
     val emptyFolders by driveRepo.folderEmptiness.collectAsState()
     val vaultedFolders by driveRepo.vaultedFolders.collectAsState()
+    val treeBuildProgress by driveRepo.treeBuildProgressFlow.collectAsState()
+    val indexedFoldersById = remember(driveRepo, treeBuildProgress.foldersRead, state.levels.size) {
+        driveRepo.allDescendantFolders("").associateBy { it.id }
+    }
     val query = state.query
     val filterShown = state.filterShown
     val currentId = current.lastOrNull()?.id
@@ -699,6 +710,7 @@ private fun FolderMapTree(
                         row = row,
                         state = state,
                         driveRepo = driveRepo,
+                        indexedFoldersById = indexedFoldersById,
                         emptyFolders = emptyFolders,
                         vaultedFolders = vaultedFolders,
                         current = current,
@@ -717,6 +729,7 @@ private fun MapNodeRow(
     row: MapRow,
     state: FolderMapState,
     driveRepo: PikoDriveRepository,
+    indexedFoldersById: Map<String, FileStat>,
     emptyFolders: Map<String, Boolean>,
     vaultedFolders: Set<String>,
     current: List<PikoPathBreadcrumb>,
@@ -735,7 +748,21 @@ private fun MapNodeRow(
     val bring = remember { BringIntoViewRequester() }
     LaunchedEffect(highlighted) { if (highlighted) bring.bringIntoView() }
 
-    val knownFile = node.file ?: if (isDriveFolderId(id) || node.isArchive) driveRepo.knownFile(id) else null
+    val immediateKnownFile = node.file ?: if (isDriveFolderId(id) && !node.isArchive) indexedFoldersById[id] else null
+    val knownFile by produceState(
+        initialValue = immediateKnownFile,
+        key1 = id,
+        key2 = immediateKnownFile,
+        key3 = driveRepo,
+    ) {
+        if (immediateKnownFile != null) {
+            value = immediateKnownFile
+            return@produceState
+        }
+        if (isDriveFolderId(id) || node.isArchive) {
+            value = withContext(Dispatchers.IO) { driveRepo.knownFile(id) }
+        }
+    }
     val isEmptyFolder = (loaded != null && loaded.nodes.isEmpty()) ||
         (knownFile?.isFolder == true && emptyFolders[id] == true)
     val folderHasVault = knownFile?.isFolder == true && id in vaultedFolders

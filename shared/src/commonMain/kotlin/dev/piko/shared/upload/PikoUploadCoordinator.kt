@@ -20,6 +20,8 @@ import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFile
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.update.isNetworkFailure
+import dev.piko.shared.util.PikoLock
+import dev.piko.shared.util.withPikoLock
 import io.github.nihildigit.pikpak.BandwidthLimiter
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.runBlocking
@@ -125,14 +127,13 @@ class PikoUploadCoordinator(
     private val restoreCompleted = CompletableDeferred<Unit>()
     private val persistLock = Mutex()
     /**
-     * 保护来源授权引用计数与准备队列内存状态（`stateMutex` 角色）。
+     * 保护来源授权引用计数与准备队列内存状态。
      *
-     * 不变量：主线程同步入口（[request]、[clearRequest]、[enqueue]、[pauseBatch]、[resumeBatch]、[removeBatch]、[releaseIfUnused]）
-     * 通过 `runBlocking` 获取这两把锁，因此持锁代码块内**严禁**执行任何挂起 I/O、网络调用或等待子协程，
-     * 且需要同时加锁时禁止反转顺序，以免卡死主线程或发生死锁。
+     * 不变量：仅用于极短的纯内存临界区，严禁在持锁期间执行 SQLite/磁盘 I/O、网络调用或等待子协程，
+     * 且禁止同时持锁反转顺序，确保主线程同步控制入口无阻塞。
      */
-    private val sourceLock = Mutex()
-    private val preparationLock = Mutex()
+    private val sourceLock = PikoLock()
+    private val preparationLock = PikoLock()
     private val preparationJobs = mutableMapOf<String, Job>()
     private val pausedBatches = mutableSetOf<String>()
     private val preparingSources = mutableMapOf<String, Set<String>>()
@@ -196,15 +197,15 @@ class PikoUploadCoordinator(
 
     fun request(selection: UploadSelection) {
         if (selection.isEmpty) return
-        val previous = runBlocking { sourceLock.withLock {
+        val previous = withPikoLock(sourceLock) {
             retainSources((selection.files + selection.folders).mapTo(HashSet(), sources::permissionKey))
             _pendingRequest.value.also { _pendingRequest.value = selection.copy(files = selection.files.distinct(), folders = selection.folders.distinct()) }
-        } }
+        }
         previous?.let { (it.files + it.folders).mapTo(HashSet(), sources::permissionKey).forEach(::releaseIfUnused) }
     }
 
     fun clearRequest() {
-        val previous = runBlocking { sourceLock.withLock { _pendingRequest.value.also { _pendingRequest.value = null } } }
+        val previous = withPikoLock(sourceLock) { _pendingRequest.value.also { _pendingRequest.value = null } }
         previous?.let { (it.files + it.folders).mapTo(HashSet(), sources::permissionKey).forEach(::releaseIfUnused) }
     }
 
@@ -231,30 +232,31 @@ class PikoUploadCoordinator(
             preparationBlockReason(frozen, parentId, previous)?.let { return UploadEnqueueResult.Rejected(it) }
             if (_preparations.compareAndSet(previous, previous + preparation)) break
         }
-        if (!persistUploadPrep(preparation, frozen, WorkJobStatus.IN_PROGRESS)) {
+        if (driveRepository.workJournal?.isPersistentFor(preparation.account) == false) {
             _preparations.update { all -> all.filterNot { it.id == preparation.id } }
             val msg = tr("无法记录上传准备状态，请检查本机存储空间", "Could not persist upload preparation; check device storage", "アップロード準備を記録できませんでした。端末の空き容量を確認してください", "업로드 준비 상태를 기록할 수 없습니다. 기기 저장 공간을 확인하세요", "無法記錄上傳準備狀態，請檢查本機儲存空間")
             _messages.tryEmit(msg)
             return UploadEnqueueResult.Rejected(msg)
         }
-        runBlocking { sourceLock.withLock {
+        withPikoLock(sourceLock) {
             val keys = (frozen.files + frozen.folders).mapTo(HashSet(), sources::permissionKey)
             retainSources(keys)
             preparingSources[preparation.id] = keys
-        } }
+        }
         PikoLog.i(TAG, "Upload preparation ${preparation.id} accepted: items=${frozen.count}, target=${logFolder(parentId)}")
         val preparing = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            persistUploadPrep(preparation, frozen, WorkJobStatus.IN_PROGRESS)
             prepare(client, frozen, preparation)
         }
-        runBlocking { preparationLock.withLock { preparationJobs[preparation.id] = preparing } }
+        withPikoLock(preparationLock) { preparationJobs[preparation.id] = preparing }
         preparing.invokeOnCompletion { error ->
-            runBlocking { preparationLock.withLock {
+            withPikoLock(preparationLock) {
                 if (preparationJobs[preparation.id] === preparing) preparationJobs.remove(preparation.id)
                 pausedBatches.remove(preparation.id)
-            } }
+            }
             if (error != null) _preparations.update { all -> all.map { work -> if (work.id == preparation.id && work.isRunning)
                 work.copy(result = UploadPreparationResult(UploadPreparationCompletion.STOPPED, tr("上传准备已停止，请核对队列中的文件与目标文件夹", "Upload preparation stopped. Check queued files and destination folder", "アップロードの準備が停止しました。キュー内のファイルと保存先フォルダーを確認してください", "업로드 준비가 중지되었습니다. 대기열의 파일과 대상 폴더를 확인해 주세요", "上傳準備已停止，請核對佇列中的檔案與目標資料夾"), nowMs())) else work } }
-            val released = runBlocking { sourceLock.withLock { preparingSources.remove(preparation.id).orEmpty() } }
+            val released = withPikoLock(sourceLock) { preparingSources.remove(preparation.id).orEmpty() }
             released.forEach(::releaseIfUnused)
         }
         preparing.start()
@@ -276,21 +278,34 @@ class PikoUploadCoordinator(
         fun issue(key: String, path: String, kind: UploadPreparationIssueKind) {
             work = work.copy(issues = work.issues + UploadPreparationIssue(key, path, kind)); publish()
         }
-        suspend fun queue(key: String, path: String, task: UploadTask, entryKey: String) = preparationLock.withLock {
+        suspend fun queue(key: String, path: String, task: UploadTask, entryKey: String) {
             currentCoroutineContext().ensureActive()
-            if (work.id !in preparationJobs) throw CancellationException(tr("上传准备已移除", "Upload preparation removed", "アップロードの準備を削除しました", "업로드 준비를 삭제했습니다", "上傳準備已移除"))
-            if (batchName == null) {
-                val firstName = work.sources.firstOrNull()?.title ?: task.fileName
-                batchName = if (selection.files.isEmpty() && selection.folders.size == 1) firstName else tr("$firstName 等 ${selection.count} 项", "$firstName and ${enCount(selection.count, "item", "items")}", "$firstName ほか ${selection.count} 項目", "$firstName 등 ${selection.count}개 항목", "$firstName 等 ${selection.count} 項")
+            val accepted = withPikoLock(preparationLock) {
+                if (work.id !in preparationJobs) throw CancellationException(tr("上传准备已移除", "Upload preparation removed", "アップロードの準備を削除しました", "업로드 준비를 삭제했습니다", "上傳準備已移除"))
+                if (batchName == null) {
+                    val firstName = work.sources.firstOrNull()?.title ?: task.fileName
+                    batchName = if (selection.files.isEmpty() && selection.folders.size == 1) firstName else tr("$firstName 等 ${selection.count} 项", "$firstName and ${enCount(selection.count, "item", "items")}", "$firstName ほか ${selection.count} 項目", "$firstName 등 ${selection.count}개 항목", "$firstName 等 ${selection.count} 項")
+                }
+                val withEntryKey = task.copy(prepEntryKey = entryKey)
+                val queued = if (grouped) withEntryKey.copy(batchId = work.id, batchName = batchName,
+                    batchParentId = work.parentId, batchParentName = work.parentName, batchIsFolder = selection.folders.isNotEmpty()) else withEntryKey
+                val acceptedTask = if (work.id in pausedBatches) queued.copy(status = UploadStatus.PAUSED) else queued
+                _tasks.update { it + (acceptedTask.taskId to acceptedTask) }
+                bumpStructuralRevision()
+                work = work.copy(files = work.files + UploadPreparedFile(key, path, task.taskId))
+                publish()
+                acceptedTask
             }
-            val withEntryKey = task.copy(prepEntryKey = entryKey)
-            val queued = if (grouped) withEntryKey.copy(batchId = work.id, batchName = batchName,
-                batchParentId = work.parentId, batchParentName = work.parentName, batchIsFolder = selection.folders.isNotEmpty()) else withEntryKey
-            val accepted = if (work.id in pausedBatches) queued.copy(status = UploadStatus.PAUSED) else queued
-            _tasks.update { it + (accepted.taskId to accepted) }
-            bumpStructuralRevision()
-            driveRepository.workJournal?.recordReceipt(work.account, work.id, "queued:$entryKey", accepted.taskId)
-            work = work.copy(files = work.files + UploadPreparedFile(key, path, task.taskId)); publish()
+            val journal = driveRepository.workJournal
+            if (journal != null) {
+                val account = work.account
+                val prepId = work.id
+                scope.launch(Dispatchers.IO) {
+                    runSuspendCatching {
+                        journal.recordReceipt(account, prepId, "queued:$entryKey", accepted.taskId)
+                    }.logFailure(TAG, "Failed to record queued upload receipt for prep=$prepId")
+                }
+            }
         }
         suspend fun readFile(key: String, path: String, uri: String, parent: String, name: String): UploadTask? {
             val task = runSuspendCatching { newTask(client.account, uri, parent, name) }
@@ -481,7 +496,7 @@ class PikoUploadCoordinator(
     private suspend fun restoreDurablePreparations(client: PikPakClient) {
         restoreCompleted.await()
         val journal = driveRepository.workJournal ?: return
-        val stored = journal.loadInProgressUploadPrepJobs(client.account)
+        val stored = withContext(Dispatchers.IO) { journal.loadInProgressUploadPrepJobs(client.account) }
         if (stored.isEmpty()) return
         val persistedTaskEntryKeys = _tasks.value.values
             .asSequence()
@@ -492,12 +507,13 @@ class PikoUploadCoordinator(
             val files = payload.pendingEntries.filter { it.relativeDirectory == PREP_KIND_FILE }.map { it.sourceUri }
             val folders = payload.pendingEntries.filter { it.relativeDirectory == PREP_KIND_FOLDER }.map { it.sourceUri }
             if (files.isEmpty() && folders.isEmpty()) {
-                journal.deleteJob(client.account, payload.prepId)
+                withContext(Dispatchers.IO) { journal.deleteJob(client.account, payload.prepId) }
                 continue
             }
+            val receipts = withContext(Dispatchers.IO) { journal.loadReceipts(client.account, payload.prepId) }
             val alreadyQueuedForPrep = HashSet<String>().apply {
                 persistedTaskEntryKeys.filterTo(this) { it.contains("|${payload.prepId}|") }
-                journal.loadReceipts(client.account, payload.prepId).keys.forEach { receiptKey ->
+                receipts.keys.forEach { receiptKey ->
                     if (receiptKey.startsWith("queued:")) {
                         val entryKey = receiptKey.removePrefix("queued:")
                         if (entryKey in persistedTaskEntryKeys) add(entryKey)
@@ -505,7 +521,7 @@ class PikoUploadCoordinator(
                 }
             }
             if (folders.isEmpty() && files.all { uri -> "file|${payload.prepId}|${payload.rootParentId}|$uri" in alreadyQueuedForPrep }) {
-                journal.saveUploadPrepJob(payload, status = WorkJobStatus.COMPLETED)
+                withContext(Dispatchers.IO) { journal.saveUploadPrepJob(payload, status = WorkJobStatus.COMPLETED) }
                 continue
             }
             val parentName = payload.directories[PREP_PARENT_NAME_KEY].orEmpty()
@@ -534,12 +550,11 @@ class PikoUploadCoordinator(
             val preparing = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 prepare(client, selection, preparation, alreadyQueuedEntryKeys = alreadyQueuedForPrep)
             }
-            preparationLock.withLock { preparationJobs[preparation.id] = preparing }
+            withPikoLock(preparationLock) { preparationJobs[preparation.id] = preparing }
             preparing.invokeOnCompletion {
-                runBlocking {
-                    preparationLock.withLock {
-                        if (preparationJobs[preparation.id] === preparing) preparationJobs.remove(preparation.id)
-                    }
+                withPikoLock(preparationLock) {
+                    if (preparationJobs[preparation.id] === preparing) preparationJobs.remove(preparation.id)
+                    pausedBatches.remove(preparation.id)
                 }
             }
             preparing.start()
@@ -601,12 +616,12 @@ class PikoUploadCoordinator(
 
     fun pauseBatch(batchId: String) {
         var pausedCount = 0
-        val ids = runBlocking { preparationLock.withLock {
+        val ids = withPikoLock(preparationLock) {
             if (batchId in preparationJobs) pausedBatches += batchId
             val pair = pauseBatchTasks(batchId)
             pausedCount = pair.second
             pair.first
-        } }
+        }
         if (pausedCount > 0) {
             PikoLog.i(TAG, "Paused upload batch: batch=$batchId, paused=$pausedCount")
         }
@@ -634,49 +649,126 @@ class PikoUploadCoordinator(
 
     fun resumeBatch(batchId: String) {
         var resumedCount = 0
-        runBlocking { preparationLock.withLock {
+        withPikoLock(preparationLock) {
             pausedBatches.remove(batchId)
-            _tasks.value.values.filter { it.batchId == batchId }.forEach { task ->
-                if (task.status == UploadStatus.PAUSED || task.status == UploadStatus.FAILED) {
-                    resumedCount++
-                    resumeInternal(task.taskId, log = false)
+            val now = nowMs()
+            _tasks.update { tasks ->
+                var localResumed = 0
+                val updated = tasks.mapValues { (_, task) ->
+                    if (task.batchId == batchId && (task.status == UploadStatus.PAUSED || task.status == UploadStatus.FAILED)) {
+                        localResumed++
+                        task.copy(status = UploadStatus.QUEUED, errorMessage = null, queuedAtMs = now)
+                    } else task
                 }
+                resumedCount = localResumed
+                if (localResumed == 0) tasks else updated
             }
-        } }
+            if (resumedCount > 0) bumpStructuralRevision()
+        }
         if (resumedCount > 0) {
             PikoLog.i(TAG, "Resumed upload batch: batch=$batchId, resumed=$resumedCount")
         }
     }
 
     fun removeBatch(batchId: String) {
-        val (preparing, ids) = runBlocking { preparationLock.withLock {
+        val (preparing, ids) = withPikoLock(preparationLock) {
             pausedBatches.remove(batchId)
             preparationJobs.remove(batchId) to pauseBatchTasks(batchId).first
-        } }
+        }
         PikoLog.i(TAG, "Removing upload batch: batch=$batchId, tasks=${ids.size}, wasPreparing=${preparing != null}")
         preparing?.cancel()
-        ids.forEach { removeInternal(it, log = false) }
+        if (ids.isNotEmpty()) {
+            val removedTasks = mutableListOf<UploadTask>()
+            val jobsById = HashMap<String, Job?>()
+            for (id in ids) {
+                jobsById[id] = cancelRunning(id)
+            }
+            _tasks.update { tasks ->
+                removedTasks.clear()
+                var changed = false
+                for (id in ids) {
+                    tasks[id]?.let {
+                        removedTasks += it
+                        changed = true
+                    }
+                }
+                if (changed) tasks - ids else tasks
+            }
+            if (removedTasks.isNotEmpty()) {
+                bumpStructuralRevision()
+                removedTasks.mapTo(HashSet()) { it.sourceUri }.forEach(::releaseIfUnused)
+                val pendingRemote = removedTasks.mapNotNull { task ->
+                    val session = task.session ?: return@mapNotNull null
+                    if (task.status == UploadStatus.COMPLETED) return@mapNotNull null
+                    Triple(task, session, jobsById[task.taskId])
+                }
+                if (pendingRemote.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        val touchedParents = mutableMapOf<String, MutableSet<String>>()
+                        for ((task, session, job) in pendingRemote) {
+                            job?.join()
+                            val client = clientProvider.currentClient.value?.takeIf { it.account == task.account }
+                            if (client == null) {
+                                PikoLog.i(TAG, "Removed upload task ${task.taskId} while account is inactive; remote pending file ${session.fileId} left in ${logFolder(task.parentId)}")
+                                continue
+                            }
+                            runSuspendCatching { client.cancelUpload(session) }
+                                .logFailure(TAG, "Failed to cancel pending upload session on remove: task=${task.taskId}, remoteFile=${session.fileId}")
+                            touchedParents.getOrPut(client.account) { HashSet() }.add(task.parentId)
+                        }
+                        for ((acct, parents) in touchedParents) {
+                            driveRepository.applyWriteChange(acct, DriveChange.ContentsChanged(parents))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** 把所有未完成的任务转为暂停。Android 前台服务被系统叫停时用。 */
-    fun pauseAll() {
+    fun pauseAll() = pauseAllInternal(account = null)
+
+    /** 原子暂停指定账号下的全部活跃上传任务及正在准备中的上传批次。 */
+    fun pauseAll(account: String) = pauseAllInternal(account = account)
+
+    private fun pauseAllInternal(account: String?) {
         var pausedCount = 0
-        _tasks.update { tasks ->
-            var localPaused = 0
-            val updated = tasks.mapValues { (_, task) ->
-                if (task.status.isActive) {
-                    localPaused++
-                    task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L)
-                } else task
+        val pausedIds = withPikoLock(preparationLock) {
+            val matchingPrepIds = if (account == null) {
+                preparationJobs.keys.toList()
+            } else {
+                _preparations.value.asSequence()
+                    .filter { it.account == account && it.id in preparationJobs }
+                    .map { it.id }
+                    .toList()
             }
-            pausedCount = localPaused
-            if (localPaused == 0) tasks else updated
+            pausedBatches.addAll(matchingPrepIds)
+            var ids = emptySet<String>()
+            _tasks.update { tasks ->
+                var localPaused = 0
+                val matched = HashSet<String>()
+                val updated = tasks.mapValues { (id, task) ->
+                    if ((account == null || task.account == account) && task.status.isActive) {
+                        localPaused++
+                        matched += id
+                        task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L)
+                    } else task
+                }
+                pausedCount = localPaused
+                ids = matched
+                if (localPaused == 0) tasks else updated
+            }
+            if (pausedCount > 0) bumpStructuralRevision()
+            ids
         }
         if (pausedCount > 0) {
-            bumpStructuralRevision()
             PikoLog.i(TAG, "Paused all active uploads: count=$pausedCount")
         }
-        running.value.values.forEach { it.cancel() }
+        if (account == null) {
+            running.value.values.forEach { it.cancel() }
+        } else {
+            pausedIds.forEach(::cancelRunning)
+        }
     }
 
     /**
@@ -1132,14 +1224,14 @@ class PikoUploadCoordinator(
 
     /** 同一个文件可能排了不止一次，全部传完或移除后才交还读取授权。 */
     private fun releaseIfUnused(uri: String) {
-        runBlocking { sourceLock.withLock {
+        withPikoLock(sourceLock) {
             val key = sources.permissionKey(uri)
             val pending = _pendingRequest.value
             val stillNeeded = preparingSources.values.any { key in it } ||
                 (pending?.files.orEmpty() + pending?.folders.orEmpty()).any { sources.permissionKey(it) == key } ||
                 _tasks.value.values.any { it.status != UploadStatus.COMPLETED && sources.permissionKey(it.sourceUri) == key }
             if (!stillNeeded) runCatching { sources.release(key) }.logFailure(TAG, "Failed to release upload source permission")
-        } }
+        }
     }
 
     private fun retainSources(keys: Set<String>) {

@@ -265,6 +265,26 @@ internal class DriveListingProjection(
 
     private var cachedSupplementalSource: List<FileStat>? = null
     private var cachedSupplementalById: Map<String, FileStat> = emptyMap()
+    private val recentlySeenLock = PikoLock()
+    private val recentlySeenFiles = LinkedHashMap<String, FileStat>()
+
+    private fun rememberSeenFiles(items: Collection<FileStat>) {
+        if (items.isEmpty()) return
+        withPikoLock(recentlySeenLock) {
+            for (file in items) {
+                recentlySeenFiles.remove(file.id)
+                recentlySeenFiles[file.id] = file
+            }
+            while (recentlySeenFiles.size > MAX_RECENTLY_SEEN_FILES) {
+                val eldest = recentlySeenFiles.keys.firstOrNull() ?: break
+                recentlySeenFiles.remove(eldest)
+            }
+        }
+    }
+
+    private fun clearRecentlySeenFiles() {
+        withPikoLock(recentlySeenLock) { recentlySeenFiles.clear() }
+    }
 
     private fun supplementalFile(id: String): FileStat? {
         val list = ctx.supplementalFiles()
@@ -283,7 +303,9 @@ internal class DriveListingProjection(
     fun knownFile(id: String): FileStat? = displayedFilesById[id]
         ?: filesById[id]
         ?: supplementalFile(id)
-        ?: ctx.driveRepo.knownFile(id)
+        ?: withPikoLock(recentlySeenLock) { recentlySeenFiles[id] }
+        ?: ctx.driveRepo.optimisticCandidates().firstOrNull { it.id == id }
+        ?: ctx.driveRepo.driveTreeIndex.flow.value.entries[id]
 
     val sectionHeaders: List<IndexedValue<DriveListItem.SectionHeader>> by derivedStateOf {
         displayItems.withIndex().mapNotNull { (index, item) ->
@@ -506,6 +528,7 @@ internal class DriveListingProjection(
                                 isRefreshing = false
                             }
                         }
+                        rememberSeenFiles(raw)
                     }
                 }
             }
@@ -789,13 +812,16 @@ internal class DriveListingProjection(
         )
     }
 
-    private fun showLibrary(library: DriveLibrary, listing: LibraryListing) = Snapshot.withMutableSnapshot {
-        baseFiles = listing.files
-        if (!ctx.search.isGlobalSearchActive) {
-            ctx.selection.retainSelected(listing.files.mapTo(HashSet()) { it.id })
+    private fun showLibrary(library: DriveLibrary, listing: LibraryListing) {
+        rememberSeenFiles(listing.files)
+        Snapshot.withMutableSnapshot {
+            baseFiles = listing.files
+            if (!ctx.search.isGlobalSearchActive) {
+                ctx.selection.retainSelected(listing.files.mapTo(HashSet()) { it.id })
+            }
+            libraryEvents = listing.events
+            loadedFolderId = library.id
         }
-        libraryEvents = listing.events
-        loadedFolderId = library.id
     }
 
     private suspend fun fetchLibrary(library: DriveLibrary): Result<LibraryListing> = when (library) {
@@ -1026,6 +1052,7 @@ internal class DriveListingProjection(
             ctx.driveRepo.clientRevision.collect { revision ->
                 if (revision != previous && ctx.canAcceptAction()) {
                     libraryListings.clear()
+                    clearRecentlySeenFiles()
                     if (ctx.archiveView() != null) load()
                 }
                 previous = revision
@@ -1409,5 +1436,6 @@ internal class DriveListingProjection(
 
     private companion object {
         const val PREFETCH_DWELL_MILLIS = 400L
+        const val MAX_RECENTLY_SEEN_FILES = 2_048
     }
 }

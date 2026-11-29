@@ -32,10 +32,13 @@ import io.github.nihildigit.pikpak.DriveTask
 import io.github.nihildigit.pikpak.PikPakException
 import io.github.nihildigit.pikpak.TaskPhase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -510,7 +513,23 @@ class TransfersState(
         allCompleted.any { it !is TransferItem.Local && it !is TransferItem.LocalBatch }
     }
 
-    fun pauseAll() = controllableWork.filter(::isPausable).forEach(::pause)
+    fun pauseAll() {
+        val pausable = controllableWork.filter(::isPausable)
+        if (pausable.isEmpty()) return
+        var hasDownloads = false
+        var hasUploads = false
+        val others = mutableListOf<TransferItem>()
+        for (item in pausable) {
+            when (item) {
+                is TransferItem.Local, is TransferItem.LocalBatch -> hasDownloads = true
+                is TransferItem.Upload, is TransferItem.UploadBatch -> hasUploads = true
+                else -> others += item
+            }
+        }
+        if (hasDownloads) coordinator.pauseAll()
+        if (hasUploads) uploads.pauseAll(account)
+        others.forEach(::pause)
+    }
 
     fun resumeAll() = controllableWork.filter(::isResumable).forEach(::resume)
 
@@ -753,38 +772,44 @@ class TransfersState(
     private suspend fun loadThumbnails(ids: List<String>) {
         val missing = ids.filter { it !in thumbnails }.take(THUMBNAIL_BATCH)
         if (missing.isEmpty()) return
-        val resolved = mutableMapOf<String, String>()
-        for (id in missing) {
-            driveRepo.knownFile(id)?.thumbnailLink?.takeIf { it.isNotBlank() }?.let { resolved[id] = it }
-        }
-        val unresolved = missing.filter { it !in resolved }
-        if (unresolved.isNotEmpty()) {
-            val parents = mutableMapOf<String, String>()
-            for (id in unresolved) {
-                val knownParent = driveRepo.knownFile(id)?.parentId ?: driveRepo.knownParentOf(id)
-                if (knownParent != null) {
-                    parents[id] = knownParent
-                } else {
-                    driveRepo.getFileDetail(id)
-                        .onSuccess { detail -> parents[id] = detail.parentId }
-                        .onFailure { err ->
-                            if ((err as? PikPakException)?.httpStatus == 404) {
-                                resolved[id] = ""
-                            } else {
-                                PikoLog.d(TAG, "Deferred thumbnail detail lookup for $id: ${err.message}")
+        val resolved = withContext(Dispatchers.IO) {
+            val found = mutableMapOf<String, String>()
+            val knownById = HashMap<String, io.github.nihildigit.pikpak.FileStat?>(missing.size * 2)
+            for (id in missing) {
+                val known = driveRepo.knownFile(id)
+                knownById[id] = known
+                known?.thumbnailLink?.takeIf { it.isNotBlank() }?.let { found[id] = it }
+            }
+            val unresolved = missing.filter { it !in found }
+            if (unresolved.isNotEmpty()) {
+                val parents = mutableMapOf<String, String>()
+                for (id in unresolved) {
+                    val knownParent = knownById[id]?.parentId ?: driveRepo.knownParentOf(id)
+                    if (knownParent != null) {
+                        parents[id] = knownParent
+                    } else {
+                        driveRepo.getFileDetail(id)
+                            .onSuccess { detail -> parents[id] = detail.parentId }
+                            .onFailure { err ->
+                                if ((err as? PikPakException)?.httpStatus == 404) {
+                                    found[id] = ""
+                                } else {
+                                    PikoLog.d(TAG, "Deferred thumbnail detail lookup for $id: ${err.message}")
+                                }
                             }
-                        }
+                    }
+                }
+                for (parentId in parents.values.distinct()) {
+                    val listing = driveRepo.listAllFiles(parentId)
+                        .onFailure { err -> PikoLog.d(TAG, "Deferred thumbnail folder listing for ${logFolder(parentId)}: ${err.message}") }
+                        .getOrNull() ?: continue
+                    val byId = listing.associateBy { it.id }
+                    for ((id, pid) in parents) {
+                        if (pid == parentId) found[id] = byId[id]?.thumbnailLink.orEmpty()
+                    }
                 }
             }
-            for (parentId in parents.values.distinct()) {
-                val listing = driveRepo.listAllFiles(parentId)
-                    .onFailure { err -> PikoLog.d(TAG, "Deferred thumbnail folder listing for ${logFolder(parentId)}: ${err.message}") }
-                    .getOrNull() ?: continue
-                val byId = listing.associateBy { it.id }
-                for ((id, pid) in parents) {
-                    if (pid == parentId) resolved[id] = byId[id]?.thumbnailLink.orEmpty()
-                }
-            }
+            found
         }
         // 已成功核对但无缩略图的记为空串免得重复拉取；瞬态网络报错的不写入缓存，留待下次重试
         if (resolved.isNotEmpty()) {
