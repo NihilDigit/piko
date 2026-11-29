@@ -241,7 +241,7 @@ jobs:
             if (Test-Path desktopApp/build/reports/tests) {
               Copy-Item desktopApp/build/reports/tests desktopApp/build/reports/tests-attempt1 -Recurse -Force
             }
-            .\gradlew.bat :desktopApp:desktopTest --stacktrace --rerun-tasks
+            .\gradlew.bat :desktopApp:desktopTest --stacktrace --rerun-tasks --refresh-dependencies
           }
 
       - name: Upload test report
@@ -287,9 +287,10 @@ jobs:
         run: |
           .\gradlew.bat :shared:desktopTest --tests "*PikoTreeDatabaseFactoryTest*" `
             :desktopApp:desktopTest --tests "*BundledNativesTest*" --tests "*DesktopPikoDownloadStorageTest*" `
-            --no-daemon --stacktrace `
-            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:+UseParallelGC' `
-            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:+UseParallelGC'
+            --no-daemon --no-configuration-cache --stacktrace `
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
           $testExit = $LASTEXITCODE
           Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*KotlinCompileDaemon*' } |

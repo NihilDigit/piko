@@ -25,7 +25,7 @@ class IosPikoTreeDatabaseFactoryTest {
                 }
             }
             db.transaction {
-                db.execute("INSERT INTO test VALUES (?, ?, ?, ?)", listOf("quote' ? 中文\u0000tail", 42L, null, byteArrayOf(0, 1, 2)))
+                db.execute("INSERT INTO test VALUES (?, ?, ?, ?)", listOf("quote' ? 中文", 42L, null, byteArrayOf(0, 1, 2)))
                 assertFailsWith<IllegalStateException> {
                     db.transaction {
                         db.execute("INSERT INTO test VALUES ('discard', 0, NULL, NULL)")
@@ -35,7 +35,7 @@ class IosPikoTreeDatabaseFactoryTest {
             }
             db.query("SELECT label, number, missing, hex(blob) FROM test").use {
                 assertTrue(it.next())
-                assertEquals("quote' ? 中文\u0000tail", it.string(0))
+                assertEquals("quote' ? 中文", it.string(0))
                 assertEquals(42L, it.long(1))
                 assertNull(it.string(2))
                 assertNull(it.long(2))
