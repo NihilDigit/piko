@@ -278,6 +278,24 @@ class PikoUploadCoordinator(
         fun issue(key: String, path: String, kind: UploadPreparationIssueKind) {
             work = work.copy(issues = work.issues + UploadPreparationIssue(key, path, kind)); publish()
         }
+        val pendingReceipts = LinkedHashMap<String, String>()
+        suspend fun flushPendingReceipts() {
+            if (pendingReceipts.isEmpty()) return
+            val journal = driveRepository.workJournal
+            if (journal == null) {
+                pendingReceipts.clear()
+                return
+            }
+            val batch = HashMap(pendingReceipts)
+            pendingReceipts.clear()
+            val account = work.account
+            val prepId = work.id
+            withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    journal.recordReceipts(account, prepId, batch)
+                }.logFailure(TAG, "Failed to record queued upload receipts batch for prep=$prepId")
+            }
+        }
         suspend fun queue(key: String, path: String, task: UploadTask, entryKey: String) {
             currentCoroutineContext().ensureActive()
             val accepted = withPikoLock(preparationLock) {
@@ -296,14 +314,10 @@ class PikoUploadCoordinator(
                 publish()
                 acceptedTask
             }
-            val journal = driveRepository.workJournal
-            if (journal != null) {
-                val account = work.account
-                val prepId = work.id
-                scope.launch(Dispatchers.IO) {
-                    runSuspendCatching {
-                        journal.recordReceipt(account, prepId, "queued:$entryKey", accepted.taskId)
-                    }.logFailure(TAG, "Failed to record queued upload receipt for prep=$prepId")
+            if (driveRepository.workJournal != null) {
+                pendingReceipts["queued:$entryKey"] = accepted.taskId
+                if (pendingReceipts.size >= 32) {
+                    flushPendingReceipts()
                 }
             }
         }
@@ -396,6 +410,9 @@ class PikoUploadCoordinator(
             PikoLog.w(TAG, "Upload preparation ${work.id} failed unexpectedly", error)
         }
         finally {
+            withContext(NonCancellable) {
+                flushPendingReceipts()
+            }
             val completion = when {
                 stopped -> UploadPreparationCompletion.STOPPED
                 unexpected && (work.files.isNotEmpty() || work.directories.isNotEmpty()) -> UploadPreparationCompletion.PARTIAL

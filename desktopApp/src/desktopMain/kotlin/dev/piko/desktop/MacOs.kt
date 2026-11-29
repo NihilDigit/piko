@@ -1,11 +1,13 @@
 package dev.piko.desktop
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.media.cache.FileCloneOutcome
 import java.awt.Desktop
 import java.awt.Taskbar
 import java.awt.Window
 import java.awt.desktop.AppReopenedListener
 import java.io.File
+import java.io.IOException
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -104,7 +106,16 @@ internal object MacOs {
     }
 
     private const val CLONE_NOFOLLOW = 1
+    private const val MACOS_EXDEV = 18
+    private const val MACOS_EINVAL = 22
     private const val MACOS_ENOTSUP = 45
+    private const val MACOS_EOPNOTSUPP = 102
+
+    internal fun mapCloneErrno(rc: Int): FileCloneOutcome = when (rc) {
+        0 -> FileCloneOutcome.Cloned
+        MACOS_EXDEV, MACOS_ENOTSUP, MACOS_EOPNOTSUPP, MACOS_EINVAL -> FileCloneOutcome.Unsupported
+        else -> throw IOException("APFS clonefile failed (errno=$rc)")
+    }
 
     // Dock 进度通过 AWT Taskbar 同步派发至 AppKit 主线程，放到后台单线程执行以防阻塞或死锁 Swing EDT。
     private val dockProgressExecutor = Executors.newSingleThreadExecutor { runnable ->

@@ -222,7 +222,10 @@ class TransfersStateBatchPauseTest {
             awaitUntil("uploads restored") { !uploads.isRestoring.value }
             uploads.enqueue(UploadSelection(files = (1..6).map { "u$it" }), target.id, target.name)
             awaitUntil("downloads and uploads visible as pausable") {
-                state.canPauseAll && uploads.tasks.value.size == 6 && state.inProgress.size >= 16
+                state.canPauseAll &&
+                    uploads.tasks.value.size == 6 &&
+                    state.inProgress.size >= 17 &&
+                    state.inProgress.any { it is TransferItem.Upload || it is TransferItem.UploadBatch }
             }
 
             state.pauseAll()

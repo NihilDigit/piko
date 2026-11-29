@@ -157,7 +157,7 @@ class WorkspaceViewModelAccountSwitchTest {
                 scope = scope,
                 account = accountA,
                 isStillBound = { activeAccount.get() == accountA },
-                enterRepository = repository::enterAccount,
+                launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
                     driveWorkspace.enterAccount(acct)
                     workspaceEvents.add("A1:$acct")
@@ -169,9 +169,9 @@ class WorkspaceViewModelAccountSwitchTest {
                 "launchActivation must return immediately without blocking on SQLite open (took ${launchElapsedMs}ms)",
             )
             assertTrue(driveWorkspace.contexts.contextsFlow.value.isNotEmpty(), "Workspace contexts remain usable during async open")
-            assertTrue(openStartedForA.await(5, TimeUnit.SECONDS), "repository.enterAccount should start on IO")
+            assertTrue(openStartedForA.await(5, TimeUnit.SECONDS), "repository.enterAccountAsync should start on IO")
             val firstOpenThread = openEvents.first { it.first == accountA }.second
-            assertNotEquals(callerThread, firstOpenThread, "enterAccount must run on Dispatchers.IO, not caller thread")
+            assertNotEquals(callerThread, firstOpenThread, "enterAccountAsync must run on Dispatchers.IO, not caller thread")
 
             // Simulate rapid A -> B -> A while A1 is still blocked inside open():
             // A1 is superseded by B and then A2, so A1 must NOT run enterWorkspace after A1 unblocks.
@@ -180,7 +180,7 @@ class WorkspaceViewModelAccountSwitchTest {
                 scope = scope,
                 account = accountB,
                 isStillBound = { activeAccount.get() == accountB },
-                enterRepository = repository::enterAccount,
+                launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
                     driveWorkspace.enterAccount(acct)
                     workspaceEvents.add("B:$acct")
@@ -193,7 +193,7 @@ class WorkspaceViewModelAccountSwitchTest {
                 scope = scope,
                 account = accountA,
                 isStillBound = { activeAccount.get() == accountA },
-                enterRepository = repository::enterAccount,
+                launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = { acct ->
                     driveWorkspace.enterAccount(acct)
                     workspaceEvents.add("A2:$acct")
@@ -208,6 +208,7 @@ class WorkspaceViewModelAccountSwitchTest {
 
             assertFalse("A1:$accountA" in workspaceEvents, "Superseded activation A1 must not publish workspace state")
             assertFalse("B:$accountB" in workspaceEvents, "Cancelled activation B must not publish workspace state")
+            assertFalse(openEvents.any { it.first == accountB }, "Superseded B token must skip opening B database")
             assertEquals(listOf("A2:$accountA"), workspaceEvents, "Only latest active activation A2 should complete")
             assertTrue(driveWorkspace.tabsFlow.value.isNotEmpty())
         } finally {

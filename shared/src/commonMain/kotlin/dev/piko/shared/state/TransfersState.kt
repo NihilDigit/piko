@@ -515,7 +515,6 @@ class TransfersState(
 
     fun pauseAll() {
         val pausable = controllableWork.filter(::isPausable)
-        if (pausable.isEmpty()) return
         var hasDownloads = false
         var hasUploads = false
         val others = mutableListOf<TransferItem>()
@@ -526,6 +525,16 @@ class TransfersState(
                 else -> others += item
             }
         }
+        if (!hasDownloads) {
+            hasDownloads = coordinator.tasks.value.values.any {
+                isMine(it) && (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING)
+            }
+        }
+        if (!hasUploads) {
+            hasUploads = uploads.tasks.value.values.any { it.account == account && it.status.isActive } ||
+                uploads.preparations.value.any { it.account == account && it.isRunning }
+        }
+        if (!hasDownloads && !hasUploads && others.isEmpty()) return
         if (hasDownloads) coordinator.pauseAll()
         if (hasUploads) uploads.pauseAll(account)
         others.forEach(::pause)

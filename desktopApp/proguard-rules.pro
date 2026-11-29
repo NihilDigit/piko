@@ -36,9 +36,10 @@
     int invoke(java.lang.foreign.MemorySegment, java.lang.foreign.MemorySegment, java.lang.foreign.MemorySegment);
 }
 
-# FFM 下调句柄的 MethodHandle.invokeExact 属签名多态（@PolymorphicSignature），
+# FFM 下调句柄的 MethodHandle.invokeExact 与捕获状态读取的 VarHandle.get 均属签名多态（@PolymorphicSignature），
 # ProGuard 逐字核对库方法签名时会报找不到。
 -dontwarn java.lang.invoke.MethodHandle
+-dontwarn java.lang.invoke.VarHandle
 
 # 触摸桥（compose-windows-touch）经反射取 Compose Desktop 的内部入口，注入 WM_POINTER 的触摸。
 # 取不到时静默退回鼠标路径，release 里看不出来，所以这些成员要显式保留。

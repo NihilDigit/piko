@@ -65,7 +65,7 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
                 scope = viewModelScope,
                 account = account,
                 isStillBound = { !closed && repository.currentAccount == account },
-                enterRepository = repository::enterAccount,
+                launchRepositoryActivation = repository::enterAccountAsync,
                 enterWorkspace = driveWorkspace::enterAccount,
             )
         } else {
@@ -494,14 +494,14 @@ internal object WorkspaceAccountActivator {
         scope: CoroutineScope,
         account: String,
         isStillBound: () -> Boolean,
-        enterRepository: (String) -> Unit,
+        launchRepositoryActivation: (String) -> Job?,
         enterWorkspace: (String) -> Unit,
     ): Job {
         val requestSeq = activationSeq.updateAndGet { it + 1L }
+        val repoJob = if (isStillBound()) launchRepositoryActivation(account) else null
         return scope.launch {
             withContext(Dispatchers.IO) {
-                if (!isStillBound() || requestSeq != activationSeq.value) return@withContext
-                enterRepository(account)
+                repoJob?.join()
                 if (!isStillBound() || requestSeq != activationSeq.value) return@withContext
                 enterWorkspace(account)
             }

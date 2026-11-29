@@ -243,8 +243,12 @@ internal class SqliteTreeStore(
             rebuildAll = true
             db.transaction { rebuildAggregates() }
         }
-        runCatching { db.query("PRAGMA wal_checkpoint(PASSIVE)").use { while (it.next()) Unit } }
-            .onFailure { err -> PikoLog.w(TAG, "Startup WAL checkpoint (PASSIVE) failed (acct=$acctSlot)", err) }
+        runCatching {
+            val ckpt = db.checkpoint(SqliteCheckpointMode.TRUNCATE)
+            if (ckpt.busy != 0) {
+                PikoLog.w(TAG, "Startup WAL checkpoint (TRUNCATE) busy=${ckpt.busy} (log=${ckpt.logFrames}, checkpointed=${ckpt.checkpointedFrames}, acct=$acctSlot)")
+            }
+        }.onFailure { err -> PikoLog.w(TAG, "Startup WAL checkpoint (TRUNCATE) failed (acct=$acctSlot)", err) }
     }
 
     private fun scalar(sql: String, args: List<Any?> = emptyList()): String? = db.scalarString(sql, args)
@@ -420,57 +424,64 @@ internal class SqliteTreeStore(
         consume: (Int, FileStat) -> Unit,
     ) {
         if (closed) return
-        val matchedFiles = ArrayList<Pair<String, Int>>()
-        val matchedFolders = ArrayList<Pair<String, Int>>()
-        val unmatchedFolders = ArrayList<String>()
-        rows("SELECT id,norm_name,folder FROM tree_nodes WHERE generation=0 AND excluded=0") { c ->
-            val id = c.string(0)!!
-            val isFolder = c.long(2) == 1L
-            val nameScore = preparedQuery.scoreNormalized(c.string(1)!!)
-            if (nameScore != null) {
-                if (isFolder) matchedFolders += id to nameScore else matchedFiles += id to nameScore
-            } else if (isFolder) {
-                unmatchedFolders += id
+        db.readTransaction {
+            val matchedFiles = ArrayList<Pair<String, Int>>()
+            val matchedFolders = ArrayList<Pair<String, Int>>()
+            val unmatchedFolders = ArrayList<String>()
+            rows("SELECT id,norm_name,folder FROM tree_nodes WHERE generation=0 AND excluded=0") { c ->
+                val id = c.string(0)!!
+                val isFolder = c.long(2) == 1L
+                val nameScore = preparedQuery.scoreNormalized(c.string(1)!!)
+                if (nameScore != null) {
+                    if (isFolder) matchedFolders += id to nameScore else matchedFiles += id to nameScore
+                } else if (isFolder) {
+                    unmatchedFolders += id
+                }
             }
-        }
-        if (matchedFolders.isNotEmpty() || unmatchedFolders.isNotEmpty()) {
-            val folders = publishedFolders ?: publishedFolderProjection?.folders ?: emptyMap()
-            for ((id, score) in matchedFolders) {
-                (folders[id] ?: file(id))?.let { consume(score, it) }
+            if (matchedFolders.isNotEmpty() || unmatchedFolders.isNotEmpty()) {
+                val folders = publishedFolders ?: publishedFolderProjection?.folders ?: emptyMap()
+                for ((id, score) in matchedFolders) {
+                    (folders[id] ?: file(id))?.let { consume(score, it) }
+                }
+                for (id in unmatchedFolders) {
+                    val folder = folders[id] ?: file(id) ?: continue
+                    extraFolderTitle(folder)?.let(preparedQuery::score)?.let { consume(it, folder) }
+                }
             }
-            for (id in unmatchedFolders) {
-                val folder = folders[id] ?: file(id) ?: continue
-                extraFolderTitle(folder)?.let(preparedQuery::score)?.let { consume(it, folder) }
-            }
-        }
-        if (matchedFiles.isNotEmpty()) {
-            val resolved = filesByIds(matchedFiles.map { it.first })
-            for ((id, score) in matchedFiles) {
-                resolved[id]?.let { consume(score, it) }
+            if (matchedFiles.isNotEmpty()) {
+                val resolved = filesByIds(matchedFiles.map { it.first })
+                for ((id, score) in matchedFiles) {
+                    resolved[id]?.let { consume(score, it) }
+                }
             }
         }
     }
 
     fun children(id: String, realOnly: Boolean = false): DriveTreeIndex.FolderChildren {
         if (closed) return DriveTreeIndex.FolderChildren(emptyList(), DriveTreeIndex.FolderCoverage.UNKNOWN)
-        val files = ArrayList<FileStat>()
-        rows("SELECT payload,duration FROM tree_nodes WHERE generation=0 AND parent=?" + if (realOnly) " AND virtual=0" else "", listOf(id)) {
-            files += decode(it.string(0)!!).enrichWithContentMetadata(null, it.long(1))
+        return db.readTransaction {
+            val files = ArrayList<FileStat>()
+            rows("SELECT payload,duration FROM tree_nodes WHERE generation=0 AND parent=?" + if (realOnly) " AND virtual=0" else "", listOf(id)) {
+                files += decode(it.string(0)!!).enrichWithContentMetadata(null, it.long(1))
+            }
+            val dirty = scalar("SELECT dirty FROM tree_coverage WHERE id=?", listOf(id))
+            val coverage = when {
+                dirty == "1" -> DriveTreeIndex.FolderCoverage.DIRTY
+                dirty == "0" -> DriveTreeIndex.FolderCoverage.COMPLETE
+                files.isNotEmpty() || file(id) != null -> DriveTreeIndex.FolderCoverage.PARTIAL
+                else -> DriveTreeIndex.FolderCoverage.UNKNOWN
+            }
+            DriveTreeIndex.FolderChildren(files, coverage)
         }
-        val dirty = scalar("SELECT dirty FROM tree_coverage WHERE id=?", listOf(id))
-        val coverage = when {
-            dirty == "1" -> DriveTreeIndex.FolderCoverage.DIRTY
-            dirty == "0" -> DriveTreeIndex.FolderCoverage.COMPLETE
-            files.isNotEmpty() || file(id) != null -> DriveTreeIndex.FolderCoverage.PARTIAL
-            else -> DriveTreeIndex.FolderCoverage.UNKNOWN
-        }
-        return DriveTreeIndex.FolderChildren(files, coverage)
     }
     fun vaultEntries(folder: String): List<VaultEntry>? {
-        if (closed || scalar("SELECT folder FROM tree_vault_state WHERE generation=0 AND folder=?", listOf(folder)) == null) return null
-        val result = ArrayList<VaultEntry>()
-        rows("SELECT payload FROM tree_vault WHERE generation=0 AND folder=?", listOf(folder)) { result += json.decodeFromString(VaultEntry.serializer(), it.string(0)!!) }
-        return result
+        if (closed) return null
+        return db.readTransaction {
+            if (scalar("SELECT folder FROM tree_vault_state WHERE generation=0 AND folder=?", listOf(folder)) == null) return@readTransaction null
+            val result = ArrayList<VaultEntry>()
+            rows("SELECT payload FROM tree_vault WHERE generation=0 AND folder=?", listOf(folder)) { result += json.decodeFromString(VaultEntry.serializer(), it.string(0)!!) }
+            result
+        }
     }
     fun vaultFolders(): Set<String> {
         val result = HashSet<String>()
@@ -549,12 +560,13 @@ internal class SqliteTreeStore(
         if (closed || limitPerParent <= 0 || parentIds.isEmpty()) return emptyMap()
         val distinct = parentIds.distinct()
         val result = HashMap<String, List<dev.piko.shared.space.SpacePreviewBlock>>(distinct.size)
-        // SQLite 3.22 (Android 10 / API 29) lacks window functions (ROW_NUMBER() requires 3.25+).
         // Per-parent indexed LIMIT seeks tree_space_files(generation,parent,folder,excluded,bytes DESC) in O(log N + K)
         // and reuses a single cached prepared statement instead of compiling dynamic IN (...) queries.
-        for (parent in distinct) {
-            val top = topSpacePreviewFiles(parent, includeVaulted, limitPerParent)
-            if (top.isNotEmpty()) result[parent] = top
+        db.readTransaction {
+            for (parent in distinct) {
+                val top = topSpacePreviewFiles(parent, includeVaulted, limitPerParent)
+                if (top.isNotEmpty()) result[parent] = top
+            }
         }
         return result
     }
@@ -564,18 +576,20 @@ internal class SqliteTreeStore(
         val distinct = sizes.asSequence().filter { it > 0L }.distinct().toList()
         if (distinct.isEmpty()) return emptyList()
         val out = ArrayList<CachedFileLookupRow>()
-        for (chunk in distinct.chunked(200)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            rows(
-                "SELECT id, name, gcid, bytes FROM tree_nodes WHERE generation=0 AND folder=0 AND gcid IS NOT NULL AND gcid != '' AND bytes IN ($placeholders)",
-                chunk,
-            ) { c ->
-                val id = c.string(0) ?: return@rows
-                val name = c.string(1) ?: return@rows
-                val gcid = c.string(2) ?: return@rows
-                val bytes = c.long(3) ?: return@rows
-                if (gcid.isNotBlank() && bytes > 0L) {
-                    out += CachedFileLookupRow(id = id, name = name, gcid = gcid, sizeBytes = bytes)
+        db.readTransaction {
+            for (chunk in distinct.chunked(200)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                rows(
+                    "SELECT id, name, gcid, bytes FROM tree_nodes WHERE generation=0 AND folder=0 AND gcid IS NOT NULL AND gcid != '' AND bytes IN ($placeholders)",
+                    chunk,
+                ) { c ->
+                    val id = c.string(0) ?: return@rows
+                    val name = c.string(1) ?: return@rows
+                    val gcid = c.string(2) ?: return@rows
+                    val bytes = c.long(3) ?: return@rows
+                    if (gcid.isNotBlank() && bytes > 0L) {
+                        out += CachedFileLookupRow(id = id, name = name, gcid = gcid, sizeBytes = bytes)
+                    }
                 }
             }
         }
@@ -644,9 +658,14 @@ internal class SqliteTreeStore(
 
     fun projection(): DriveTreeIndex.State {
         if (closed) return DriveTreeIndex.State(revision = revision)
-        val folderProj = ensureFolderProjection()
-        val (listed, dirty) = ensureCoverage()
-        val manifestRows = ensureManifestRows()
+        val (folderProj, coverage, manifestRows, stats, lastUsage, isComplete) = db.readTransaction {
+            val f = ensureFolderProjection()
+            val c = ensureCoverage()
+            val m = ensureManifestRows()
+            val s = ensureSubtreeStats()
+            ProjectionRead(f, c, m, s, usage, complete)
+        }
+        val (listed, dirty) = coverage
         val manifests: Map<String, FileStat> = if (manifestRows.isEmpty()) {
             emptyMap()
         } else {
@@ -658,7 +677,6 @@ internal class SqliteTreeStore(
             }
             winners
         }
-        val stats = ensureSubtreeStats()
         publishedFolderProjection = folderProj
         publishedSubtreeStats = stats
         return DriveTreeIndex.State(
@@ -667,12 +685,21 @@ internal class SqliteTreeStore(
             manifestsByFolder = manifests,
             listedFolders = listed,
             dirtyFolders = dirty,
-            lastUsageBytes = usage,
-            complete = complete,
+            lastUsageBytes = lastUsage,
+            complete = isComplete,
             revision = revision,
             sortProjection = SortContext(revision, stats, folderProj.created, folderProj.modified, emptyMap()),
         )
     }
+
+    private data class ProjectionRead(
+        val folderProj: FolderProjection,
+        val coverage: Pair<Set<String>, Set<String>>,
+        val manifestRows: Map<String, FileStat>,
+        val stats: Map<String, SubtreeStats>,
+        val lastUsage: Long?,
+        val complete: Boolean,
+    )
     private fun lookupContentForWrite(key: ContentKey, generation: Long): ContentMetadata? {
         if (generation != 0L) {
             candidateContentCache.remove(key)?.let {
@@ -991,12 +1018,14 @@ internal class SqliteTreeStore(
         val wanted = if (keys is Set<ContentKey>) keys else keys.toHashSet()
         val result = HashMap<ContentKey, ContentMetadata>(wanted.size)
         val gcids = wanted.mapTo(LinkedHashSet(wanted.size)) { it.gcid }
-        for (chunk in gcids.chunked(400)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            rows("SELECT gcid,bytes,payload FROM tree_content WHERE gcid IN ($placeholders)", chunk) { c ->
-                val key = ContentKey(c.string(0)!!, c.long(1)!!)
-                if (key in wanted) {
-                    result[key] = json.decodeFromString(ContentMetadata.serializer(), c.string(2)!!)
+        db.readTransaction {
+            for (chunk in gcids.chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                rows("SELECT gcid,bytes,payload FROM tree_content WHERE gcid IN ($placeholders)", chunk) { c ->
+                    val key = ContentKey(c.string(0)!!, c.long(1)!!)
+                    if (key in wanted) {
+                        result[key] = json.decodeFromString(ContentMetadata.serializer(), c.string(2)!!)
+                    }
                 }
             }
         }
@@ -1147,10 +1176,12 @@ internal class SqliteTreeStore(
     fun originalCreatedBatch(ids: Collection<String>): Map<String, Long> {
         if (closed || ids.isEmpty()) return emptyMap()
         val result = HashMap<String, Long>()
-        for (chunk in ids.distinct().chunked(400)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            rows("SELECT id,original_created FROM tree_instances WHERE id IN ($placeholders)", chunk) { c ->
-                result[c.string(0)!!] = c.long(1)!!
+        db.readTransaction {
+            for (chunk in ids.distinct().chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                rows("SELECT id,original_created FROM tree_instances WHERE id IN ($placeholders)", chunk) { c ->
+                    result[c.string(0)!!] = c.long(1)!!
+                }
             }
         }
         return result
@@ -1763,8 +1794,12 @@ internal class SqliteTreeStore(
         candidates.clear()
         dirtyCandidateContentKeys.clear()
         clearCandidateContentCache()
-        runCatching { db.query("PRAGMA wal_checkpoint(PASSIVE)").use { while (it.next()) Unit } }
-            .onFailure { err -> PikoLog.w(TAG, "Post-commit WAL checkpoint (PASSIVE) failed (acct=${logAccountSlot(ownerAccount)})", err) }
+        runCatching {
+            val ckpt = db.checkpoint(SqliteCheckpointMode.PASSIVE)
+            if (ckpt.busy != 0) {
+                PikoLog.w(TAG, "Post-commit WAL checkpoint (PASSIVE) busy=${ckpt.busy} (log=${ckpt.logFrames}, checkpointed=${ckpt.checkpointedFrames}, acct=${logAccountSlot(ownerAccount)})")
+            }
+        }.onFailure { err -> PikoLog.w(TAG, "Post-commit WAL checkpoint (PASSIVE) failed (acct=${logAccountSlot(ownerAccount)})", err) }
         return changed
     }
 
@@ -2039,12 +2074,14 @@ internal class SqliteTreeStore(
         return result
     }
     fun filesByIds(ids: Collection<String>): Map<String, FileStat> {
-        if (closed) return emptyMap()
+        if (closed || ids.isEmpty()) return emptyMap()
         val result = HashMap<String, FileStat>()
-        for (chunk in ids.distinct().chunked(400)) {
-            rows("SELECT payload FROM tree_nodes WHERE generation=0 AND id IN (${chunk.joinToString { "?" }})", chunk) {
-                val file = decode(it.string(0)!!)
-                result[file.id] = file
+        db.readTransaction {
+            for (chunk in ids.distinct().chunked(400)) {
+                rows("SELECT payload FROM tree_nodes WHERE generation=0 AND id IN (${chunk.joinToString { "?" }})", chunk) {
+                    val file = decode(it.string(0)!!)
+                    result[file.id] = file
+                }
             }
         }
         return result
@@ -2053,9 +2090,11 @@ internal class SqliteTreeStore(
     fun parentIdsByIds(ids: Collection<String>): Map<String, String> {
         if (closed || ids.isEmpty()) return emptyMap()
         val result = HashMap<String, String>(ids.size * 4 / 3 + 1)
-        for (chunk in ids.distinct().chunked(400)) {
-            rows("SELECT id,parent FROM tree_nodes WHERE generation=0 AND id IN (${chunk.joinToString { "?" }})", chunk) {
-                result[it.string(0)!!] = it.string(1)!!
+        db.readTransaction {
+            for (chunk in ids.distinct().chunked(400)) {
+                rows("SELECT id,parent FROM tree_nodes WHERE generation=0 AND id IN (${chunk.joinToString { "?" }})", chunk) {
+                    result[it.string(0)!!] = it.string(1)!!
+                }
             }
         }
         return result
@@ -2071,9 +2110,9 @@ internal class SqliteTreeStore(
 
     fun sortContext(state: DriveTreeIndex.State, folderId: String? = null, files: List<FileStat>? = null, order: PikoFileSortOrder? = null): SortContext {
         if (closed) return SortContext(state.revision, emptyMap(), emptyMap(), emptyMap(), emptyMap())
-        val stats = state.sortProjection?.subtreeStats ?: publishedSubtreeStats ?: readSubtreeStatsFromDb()
         if (files == null && folderId == null) {
             state.sortProjection?.let { return it }
+            val stats = publishedSubtreeStats ?: db.readTransaction { readSubtreeStatsFromDb() }
             val folderProj = publishedFolderProjection
             if (folderProj != null) {
                 return SortContext(state.revision, stats, folderProj.created, folderProj.modified, emptyMap())
@@ -2086,40 +2125,43 @@ internal class SqliteTreeStore(
             }
             return SortContext(state.revision, stats, created, modified, emptyMap())
         }
-        val folderProj = publishedFolderProjection
-        val created = HashMap<String, Long>(); val modified = HashMap<String, Long>()
-        val metadataByKey = HashMap<ContentKey, ContentMetadata>()
-        fun collect(f: FileStat, original: Long?) {
-            if (f.isFolder && original == null && folderProj != null && f.id in folderProj.folders) {
-                folderProj.created[f.id]?.let { created[f.id] = it }
-                folderProj.modified[f.id]?.let { modified[f.id] = it }
-                return
+        return db.readTransaction {
+            val stats = state.sortProjection?.subtreeStats ?: publishedSubtreeStats ?: readSubtreeStatsFromDb()
+            val folderProj = publishedFolderProjection
+            val created = HashMap<String, Long>(); val modified = HashMap<String, Long>()
+            val metadataByKey = HashMap<ContentKey, ContentMetadata>()
+            fun collect(f: FileStat, original: Long?) {
+                if (f.isFolder && original == null && folderProj != null && f.id in folderProj.folders) {
+                    folderProj.created[f.id]?.let { created[f.id] = it }
+                    folderProj.modified[f.id]?.let { modified[f.id] = it }
+                    return
+                }
+                (original ?: treeEpochMillis(f.createdTime))?.let { created[f.id] = it }
+                treeEpochMillis(f.modifiedTime)?.let { modified[f.id] = it }
             }
-            (original ?: treeEpochMillis(f.createdTime))?.let { created[f.id] = it }
-            treeEpochMillis(f.modifiedTime)?.let { modified[f.id] = it }
-        }
-        val requested = files ?: buildList {
-            rows("SELECT payload FROM tree_nodes WHERE generation=0 AND parent=?", listOf(folderId)) { add(decode(it.string(0)!!)) }
-        }
-        val original = HashMap<String, Long>()
-        if (order == null || order == PikoFileSortOrder.TIME_ASC || order == PikoFileSortOrder.TIME_DESC) {
-            for (chunk in requested.filterNot { it.isFolder }.map { it.id }.distinct().chunked(400)) {
-                rows("SELECT id,original_created FROM tree_instances WHERE id IN (${chunk.joinToString { "?" }})", chunk) {
-                    original[it.string(0)!!] = it.long(1)!!
+            val requested = files ?: buildList {
+                rows("SELECT payload FROM tree_nodes WHERE generation=0 AND parent=?", listOf(folderId)) { add(decode(it.string(0)!!)) }
+            }
+            val original = HashMap<String, Long>()
+            if (order == null || order == PikoFileSortOrder.TIME_ASC || order == PikoFileSortOrder.TIME_DESC) {
+                for (chunk in requested.filterNot { it.isFolder }.map { it.id }.distinct().chunked(400)) {
+                    rows("SELECT id,original_created FROM tree_instances WHERE id IN (${chunk.joinToString { "?" }})", chunk) {
+                        original[it.string(0)!!] = it.long(1)!!
+                    }
                 }
             }
-        }
-        if (order == null || order == PikoFileSortOrder.DURATION_ASC || order == PikoFileSortOrder.DURATION_DESC) {
-            val keys = requested.mapNotNull { ContentKey.of(it) }.toSet()
-            for (chunk in keys.map { it.gcid }.distinct().chunked(400)) {
-                rows("SELECT gcid,bytes,payload FROM tree_content WHERE gcid IN (${chunk.joinToString { "?" }})", chunk) {
-                    val key = ContentKey(it.string(0)!!, it.long(1)!!)
-                    if (key in keys) metadataByKey[key] = json.decodeFromString(ContentMetadata.serializer(), it.string(2)!!)
+            if (order == null || order == PikoFileSortOrder.DURATION_ASC || order == PikoFileSortOrder.DURATION_DESC) {
+                val keys = requested.mapNotNull { ContentKey.of(it) }.toSet()
+                for (chunk in keys.map { it.gcid }.distinct().chunked(400)) {
+                    rows("SELECT gcid,bytes,payload FROM tree_content WHERE gcid IN (${chunk.joinToString { "?" }})", chunk) {
+                        val key = ContentKey(it.string(0)!!, it.long(1)!!)
+                        if (key in keys) metadataByKey[key] = json.decodeFromString(ContentMetadata.serializer(), it.string(2)!!)
+                    }
                 }
             }
+            for (file in requested) collect(file, original[file.id])
+            SortContext(state.revision, stats, created, modified, metadataByKey)
         }
-        for (file in requested) collect(file, original[file.id])
-        return SortContext(state.revision, stats, created, modified, metadataByKey)
     }
     fun folderUsage(root: String, state: DriveTreeIndex.State): FolderUsage? {
         if (closed) return null

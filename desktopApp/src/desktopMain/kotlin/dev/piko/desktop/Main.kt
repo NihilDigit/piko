@@ -152,6 +152,11 @@ fun main(args: Array<String>) {
     PikoLocale.bindSystemLocale(Locale.getDefault().toLanguageTag())
     dev.piko.shared.media.player.SubtitleEncoding.install(dev.piko.shared.media.player.JvmSubtitleTextTranscoder)
     dev.piko.shared.media.reader.DocumentTextDecoder.install(dev.piko.shared.media.reader.JvmDocumentCharsetDecoder)
+    if (isMacOs) {
+        dev.piko.shared.media.cache.PlatformFileClone.tryClone = { src, dst ->
+            MacOs.mapCloneErrno(MacOs.tryCloneFile(src, dst))
+        }
+    }
     // 最先做：之后任何一处碰到 JNA / sqlite-bundled 都会让它们按当时的属性初始化
     useBundledJnaDispatch()
     useBundledSqlite()
