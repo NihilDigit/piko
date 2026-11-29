@@ -295,7 +295,14 @@ jobs:
         run: |
           .\gradlew.bat :desktopApp:desktopTest --tests "*BundledNativesTest*" --tests "*DesktopPikoDownloadStorageTest*" `
             --no-daemon --no-configuration-cache --stacktrace `
-            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true'
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+          $testExit = $LASTEXITCODE
+          Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*KotlinCompileDaemon*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if ($testExit -ne 0) { exit $testExit }
 
       # SignPath 正式生产证书尚未就绪，暂时注释掉签名步骤，直接用构建出的应用目录打包
       # - name: Upload unsigned launcher

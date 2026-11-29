@@ -126,7 +126,7 @@ class FileCommands(
     fun undoAvailability(change: DriveChangeJournal.Change): ActionAvailability {
         val manifests = change.affectedManifestFolders()
         if (manifests.any { it in repository.vault.editingFolders }) return ActionAvailability.Blocked(editingReason())
-        if (session.mutations.active.value.values.any { overlaps(change.affectedFileIds(), it.ids) })
+        if (session.mutations.undoBlocking.value.values.any { overlaps(change.affectedFileIds(), it.ids) })
             return ActionAvailability.Blocked(tr("相关文件正在处理，请待完成后撤销", "Related files are being processed. Undo when finished", "関連ファイルを処理中です。完了後に元に戻してください", "관련 파일을 처리 중입니다. 완료 후 실행을 취소해 주세요", "相關檔案正在處理，請待完成後復原"))
         if (receivingBlocked(change.affectedFileIds(), change !is DriveChangeJournal.Change.Rename))
             return ActionAvailability.Blocked(tr("相关文件夹有保存、上传或解压任务，请先在任务页处理", "Related folders have save, upload or extraction tasks. Check Tasks first", "関連フォルダーに保存、アップロード、解凍タスクがあります。先にタスク画面で確認してください", "관련 폴더에 저장, 업로드 또는 압축 해제 작업이 있습니다. 먼저 작업 페이지에서 확인해 주세요", "相關資料夾有儲存、上傳或解壓縮任務，請先至任務頁處理"))

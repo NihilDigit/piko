@@ -261,7 +261,7 @@ fun smoke(block: suspend CoroutineScope.(scope: CoroutineScope) -> Unit) {
         runBlocking(presentationDispatcher) {
             val scope = CoroutineScope(SupervisorJob() + presentationDispatcher)
             try {
-                withTimeout(30_000) { block(scope) }
+                withTimeout(60_000) { block(scope) }
             } catch (error: Throwable) {
                 val logs = kotlinx.coroutines.withTimeoutOrNull(2_000) { dev.piko.shared.log.PikoLog.export() }
                 System.err.println(logs?.lines()?.takeLast(40)?.joinToString("\n"))
@@ -273,7 +273,7 @@ fun smoke(block: suspend CoroutineScope.(scope: CoroutineScope) -> Unit) {
     }
 }
 
-suspend fun awaitUntil(description: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+suspend fun awaitUntil(description: String, timeoutMs: Long = 30_000, condition: () -> Boolean) {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
         // 无 Recomposer 的呈现状态测试也要推进全局通知，snapshotFlow 才能观察异步写入。

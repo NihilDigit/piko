@@ -85,7 +85,7 @@ import platform.AVFoundation.selectMediaOption
 import platform.AVFoundation.status
 import platform.AVFoundation.timeControlStatus
 import platform.AVFoundation.tracksWithMediaType
-import platform.AVFoundation.volume
+import platform.AVFoundation.*
 import platform.CoreGraphics.CGAffineTransformConcat
 import platform.CoreGraphics.CGAffineTransformIdentity
 import platform.CoreGraphics.CGAffineTransformMakeRotation
@@ -144,8 +144,7 @@ internal class IosPlaybackBackend(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val feedback = PlaybackFeedbackTracker()
 
-    override var playbackGeneration by mutableLongStateOf(0L)
-        private set
+    override val playbackGeneration: Long get() = feedback.generation
     override var positionMillis by mutableLongStateOf(0L)
         private set
     override var durationMillis by mutableLongStateOf(0L)
@@ -260,8 +259,6 @@ internal class IosPlaybackBackend(
             isBuffering = true
             pendingStartMillis = startMillis.coerceAtLeast(0L)
             positionMillis = pendingStartMillis
-            playbackGeneration += 1L
-            feedback.restarted(playbackGeneration)
             next
         }
         if (ticket < 0L) return
@@ -377,6 +374,7 @@ internal class IosPlaybackBackend(
         val seekTarget = pendingStartMillis
         pendingStartMillis = 0L
         if (seekTarget > 0L) {
+            val gen = feedback.generation
             isSeeking = true
             val cmTarget = CMTimeMake(value = seekTarget, timescale = 1_000)
             player.seekToTime(
@@ -387,6 +385,7 @@ internal class IosPlaybackBackend(
                 onMain {
                     if (released || ticket != openTicket || currentItem !== item) return@onMain
                     isSeeking = false
+                    feedback.restarted(gen)
                     syncItemMetrics()
                     if (desiredPlaying) applyPlaybackRate() else player.pause()
                     updateBufferingState()
@@ -394,6 +393,7 @@ internal class IosPlaybackBackend(
                 }
             }
         } else {
+            feedback.restarted(feedback.generation)
             if (desiredPlaying) applyPlaybackRate() else player.pause()
             updateBufferingState()
             _events.tryEmit(PlaybackBackendEvent.Ready)
@@ -560,16 +560,7 @@ internal class IosPlaybackBackend(
         } else {
             null
         }
-        val stalled = desiredPlaying &&
-            player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate &&
-            !item.isPlaybackLikelyToKeepUp()
-        feedback.record(
-            generation = playbackGeneration,
-            aheadSeconds = aheadSec,
-            pausedForCache = stalled,
-            positionMillis = positionMillis,
-            durationMillis = durationMillis,
-        )
+        feedback.sample(feedback.generation, aheadSec, currentSpeed)
     }
 
     private fun updateBufferingState() {
@@ -661,7 +652,7 @@ internal class IosPlaybackBackend(
                 return@onMain
             }
             val ticket = openTicket
-            val gen = ++playbackGeneration
+            val gen = feedback.invalidate()
             isSeeking = true
             isBuffering = true
             val cmTarget = CMTimeMake(value = clamped, timescale = 1_000)
