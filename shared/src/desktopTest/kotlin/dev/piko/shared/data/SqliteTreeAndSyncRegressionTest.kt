@@ -392,9 +392,11 @@ class SqliteTreeAndSyncRegressionTest {
         index = DriveTreeIndex(database = reopenedDb, ownerAccount = "acct@piko.dev")
         try {
             assertNotNull(index.resumableCandidate())
-            assertEquals("1", reopenedDb.scalarString("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1"))
+            assertNull(reopenedDb.scalarString("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1"))
+            assertEquals("1", reopenedDb.scalarString("SELECT 1 FROM tree_staging_nodes LIMIT 1"))
             index.applyChange(DriveChange.ContentsChanged(folders = null))
             assertNull(index.resumableCandidate())
+            assertNull(reopenedDb.scalarString("SELECT 1 FROM tree_staging_nodes LIMIT 1"))
             assertNull(reopenedDb.scalarString("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1"))
             assertNull(reopenedDb.scalarString("SELECT 1 FROM tree_vault WHERE generation>0 LIMIT 1"))
             assertNull(reopenedDb.scalarString("SELECT 1 FROM tree_vault_state WHERE generation>0 LIMIT 1"))

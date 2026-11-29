@@ -228,11 +228,13 @@ internal class InstantSaveExecutor(
                         resolvedFoldersSnapshot = folders
                         currentFolders = folders
                         if (journal != null && attemptId != null) {
+                            val dirReceipts = LinkedHashMap<String, String>(folders.size)
                             folders.forEach { (rel, fid) ->
                                 if (rel.isNotEmpty() && fid.isNotEmpty()) {
-                                    journal.recordReceipt(saveAccount, attemptId, "$RECEIPT_DIR_PREFIX$rel", fid)
+                                    dirReceipts["$RECEIPT_DIR_PREFIX$rel"] = fid
                                 }
                             }
+                            journal.recordReceipts(saveAccount, attemptId, dirReceipts)
                         }
                     },
                     onPreviewMoved = { path, movedId ->
@@ -268,10 +270,12 @@ internal class InstantSaveExecutor(
                             }
                         }
                     }
-                    if (journal != null && attemptId != null) {
+                    if (journal != null && attemptId != null && newlyConfirmed.isNotEmpty()) {
+                        val confirmedReceipts = LinkedHashMap<String, String>(newlyConfirmed.size)
                         newlyConfirmed.forEach { (idx, id) ->
-                            journal.recordReceipt(saveAccount, attemptId, "$RECEIPT_FILE_PREFIX$idx", id)
+                            confirmedReceipts["$RECEIPT_FILE_PREFIX$idx"] = id
                         }
+                        journal.recordReceipts(saveAccount, attemptId, confirmedReceipts)
                     }
                     currentFolders = currentFolders + incomplete.receipt.folders
                     resolvedFoldersSnapshot = currentFolders + ("" to plan.target.id)

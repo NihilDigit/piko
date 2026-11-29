@@ -394,6 +394,30 @@ class PikoWorkJournal(
         }.logFailure(TAG, "Failed to record durable item receipt id=$workId").getOrDefault(false)
     }
 
+    fun recordReceipts(
+        account: String,
+        workId: String,
+        entries: Map<String, String>,
+        nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+    ): Boolean {
+        if (entries.isEmpty()) return true
+        val db = store.databaseFor(account) ?: return false
+        return runCatching {
+            db.transaction {
+                for ((itemKey, itemValue) in entries) {
+                    db.execute(
+                        """
+                        INSERT OR REPLACE INTO work_receipts(work_id, item_key, item_value, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        """.trimIndent(),
+                        listOf(workId, itemKey, itemValue, nowMs),
+                    )
+                }
+            }
+            true
+        }.logFailure(TAG, "Failed to record ${entries.size} durable item receipts id=$workId").getOrDefault(false)
+    }
+
     fun loadReceipts(
         account: String,
         workId: String,

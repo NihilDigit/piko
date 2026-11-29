@@ -116,6 +116,10 @@ interface DriveService {
     fun writeAccess(expectedAccount: String): DriveWriteAccess?
     fun historyAccess(expectedAccount: String): HistoryWriteAccess?
     fun enterAccount(account: String?)
+    fun enterAccountAsync(account: String?): kotlinx.coroutines.Job? {
+        enterAccount(account)
+        return null
+    }
     fun pinFolder(folder: PikoPathBreadcrumb)
     fun unpinFolder(folderId: String)
     fun refreshActiveListings()
@@ -355,6 +359,9 @@ open class PikoDriveRepository(
     internal fun unregisterFolderReferences(source: FolderReferenceSource) = indexCoordinator.unregisterFolderReferences(source)
 
     override fun enterAccount(account: String?) = indexCoordinator.enterAccount(account)
+    override fun enterAccountAsync(account: String?): kotlinx.coroutines.Job = indexCoordinator.enterAccountAsync(account)
+    internal fun issueActivationTokenForTest(): Long = indexCoordinator.issueActivationToken()
+    internal fun enterAccountWithTokenForTest(account: String?, token: Long) = indexCoordinator.enterAccountWithToken(account, token)
     override fun pinFolder(folder: PikoPathBreadcrumb) = overlay.pinFolder(folder)
     override fun unpinFolder(folderId: String) = overlay.unpinFolder(folderId)
     override fun refreshActiveListings() = indexCoordinator.refreshActiveListings()

@@ -289,17 +289,34 @@ internal class CompactStringMap private constructor(private val cells: Array<Str
 
 /** Per-account, bounded by both count and retained characters; never interns arbitrary strings. */
 internal class TreeCanonicalizer(private val maxEntries: Int = 4096, private val maxCharacters: Int = 262144) {
+    private val lock = dev.piko.shared.util.PikoLock()
     private val values = HashMap<String, String>()
     private var characters = 0
+    @kotlin.concurrent.Volatile
+    private var frozen: Map<String, String>? = null
+
     fun canonical(value: String): String {
-        values[value]?.let { return it }
-        if (value.length <= 2048 && values.size < maxEntries && characters + value.length <= maxCharacters) {
-            values[value] = value
-            characters += value.length
+        frozen?.let { return it[value] ?: value }
+        return dev.piko.shared.util.withPikoLock(lock) {
+            frozen?.let { return@withPikoLock it[value] ?: value }
+            values[value]?.let { return@withPikoLock it }
+            if (value.length <= 2048 && values.size < maxEntries && characters + value.length <= maxCharacters) {
+                values[value] = value
+                characters += value.length
+                if (values.size >= maxEntries || characters >= maxCharacters) {
+                    frozen = HashMap(values)
+                }
+            }
+            value
         }
-        return value
     }
-    fun clear() { values.clear(); characters = 0 }
+
+    fun clear() = dev.piko.shared.util.withPikoLock(lock) {
+        frozen = null
+        values.clear()
+        characters = 0
+    }
+
     fun compact(file: FileStat): FileStat {
         val params = CompactStringMap.of(file.params, ::canonical)
         val mime = canonical(file.mimeType)

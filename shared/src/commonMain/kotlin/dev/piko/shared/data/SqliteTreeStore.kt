@@ -15,14 +15,24 @@ internal class SqliteTreeStore(
 ) {
     private companion object {
         const val TAG = "SqliteTreeStore"
-        const val SCHEMA_MIGRATION_LEVEL = "3"
+        const val SCHEMA_MIGRATION_LEVEL = "4"
         val EMPTY_COMPLETE_CONTENT = ContentStats(listingComplete = true)
         val EMPTY_INCOMPLETE_CONTENT = ContentStats(listingComplete = false)
     }
 
+    internal data class TranscodeSizeObservation(
+        val key: ContentKey,
+        val mediaId: String,
+        val streamSizeBytes: Long?,
+        val unreadable: Boolean = false,
+    )
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+    @kotlin.concurrent.Volatile
     private var closed = false
+    @kotlin.concurrent.Volatile
     private var revision = 0L
+    @kotlin.concurrent.Volatile
     private var sequence = 0L
     private var nextGeneration = 0L
     private val candidates = HashMap<Long, Long>()
@@ -37,11 +47,19 @@ internal class SqliteTreeStore(
         val modified: Map<String, Long>,
     )
 
-    // In-memory hot projections of folder skeleton & materialized subtree aggregates (zero file rows retained).
+    // Writer-private hot projections (never mutated by concurrent readers).
     private var cachedFolderProjection: FolderProjection? = null
+    private var mutationPrevFolders: Map<String, FileStat>? = null
     private var cachedCoverage: Pair<Set<String>, Set<String>>? = null
     private var cachedManifestRows: Map<String, FileStat>? = null
     private var cachedSubtreeStats: Map<String, SubtreeStats>? = null
+    // Immutable published snapshots safe for lock-free concurrent reads.
+    @kotlin.concurrent.Volatile
+    private var publishedFolderProjection: FolderProjection? = null
+    @kotlin.concurrent.Volatile
+    private var publishedSubtreeStats: Map<String, SubtreeStats>? = null
+    // ContentKeys whose live duration changed while a candidate build is in flight.
+    private val dirtyCandidateContentKeys = HashSet<ContentKey>()
     // Bounded ContentMetadata cache active during candidate builds to avoid 120,000+ redundant SELECTs on Android.
     private val candidateContentCache = LinkedHashMap<ContentKey, ContentMetadata>(2048)
     // Keys already verified absent in tree_content during the current appendCandidate batch.
@@ -64,6 +82,9 @@ internal class SqliteTreeStore(
     }
 
     private fun invalidateFolderProjection() {
+        if (mutationPrevFolders == null) {
+            mutationPrevFolders = cachedFolderProjection?.folders
+        }
         cachedFolderProjection = null
     }
 
@@ -73,6 +94,7 @@ internal class SqliteTreeStore(
 
     private fun invalidateAllCaches() {
         cachedFolderProjection = null
+        mutationPrevFolders = null
         cachedCoverage = null
         cachedManifestRows = null
         cachedSubtreeStats = null
@@ -86,12 +108,13 @@ internal class SqliteTreeStore(
         fun ensureSchemaObjects() {
             db.execute("CREATE TABLE IF NOT EXISTS tree_nodes (generation INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, folder INTEGER NOT NULL, virtual INTEGER NOT NULL, name TEXT NOT NULL, norm_name TEXT NOT NULL, excluded INTEGER NOT NULL, bytes INTEGER NOT NULL, gcid TEXT, duration INTEGER, video INTEGER NOT NULL, payload TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,id))")
             db.execute("CREATE INDEX IF NOT EXISTS tree_parent ON tree_nodes(generation,parent)")
-            db.execute("CREATE INDEX IF NOT EXISTS tree_content_key ON tree_nodes(gcid,bytes)")
-            db.execute("CREATE INDEX IF NOT EXISTS tree_folders ON tree_nodes(generation,folder)")
             db.execute("CREATE INDEX IF NOT EXISTS tree_parent_folders ON tree_nodes(generation,parent,id) WHERE folder=1")
-            db.execute("CREATE INDEX IF NOT EXISTS tree_search ON tree_nodes(generation,excluded,norm_name,id,folder)")
-            db.execute("CREATE INDEX IF NOT EXISTS tree_names ON tree_nodes(generation,name)")
-            db.execute("CREATE INDEX IF NOT EXISTS tree_space_files ON tree_nodes(generation,parent,folder,excluded,bytes DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS tree_excluded ON tree_nodes(generation,parent) WHERE excluded=1")
+            db.execute("CREATE INDEX IF NOT EXISTS tree_space_files ON tree_nodes(generation,parent,bytes DESC) WHERE generation=0 AND folder=0 AND excluded=0")
+            db.execute("CREATE INDEX IF NOT EXISTS tree_content_key ON tree_nodes(gcid,bytes,parent) WHERE generation=0 AND gcid IS NOT NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS tree_search ON tree_nodes(generation,id,folder,norm_name) WHERE generation=0 AND excluded=0")
+            db.execute("CREATE TABLE IF NOT EXISTS tree_staging_nodes (generation INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, folder INTEGER NOT NULL, virtual INTEGER NOT NULL, name TEXT NOT NULL, norm_name TEXT NOT NULL, excluded INTEGER NOT NULL, bytes INTEGER NOT NULL, gcid TEXT, duration INTEGER, video INTEGER NOT NULL, payload TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,id)) WITHOUT ROWID")
+            db.execute("CREATE INDEX IF NOT EXISTS tree_staging_excluded ON tree_staging_nodes(generation,parent) WHERE excluded=1")
             db.execute("CREATE TABLE IF NOT EXISTS tree_content (gcid TEXT NOT NULL, bytes INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(gcid,bytes))")
             db.execute("CREATE TABLE IF NOT EXISTS tree_instances (id TEXT PRIMARY KEY, original_created INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS tree_restores (id TEXT PRIMARY KEY, gcid TEXT NOT NULL, bytes INTEGER NOT NULL, original_created INTEGER NOT NULL)")
@@ -123,7 +146,7 @@ internal class SqliteTreeStore(
                 PikoLog.i(TAG, "Initializing fresh SQLite tree store (acct=$acctSlot)")
             }
             db.transaction {
-                for (table in listOf("tree_nodes", "tree_content", "tree_instances", "tree_coverage", "tree_vault", "tree_deleted", "tree_delta", "tree_aggregate", "tree_sources", "tree_subtree", "tree_restores", "tree_overrides", "tree_vault_revision", "tree_vault_state", "tree_direct_usage", "tree_legacy_sources", "tree_legacy_refs", "tree_legacy_instances", "tree_legacy_content")) db.execute("DROP TABLE IF EXISTS $table")
+                for (table in listOf("tree_nodes", "tree_staging_nodes", "tree_content", "tree_instances", "tree_coverage", "tree_vault", "tree_deleted", "tree_delta", "tree_aggregate", "tree_sources", "tree_subtree", "tree_restores", "tree_overrides", "tree_vault_revision", "tree_vault_state", "tree_direct_usage", "tree_legacy_sources", "tree_legacy_refs", "tree_legacy_instances", "tree_legacy_content")) db.execute("DROP TABLE IF EXISTS $table")
                 db.execute("DELETE FROM tree_meta")
                 db.execute("INSERT OR REPLACE INTO tree_meta VALUES ('owner_account', ?)", listOf(ownerAccount))
                 meta("schema_version", "1")
@@ -131,8 +154,21 @@ internal class SqliteTreeStore(
                 meta("schema_migration", SCHEMA_MIGRATION_LEVEL)
             }
         } else if (meta("schema_migration") != SCHEMA_MIGRATION_LEVEL) {
-            // 一次性幂等补齐 v1.5.0/v1.6.0 旧库新增的表与索引（如 tree_deleted_seq、tree_delta），完成后标记跳过后续冷启动 DDL。
+            // In-place schema v4 migration: create WITHOUT ROWID staging table, migrate any in-flight
+            // resumable candidate rows, drop bloated/same-named legacy indexes, rebuild lean partial indexes,
+            // and write schema_migration = "4" as the final step of the transaction.
             db.transaction {
+                db.execute("CREATE TABLE IF NOT EXISTS tree_staging_nodes (generation INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, folder INTEGER NOT NULL, virtual INTEGER NOT NULL, name TEXT NOT NULL, norm_name TEXT NOT NULL, excluded INTEGER NOT NULL, bytes INTEGER NOT NULL, gcid TEXT, duration INTEGER, video INTEGER NOT NULL, payload TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,id)) WITHOUT ROWID")
+                db.execute("CREATE INDEX IF NOT EXISTS tree_staging_excluded ON tree_staging_nodes(generation,parent) WHERE excluded=1")
+                if (scalar("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1") != null) {
+                    db.execute("INSERT OR REPLACE INTO tree_staging_nodes SELECT generation,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_nodes WHERE generation>0")
+                    db.execute("DELETE FROM tree_nodes WHERE generation>0")
+                }
+                db.execute("DROP INDEX IF EXISTS tree_names")
+                db.execute("DROP INDEX IF EXISTS tree_folders")
+                db.execute("DROP INDEX IF EXISTS tree_space_files")
+                db.execute("DROP INDEX IF EXISTS tree_content_key")
+                db.execute("DROP INDEX IF EXISTS tree_search")
                 ensureSchemaObjects()
                 meta("schema_migration", SCHEMA_MIGRATION_LEVEL)
             }
@@ -145,38 +181,45 @@ internal class SqliteTreeStore(
         val resumeToken = meta("candidate_resume_token")?.takeIf { it.isNotBlank() }
         val keepResumable = meta("complete") != "true" && resumeGen != null && resumeToken != null
         if (keepResumable) {
-            val savedGen = resumeGen!!
+            val savedGen = resumeGen
             nextGeneration = maxOf(nextGeneration, savedGen)
             val baseline = meta("candidate_resume_baseline")?.toLongOrNull() ?: sequence
             candidates[savedGen] = baseline
-            val staleNodes = scalar("SELECT 1 FROM tree_nodes WHERE generation>0 AND generation<>? LIMIT 1", listOf(savedGen)) != null
+            val staleNodes = scalar("SELECT 1 FROM tree_staging_nodes WHERE generation<>? LIMIT 1", listOf(savedGen)) != null
+            val staleLegacyLive = scalar("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1") != null
             val staleVault = scalar("SELECT 1 FROM tree_vault WHERE generation>0 AND generation<>? LIMIT 1", listOf(savedGen)) != null
             val staleVaultState = scalar("SELECT 1 FROM tree_vault_state WHERE generation>0 AND generation<>? LIMIT 1", listOf(savedGen)) != null
-            if (legacyCleanup.isNotEmpty() || hasStaleDelta || staleNodes || staleVault || staleVaultState) {
+            if (legacyCleanup.isNotEmpty() || hasStaleDelta || staleNodes || staleLegacyLive || staleVault || staleVaultState) {
                 db.transaction {
                     for (table in legacyCleanup) db.execute("DELETE FROM $table")
                     if (hasStaleDelta) db.execute("DELETE FROM tree_delta")
-                    if (staleNodes) db.execute("DELETE FROM tree_nodes WHERE generation>0 AND generation<>?", listOf(savedGen))
+                    if (staleNodes) db.execute("DELETE FROM tree_staging_nodes WHERE generation<>?", listOf(savedGen))
+                    if (staleLegacyLive) db.execute("DELETE FROM tree_nodes WHERE generation>0")
                     if (staleVault) db.execute("DELETE FROM tree_vault WHERE generation>0 AND generation<>?", listOf(savedGen))
                     if (staleVaultState) db.execute("DELETE FROM tree_vault_state WHERE generation>0 AND generation<>?", listOf(savedGen))
                 }
             }
         } else {
             // Candidate generations have no visibility after a process crash.
-            val staleNodes = scalar("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1") != null
+            val staleNodes = scalar("SELECT 1 FROM tree_staging_nodes LIMIT 1") != null
+            val staleLegacyLive = scalar("SELECT 1 FROM tree_nodes WHERE generation>0 LIMIT 1") != null
             val staleVault = scalar("SELECT 1 FROM tree_vault WHERE generation>0 LIMIT 1") != null
             val staleVaultState = scalar("SELECT 1 FROM tree_vault_state WHERE generation>0 LIMIT 1") != null
-            val staleMeta = resumeGen != null || resumeToken != null
+            val staleMeta = resumeGen != null || resumeToken != null || meta("candidate_content_dirty") != null
             val staleDeleted = scalar("SELECT 1 FROM tree_deleted LIMIT 1") != null
             val staleOverrides = scalar("SELECT 1 FROM tree_overrides LIMIT 1") != null
-            if (legacyCleanup.isNotEmpty() || hasStaleDelta || staleNodes || staleVault || staleVaultState || staleMeta || staleDeleted || staleOverrides) {
+            if (legacyCleanup.isNotEmpty() || hasStaleDelta || staleNodes || staleLegacyLive || staleVault || staleVaultState || staleMeta || staleDeleted || staleOverrides) {
                 db.transaction {
                     for (table in legacyCleanup) db.execute("DELETE FROM $table")
                     if (hasStaleDelta) db.execute("DELETE FROM tree_delta")
-                    if (staleNodes) db.execute("DELETE FROM tree_nodes WHERE generation>0")
+                    if (staleNodes) db.execute("DELETE FROM tree_staging_nodes")
+                    if (staleLegacyLive) db.execute("DELETE FROM tree_nodes WHERE generation>0")
                     if (staleVault) db.execute("DELETE FROM tree_vault WHERE generation>0")
                     if (staleVaultState) db.execute("DELETE FROM tree_vault_state WHERE generation>0")
-                    if (staleMeta) clearCandidateCheckpointMeta()
+                    if (staleMeta) {
+                        clearCandidateCheckpointMeta()
+                        db.execute("DELETE FROM tree_meta WHERE key='candidate_content_dirty'")
+                    }
                     if (staleDeleted) db.execute("DELETE FROM tree_deleted")
                     if (staleOverrides) db.execute("DELETE FROM tree_overrides")
                 }
@@ -295,8 +338,11 @@ internal class SqliteTreeStore(
         if (!closed) {
             closed = true
             candidates.clear()
+            dirtyCandidateContentKeys.clear()
             clearCandidateContentCache()
             canonical.clear()
+            publishedFolderProjection = null
+            publishedSubtreeStats = null
             invalidateAllCaches()
             db.close()
         }
@@ -325,6 +371,8 @@ internal class SqliteTreeStore(
                 }
                 meta("sequence", sequence.toString())
             }
+            cachedFolderProjection?.let { publishedFolderProjection = it }
+            cachedSubtreeStats?.let { publishedSubtreeStats = it }
             revision++
         } catch (error: Throwable) {
             sequence = savedSequence
@@ -332,28 +380,43 @@ internal class SqliteTreeStore(
             rebuildAll = false
             invalidateAllCaches()
             throw error
+        } finally {
+            mutationPrevFolders = null
         }
     }
     fun clear() = mutate {
-        for (table in listOf("tree_nodes", "tree_content", "tree_instances", "tree_coverage", "tree_vault", "tree_deleted", "tree_aggregate", "tree_subtree", "tree_restores", "tree_overrides", "tree_vault_revision", "tree_vault_state", "tree_direct_usage")) db.execute("DELETE FROM $table")
+        for (table in listOf("tree_nodes", "tree_staging_nodes", "tree_content", "tree_instances", "tree_coverage", "tree_vault", "tree_deleted", "tree_aggregate", "tree_subtree", "tree_restores", "tree_overrides", "tree_vault_revision", "tree_vault_state", "tree_direct_usage")) db.execute("DELETE FROM $table")
         meta("complete", "false"); meta("usage", null); meta("synced", null); meta("sync_cursor", null); meta("sync_cursor_version", null)
         clearCandidateCheckpointMeta()
-        candidates.clear(); clearCandidateContentCache(); rebuildAll = true
+        db.execute("DELETE FROM tree_meta WHERE key='candidate_content_dirty'")
+        candidates.clear(); dirtyCandidateContentKeys.clear(); clearCandidateContentCache(); rebuildAll = true
         invalidateAllCaches()
     }
     fun file(id: String, generation: Long = 0): FileStat? {
         if (closed) return null
-        val payload = scalar("SELECT payload FROM tree_nodes WHERE generation=? AND id=?", listOf(generation, id)) ?: return null
-        val duration = scalar("SELECT duration FROM tree_nodes WHERE generation=? AND id=?", listOf(generation, id))?.toLongOrNull()
-        return decode(payload).enrichWithContentMetadata(null, duration)
+        val table = if (generation == 0L) "tree_nodes" else "tree_staging_nodes"
+        return useQuery("SELECT payload,duration FROM $table WHERE generation=? AND id=?", listOf(generation, id)) { cursor ->
+            if (!cursor.next()) null
+            else decode(cursor.string(0)!!).enrichWithContentMetadata(null, cursor.long(1))
+        }
     }
     /** Nonmatching files never allocate FileStat, params, tags or metadata. */
-    fun searchCandidates(query: String, extraFolderTitle: (FileStat) -> String?, consume: (Int, FileStat) -> Unit) =
-        searchCandidates(dev.piko.shared.search.prepareCjkQuery(query), extraFolderTitle, consume)
+    fun searchCandidates(
+        query: String,
+        extraFolderTitle: (FileStat) -> String?,
+        consume: (Int, FileStat) -> Unit,
+    ) = searchCandidates(dev.piko.shared.search.prepareCjkQuery(query), extraFolderTitle, null, consume)
 
     fun searchCandidates(
         preparedQuery: dev.piko.shared.search.PreparedCjkQuery,
         extraFolderTitle: (FileStat) -> String?,
+        consume: (Int, FileStat) -> Unit,
+    ) = searchCandidates(preparedQuery, extraFolderTitle, null, consume)
+
+    fun searchCandidates(
+        preparedQuery: dev.piko.shared.search.PreparedCjkQuery,
+        extraFolderTitle: (FileStat) -> String?,
+        publishedFolders: Map<String, FileStat>?,
         consume: (Int, FileStat) -> Unit,
     ) {
         if (closed) return
@@ -371,7 +434,7 @@ internal class SqliteTreeStore(
             }
         }
         if (matchedFolders.isNotEmpty() || unmatchedFolders.isNotEmpty()) {
-            val folders = ensureFolderProjection().folders
+            val folders = publishedFolders ?: publishedFolderProjection?.folders ?: emptyMap()
             for ((id, score) in matchedFolders) {
                 (folders[id] ?: file(id))?.let { consume(score, it) }
             }
@@ -380,8 +443,11 @@ internal class SqliteTreeStore(
                 extraFolderTitle(folder)?.let(preparedQuery::score)?.let { consume(it, folder) }
             }
         }
-        for ((id, score) in matchedFiles) {
-            file(id)?.let { consume(score, it) }
+        if (matchedFiles.isNotEmpty()) {
+            val resolved = filesByIds(matchedFiles.map { it.first })
+            for ((id, score) in matchedFiles) {
+                resolved[id]?.let { consume(score, it) }
+            }
         }
     }
 
@@ -593,6 +659,8 @@ internal class SqliteTreeStore(
             winners
         }
         val stats = ensureSubtreeStats()
+        publishedFolderProjection = folderProj
+        publishedSubtreeStats = stats
         return DriveTreeIndex.State(
             entries = folderProj.folders,
             childrenByParent = folderProj.childrenByParent,
@@ -660,7 +728,8 @@ internal class SqliteTreeStore(
                 cachedManifestRows = null
             }
         }
-        db.execute("INSERT OR REPLACE INTO tree_nodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", listOf(generation, clean.id, clean.parentId, if (clean.isFolder) 1 else 0, if (VaultEntry.isVaulted(clean.id)) 1 else 0, clean.name, dev.piko.shared.search.normalizeCjk(clean.name), excludedFlag, clean.sizeBytes.coerceAtLeast(0), key?.gcid, metadata.durationMillis, if (clean.isPlayableVideo()) 1 else 0, encode(clean), if (generation == 0L) sequence else 0L))
+        val targetTable = if (generation == 0L) "tree_nodes" else "tree_staging_nodes"
+        db.execute("INSERT OR REPLACE INTO $targetTable VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", listOf(generation, clean.id, clean.parentId, if (clean.isFolder) 1 else 0, if (VaultEntry.isVaulted(clean.id)) 1 else 0, clean.name, dev.piko.shared.search.normalizeCjk(clean.name), excludedFlag, clean.sizeBytes.coerceAtLeast(0), key?.gcid, metadata.durationMillis, if (clean.isPlayableVideo()) 1 else 0, encode(clean), if (generation == 0L) sequence else 0L))
         if (generation == 0L) db.execute("DELETE FROM tree_deleted WHERE id=?", listOf(clean.id))
         if (generation == 0L) bindRestoredInstance(clean)
     }
@@ -694,33 +763,66 @@ internal class SqliteTreeStore(
         rows("SELECT id,payload FROM tree_nodes WHERE generation=0 AND parent=? AND virtual=0", listOf(parent)) {
             existing[it.string(0)!!] = it.string(1)!!
         }
-        val incoming = files.filterNot { it.trashed || VaultEntry.isVaulted(it.id) }
-            .associate { it.id to encode(clean(it)) }
-        if (incoming == existing) {
-            if (complete && scalar("SELECT dirty FROM tree_coverage WHERE id=?", listOf(parent)) != "0") {
+        val incomingFiles = files.filterNot { it.trashed || VaultEntry.isVaulted(it.id) }
+        val incomingPayloads = LinkedHashMap<String, String>(incomingFiles.size)
+        for (f in incomingFiles) {
+            incomingPayloads[f.id] = encode(clean(f))
+        }
+        if (complete && incomingPayloads == existing) {
+            if (scalar("SELECT dirty FROM tree_coverage WHERE id=?", listOf(parent)) != "0") {
                 mutate { touchedFolders += parent; coverage(parent, false) }
             }
+            return emptySet()
+        }
+        if (!complete && incomingFiles.all { existing[it.id] == incomingPayloads[it.id] }) {
             return emptySet()
         }
         val moved = HashSet<String>()
         mutate {
             touchedFolders += parent
             val before = winner(parent)
-            db.execute("CREATE TEMP TABLE IF NOT EXISTS tree_observed (id TEXT PRIMARY KEY)")
-            db.execute("DELETE FROM tree_observed")
-            for (f in files) if (!f.trashed && !VaultEntry.isVaulted(f.id)) {
-                file(f.id)?.parentId?.takeIf { it != parent }?.let(moved::add)
-                db.execute("INSERT OR IGNORE INTO tree_observed VALUES (?)", listOf(f.id)); put(f)
+            for (f in incomingFiles) {
+                val encoded = incomingPayloads.getValue(f.id)
+                if (existing[f.id] == encoded) continue
+                scalar("SELECT parent FROM tree_nodes WHERE generation=0 AND id=?", listOf(f.id))
+                    ?.takeIf { it != parent }
+                    ?.let(moved::add)
+                put(f)
             }
             if (complete) {
-                val detached = HashSet<String>()
-                rows("WITH RECURSIVE folders(id) AS (SELECT id FROM tree_nodes WHERE generation=0 AND parent=? AND folder=1 AND id NOT IN (SELECT id FROM tree_observed) UNION SELECT n.id FROM folders f CROSS JOIN tree_nodes n ON n.generation=0 AND n.parent=f.id AND n.folder=1) SELECT id FROM folders", listOf(parent)) { detached += it.string(0)!! }
-                if (detached.isNotEmpty()) invalidateFolderProjection()
-                if (cachedManifestRows?.values?.any { it.parentId == parent } == true) cachedManifestRows = null
-                detached.forEach { coverage(it, true) }
-                // 一次列举只能证明缺失项已离开此父目录（可能已被移至别处），不能写入全局递归墓碑 tree_deleted；
-                // 候选提交阶段会按 tree_coverage(dirty=0) 仅替换该父目录子项并清理真正失联的孤儿后代。
-                db.execute("DELETE FROM tree_nodes WHERE generation=0 AND parent=? AND virtual=0 AND id NOT IN (SELECT id FROM tree_observed)", listOf(parent))
+                val missingIds = existing.keys.filter { it !in incomingPayloads }
+                if (missingIds.isNotEmpty()) {
+                    val detached = HashSet<String>()
+                    val detachedRoots = ArrayList<String>()
+                    for (chunk in missingIds.chunked(256)) {
+                        val placeholders = chunk.joinToString(",") { "?" }
+                        rows(
+                            "SELECT id FROM tree_nodes WHERE generation=0 AND parent=? AND folder=1 AND id IN ($placeholders)",
+                            listOf(parent) + chunk,
+                        ) { detachedRoots += it.string(0)!! }
+                    }
+                    if (detachedRoots.isNotEmpty()) {
+                        for (chunk in detachedRoots.chunked(256)) {
+                            val rootValues = chunk.joinToString(",") { "(?)" }
+                            rows(
+                                "WITH RECURSIVE folders(id) AS (VALUES $rootValues UNION SELECT n.id FROM folders f CROSS JOIN tree_nodes n ON n.generation=0 AND n.parent=f.id AND n.folder=1) SELECT id FROM folders",
+                                chunk,
+                            ) { detached += it.string(0)!! }
+                        }
+                    }
+                    if (detached.isNotEmpty()) invalidateFolderProjection()
+                    if (cachedManifestRows?.values?.any { it.parentId == parent } == true) cachedManifestRows = null
+                    detached.forEach { coverage(it, true) }
+                    // A single parent listing only proves missing entries left this parent (they may have moved);
+                    // do not write global recursive tombstones into tree_deleted.
+                    for (chunk in missingIds.chunked(400)) {
+                        val placeholders = chunk.joinToString(",") { "?" }
+                        db.execute(
+                            "DELETE FROM tree_nodes WHERE generation=0 AND parent=? AND virtual=0 AND id IN ($placeholders)",
+                            listOf(parent) + chunk,
+                        )
+                    }
+                }
                 coverage(parent, false)
             }
             if (before?.id != winner(parent)?.id) clearVault(parent)
@@ -730,7 +832,8 @@ internal class SqliteTreeStore(
     private fun winner(folder: String, generation: Long = 0): FileStat? {
         var winner: FileStat? = null
         val cachedIds = locallyCachedManifestIds()
-        rows("SELECT payload FROM tree_nodes WHERE generation=? AND parent=? AND excluded=1 AND name LIKE '.piko-vault-%'", listOf(generation, folder)) { winner = VaultStore.winnerOf(listOfNotNull(winner, decode(it.string(0)!!)), cachedIds) }
+        val table = if (generation == 0L) "tree_nodes" else "tree_staging_nodes"
+        rows("SELECT payload FROM $table WHERE generation=? AND parent=? AND excluded=1 AND name LIKE '.piko-vault-%'", listOf(generation, folder)) { winner = VaultStore.winnerOf(listOfNotNull(winner, decode(it.string(0)!!)), cachedIds) }
         return winner
     }
     private fun clearVault(folder: String, generation: Long = 0) {
@@ -738,9 +841,10 @@ internal class SqliteTreeStore(
             touchedFolders += folder
             db.execute("INSERT OR REPLACE INTO tree_vault_revision VALUES (?,?)", listOf(folder, sequence))
         }
+        val table = if (generation == 0L) "tree_nodes" else "tree_staging_nodes"
         db.execute("DELETE FROM tree_vault WHERE generation=? AND folder=?", listOf(generation, folder))
         db.execute("DELETE FROM tree_vault_state WHERE generation=? AND folder=?", listOf(generation, folder))
-        db.execute("DELETE FROM tree_nodes WHERE generation=? AND parent=? AND virtual=1", listOf(generation, folder))
+        db.execute("DELETE FROM $table WHERE generation=? AND parent=? AND virtual=1", listOf(generation, folder))
     }
     private fun writeVaultFolderInTx(folder: String, entries: List<VaultEntry>, starred: Set<String>, generation: Long) {
         clearVault(folder, generation)
@@ -793,10 +897,11 @@ internal class SqliteTreeStore(
 
         val nodeArgs = ArrayList<Any?>(minOf(entries.size, 60) * 14)
         var nodeRowsInBatch = 0
+        val nodeTable = if (generation == 0L) "tree_nodes" else "tree_staging_nodes"
         fun flushNodeRows() {
             if (nodeRowsInBatch == 0) return
             val placeholders = List(nodeRowsInBatch) { "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)" }.joinToString(",")
-            db.execute("INSERT OR REPLACE INTO tree_nodes VALUES $placeholders", nodeArgs)
+            db.execute("INSERT OR REPLACE INTO $nodeTable VALUES $placeholders", nodeArgs)
             nodeArgs.clear()
             nodeRowsInBatch = 0
         }
@@ -930,10 +1035,18 @@ internal class SqliteTreeStore(
                 candidateContentExhaustive = false
             }
             cacheCandidateContent(key, metadata)
+        } else if (candidates.isNotEmpty()) {
+            candidateContentCache.remove(key)
         }
         if (updateLiveDuration && previous?.durationMillis != metadata.durationMillis) {
-            rows("SELECT DISTINCT parent FROM tree_nodes WHERE generation=0 AND gcid=? AND bytes=?", listOf(key.gcid, key.sizeBytes)) { touchedFolders += it.string(0)!! }
-            db.execute("UPDATE tree_nodes SET duration=? WHERE gcid=? AND bytes=?", listOf(metadata.durationMillis, key.gcid, key.sizeBytes))
+            rows("SELECT DISTINCT parent FROM tree_nodes WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(key.gcid, key.sizeBytes)) { touchedFolders += it.string(0)!! }
+            db.execute("UPDATE tree_nodes SET duration=? WHERE generation=0 AND gcid IS NOT NULL AND gcid=? AND bytes=?", listOf(metadata.durationMillis, key.gcid, key.sizeBytes))
+            if (candidates.isNotEmpty() || meta("candidate_resume_gen") != null) {
+                candidateContentCache.remove(key)
+                candidateContentExhaustive = false
+                dirtyCandidateContentKeys += key
+                meta("candidate_content_dirty", "1")
+            }
         }
     }
     fun observeContent(key: ContentKey, value: ContentMetadata) {
@@ -989,6 +1102,43 @@ internal class SqliteTreeStore(
             if (updated != currentPrev) {
                 candidateContentCache.remove(normalized)
                 putContent(normalized, updated, previousKnown = true, previousValue = currentPrev, updateLiveDuration = false)
+            }
+        }
+    }
+
+    fun observeTranscodeSizesBatch(items: Collection<TranscodeSizeObservation>) {
+        if (closed || items.isEmpty()) return
+        val grouped = LinkedHashMap<ContentKey, MutableList<TranscodeSizeObservation>>(items.size)
+        for (item in items) {
+            if (item.mediaId.isBlank()) continue
+            val normalized = ContentKey.of(item.key.gcid, item.key.sizeBytes) ?: continue
+            grouped.getOrPut(normalized) { ArrayList(2) }.add(item)
+        }
+        if (grouped.isEmpty()) return
+        val existingByKey = contentBatch(grouped.keys)
+        val changed = ArrayList<Triple<ContentKey, ContentMetadata, ContentMetadata>>(grouped.size)
+        for ((key, probes) in grouped) {
+            val prev = existingByKey[key] ?: continue
+            var updated = prev
+            for (probe in probes) {
+                updated = updated.withTranscodeProbe(probe.mediaId, probe.streamSizeBytes, probe.unreadable)
+            }
+            if (updated != prev) {
+                changed += Triple(key, prev, updated)
+            }
+        }
+        if (changed.isEmpty()) return
+        mutate {
+            for ((key, _, _) in changed) {
+                val currentPrev = content(key) ?: continue
+                var updated = currentPrev
+                for (probe in grouped.getValue(key)) {
+                    updated = updated.withTranscodeProbe(probe.mediaId, probe.streamSizeBytes, probe.unreadable)
+                }
+                if (updated != currentPrev) {
+                    candidateContentCache.remove(key)
+                    putContent(key, updated, previousKnown = true, previousValue = currentPrev, updateLiveDuration = false)
+                }
             }
         }
     }
@@ -1162,9 +1312,11 @@ internal class SqliteTreeStore(
                     rebuildAll = true
                     meta("complete", "false")
                     clearCandidateCheckpointMeta()
+                    db.execute("DELETE FROM tree_meta WHERE key='candidate_content_dirty'")
                     candidates.clear()
+                    dirtyCandidateContentKeys.clear()
                     clearCandidateContentCache()
-                    db.execute("DELETE FROM tree_nodes WHERE generation>0")
+                    db.execute("DELETE FROM tree_staging_nodes")
                     db.execute("DELETE FROM tree_vault WHERE generation>0")
                     db.execute("DELETE FROM tree_vault_state WHERE generation>0")
                     for (table in listOf("tree_legacy_sources", "tree_legacy_refs", "tree_legacy_instances", "tree_legacy_content")) {
@@ -1250,7 +1402,7 @@ internal class SqliteTreeStore(
                         cacheInCandidate = generation != 0L,
                     )
                     if (generation != 0L && prev?.durationMillis != merged.durationMillis) {
-                        db.execute("UPDATE tree_nodes SET duration=? WHERE generation=? AND gcid=? AND bytes=?", listOf(merged.durationMillis, generation, key.gcid, key.sizeBytes))
+                        db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND gcid=? AND bytes=?", listOf(merged.durationMillis, generation, key.gcid, key.sizeBytes))
                     }
                 }
                 if (touchedFolders.isNotEmpty()) {
@@ -1329,7 +1481,7 @@ internal class SqliteTreeStore(
     fun candidateManifests(generation: Long): List<FileStat> {
         if (closed || generation !in candidates) return emptyList()
         val manifests = ArrayList<FileStat>()
-        rows("SELECT payload FROM tree_nodes WHERE generation=? AND excluded=1 AND name LIKE '.piko-vault-%'", listOf(generation)) {
+        rows("SELECT payload FROM tree_staging_nodes WHERE generation=? AND excluded=1 AND name LIKE '.piko-vault-%'", listOf(generation)) {
             manifests += decode(it.string(0)!!)
         }
         return manifests
@@ -1340,6 +1492,7 @@ internal class SqliteTreeStore(
         val id = ++nextGeneration
         if (candidates.isEmpty()) {
             candidateContentCache.clear()
+            dirtyCandidateContentKeys.clear()
             candidateContentExhaustive = scalar("SELECT 1 FROM tree_content LIMIT 1") == null
         }
         candidates[id] = sequence
@@ -1392,10 +1545,13 @@ internal class SqliteTreeStore(
     fun abortCandidate(generation: Long) {
         if (closed) return
         candidates.remove(generation)
-        if (candidates.isEmpty()) clearCandidateContentCache()
+        if (candidates.isEmpty()) {
+            dirtyCandidateContentKeys.clear()
+            clearCandidateContentCache()
+        }
         db.transaction {
             if (meta("candidate_resume_gen")?.toLongOrNull() == generation) clearCandidateCheckpointMeta()
-            db.execute("DELETE FROM tree_nodes WHERE generation=?", listOf(generation))
+            db.execute("DELETE FROM tree_staging_nodes WHERE generation=?", listOf(generation))
             db.execute("DELETE FROM tree_vault WHERE generation=?", listOf(generation))
             db.execute("DELETE FROM tree_vault_state WHERE generation=?", listOf(generation))
             for (table in listOf("tree_legacy_sources", "tree_legacy_refs", "tree_legacy_instances", "tree_legacy_content")) {
@@ -1404,44 +1560,91 @@ internal class SqliteTreeStore(
                 }
             }
             if (candidates.isEmpty()) {
+                db.execute("DELETE FROM tree_meta WHERE key='candidate_content_dirty'")
                 db.execute("DELETE FROM tree_deleted WHERE seq<=?", listOf(sequence))
                 db.execute("DELETE FROM tree_overrides WHERE name_seq<=? AND parent_seq<=?", listOf(sequence, sequence))
                 db.execute("DELETE FROM tree_vault_revision WHERE seq<=?", listOf(sequence))
             }
         }
     }
+
+    private fun deleteStagingSubtrees(generation: Long, rootIds: Set<String>) {
+        if (rootIds.isEmpty()) return
+        val childrenByParent = HashMap<String, MutableList<String>>()
+        rows("SELECT id,parent FROM tree_staging_nodes WHERE generation=?", listOf(generation)) { c ->
+            childrenByParent.getOrPut(c.string(1)!!) { ArrayList() }.add(c.string(0)!!)
+        }
+        val toDelete = HashSet<String>(rootIds.size * 2)
+        val queue = ArrayDeque<String>()
+        for (root in rootIds) {
+            if (toDelete.add(root)) queue.add(root)
+        }
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (child in childrenByParent[current].orEmpty()) {
+                if (toDelete.add(child)) queue.add(child)
+            }
+        }
+        for (chunk in toDelete.chunked(400)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.execute(
+                "DELETE FROM tree_staging_nodes WHERE generation=? AND id IN ($placeholders)",
+                listOf(generation) + chunk,
+            )
+        }
+    }
+
     fun commitCandidate(generation: Long, usage: Long?, syncedAt: Long, syncCursor: String? = null): Set<String> {
         if (closed) return emptySet()
         val baseline = candidates.remove(generation) ?: return emptySet()
         val changed = HashSet<String>()
         mutate {
+            // Phase 1: Complete reconciliation inside WITHOUT ROWID tree_staging_nodes.
             db.execute("CREATE TEMP TABLE IF NOT EXISTS tree_candidate_folders(id TEXT PRIMARY KEY)")
             db.execute("DELETE FROM tree_candidate_folders")
-            db.execute("INSERT INTO tree_candidate_folders SELECT id FROM tree_nodes WHERE generation=? AND folder=1", listOf(generation))
+            db.execute("INSERT INTO tree_candidate_folders SELECT id FROM tree_staging_nodes WHERE generation=? AND folder=1", listOf(generation))
             // Preserve authoritative (dirty=0) foreground listings and every subsequent per-instance write.
-            db.execute("CREATE TEMP TABLE IF NOT EXISTS tree_replaced_folders(id TEXT PRIMARY KEY)")
-            db.execute("DELETE FROM tree_replaced_folders")
-            db.execute(
-                "INSERT INTO tree_replaced_folders SELECT id FROM tree_nodes WHERE generation=? AND folder=1 AND parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0)",
+            val replacedFolders = HashSet<String>()
+            rows(
+                "SELECT id FROM tree_staging_nodes WHERE generation=? AND folder=1 AND parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0)",
                 listOf(generation, baseline),
+            ) { replacedFolders += it.string(0)!! }
+            if (scalar("SELECT 1 FROM tree_coverage WHERE seq>? AND dirty=0 LIMIT 1", listOf(baseline)) != null) {
+                db.execute(
+                    "DELETE FROM tree_staging_nodes WHERE generation=? AND parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0)",
+                    listOf(generation, baseline),
+                )
+            }
+            db.execute(
+                "INSERT OR REPLACE INTO tree_staging_nodes SELECT ?,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_nodes WHERE generation=0 AND (seq>? OR parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0))",
+                listOf(generation, baseline, baseline),
             )
-            db.execute("DELETE FROM tree_nodes WHERE generation=? AND parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0)", listOf(generation, baseline))
-            db.execute("INSERT OR REPLACE INTO tree_nodes SELECT ?,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_nodes WHERE generation=0 AND (seq>? OR parent IN (SELECT id FROM tree_coverage WHERE seq>? AND dirty=0))", listOf(generation, baseline, baseline))
             rows("SELECT id,name,name_seq,parent,parent_seq FROM tree_overrides WHERE name_seq>? OR parent_seq>?", listOf(baseline, baseline)) { c ->
                 file(c.string(0)!!, generation)?.let { f ->
-                    val ownSeq = scalar("SELECT seq FROM tree_nodes WHERE generation=? AND id=?", listOf(generation, f.id))?.toLongOrNull() ?: 0L
+                    val ownSeq = scalar("SELECT seq FROM tree_staging_nodes WHERE generation=? AND id=?", listOf(generation, f.id))?.toLongOrNull() ?: 0L
                     val name = c.string(1)?.takeIf { c.long(2)!! > baseline && c.long(2)!! >= ownSeq } ?: f.name
                     val parent = c.string(3)?.takeIf { c.long(4)!! > baseline && c.long(4)!! >= ownSeq } ?: f.parentId
                     put(f.copy(name = name, parentId = parent), generation)
                 }
             }
-            db.execute("WITH RECURSIVE removed(id) AS (SELECT id FROM tree_deleted WHERE seq>? UNION SELECT n.id FROM removed r CROSS JOIN tree_nodes n ON n.generation=? AND n.parent=r.id) DELETE FROM tree_nodes WHERE generation=? AND id IN (SELECT id FROM removed)", listOf(baseline, generation, generation))
+            val deletedRoots = HashSet<String>()
+            rows("SELECT id FROM tree_deleted WHERE seq>?", listOf(baseline)) { deletedRoots += it.string(0)!! }
+            if (deletedRoots.isNotEmpty()) {
+                deleteStagingSubtrees(generation, deletedRoots)
+            }
             // Clean up descendants of folders removed by an authoritative parent listing only if those folders
             // did not reappear under another parent in candidate (preserving moved subtrees).
-            db.execute(
-                "WITH RECURSIVE orphans(id) AS (SELECT r.id FROM tree_replaced_folders r WHERE NOT EXISTS (SELECT 1 FROM tree_nodes n WHERE n.generation=? AND n.id=r.id) UNION SELECT n.id FROM orphans o CROSS JOIN tree_nodes n ON n.generation=? AND n.parent=o.id) DELETE FROM tree_nodes WHERE generation=? AND id IN (SELECT id FROM orphans)",
-                listOf(generation, generation, generation),
-            )
+            if (replacedFolders.isNotEmpty()) {
+                val orphanRoots = HashSet<String>()
+                for (folderId in replacedFolders) {
+                    if (scalar("SELECT 1 FROM tree_staging_nodes WHERE generation=? AND id=? LIMIT 1", listOf(generation, folderId)) == null) {
+                        orphanRoots += folderId
+                    }
+                }
+                if (orphanRoots.isNotEmpty()) {
+                    deleteStagingSubtrees(generation, orphanRoots)
+                }
+            }
             val liveVaultFolders = HashSet<String>()
             rows("SELECT folder FROM tree_vault_state WHERE generation=0 UNION SELECT folder FROM tree_vault_revision WHERE seq>?", listOf(baseline)) { liveVaultFolders += it.string(0)!! }
             for (folder in liveVaultFolders) {
@@ -1450,12 +1653,12 @@ internal class SqliteTreeStore(
                 val sameManifest = winner(folder)?.id?.let { it == winner(folder, generation)?.id } == true
                 val candidateHasVault = scalar("SELECT folder FROM tree_vault_state WHERE generation=? AND folder=?", listOf(generation, folder)) != null
                 if (preserve || (sameManifest && !candidateHasVault)) {
-                    db.execute("DELETE FROM tree_nodes WHERE generation=? AND parent=? AND virtual=1", listOf(generation, folder))
+                    db.execute("DELETE FROM tree_staging_nodes WHERE generation=? AND parent=? AND virtual=1", listOf(generation, folder))
                     db.execute("DELETE FROM tree_vault WHERE generation=? AND folder=?", listOf(generation, folder))
                     db.execute("DELETE FROM tree_vault_state WHERE generation=? AND folder=?", listOf(generation, folder))
                     db.execute("INSERT INTO tree_vault_state SELECT ?,folder,manifest_id FROM tree_vault_state WHERE generation=0 AND folder=?", listOf(generation, folder))
                     db.execute("INSERT INTO tree_vault SELECT ?,folder,id,payload FROM tree_vault WHERE generation=0 AND folder=?", listOf(generation, folder))
-                    db.execute("INSERT OR REPLACE INTO tree_nodes SELECT ?,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_nodes WHERE generation=0 AND parent=? AND virtual=1", listOf(generation, folder))
+                    db.execute("INSERT OR REPLACE INTO tree_staging_nodes SELECT ?,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_nodes WHERE generation=0 AND parent=? AND virtual=1", listOf(generation, folder))
                 }
             }
             val candidateVaultStates = ArrayList<Pair<String, String?>>()
@@ -1463,18 +1666,74 @@ internal class SqliteTreeStore(
             for ((folder, manifest) in candidateVaultStates) {
                 if ((folder.isNotEmpty() && file(folder, generation)?.isFolder != true) || manifest != winner(folder, generation)?.id) clearVault(folder, generation)
             }
+            // Reconcile staged durations against authoritative tree_content so durations probed mid-sync are preserved.
+            val needsContentReconcile = dirtyCandidateContentKeys.isNotEmpty() || meta("candidate_content_dirty") == "1"
+            if (needsContentReconcile) {
+                if (dirtyCandidateContentKeys.isNotEmpty()) {
+                    val authoritative = contentBatch(dirtyCandidateContentKeys)
+                    val updates = ArrayList<Pair<String, Long?>>()
+                    rows("SELECT id,gcid,bytes,duration FROM tree_staging_nodes WHERE generation=? AND gcid IS NOT NULL", listOf(generation)) { c ->
+                        val gcid = c.string(1) ?: return@rows
+                        val key = ContentKey.of(gcid, c.long(2) ?: 0L) ?: return@rows
+                        if (key !in dirtyCandidateContentKeys) return@rows
+                        val authDuration = authoritative[key]?.durationMillis
+                        if (authDuration != c.long(3)) {
+                            updates += c.string(0)!! to authDuration
+                        }
+                    }
+                    for ((id, authDuration) in updates) {
+                        db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND id=?", listOf(authDuration, generation, id))
+                    }
+                } else {
+                    // Crash-resumed candidate where in-memory dirty key set was lost: reconcile all staged content keys.
+                    val stagedKeys = HashSet<ContentKey>()
+                    val stagedRows = ArrayList<Triple<String, ContentKey, Long?>>()
+                    rows("SELECT id,gcid,bytes,duration FROM tree_staging_nodes WHERE generation=? AND gcid IS NOT NULL", listOf(generation)) { c ->
+                        val gcid = c.string(1) ?: return@rows
+                        val key = ContentKey.of(gcid, c.long(2) ?: 0L) ?: return@rows
+                        stagedKeys += key
+                        stagedRows += Triple(c.string(0)!!, key, c.long(3))
+                    }
+                    if (stagedKeys.isNotEmpty()) {
+                        val authoritative = contentBatch(stagedKeys)
+                        for ((id, key, stagedDuration) in stagedRows) {
+                            val authDuration = authoritative[key]?.durationMillis
+                            if (authDuration != stagedDuration) {
+                                db.execute("UPDATE tree_staging_nodes SET duration=? WHERE generation=? AND id=?", listOf(authDuration, generation, id))
+                            }
+                        }
+                    }
+                }
+            }
+            // Phase 2: Apply diff from reconciled tree_staging_nodes into live tree_nodes (generation=0) using NULL-safe IS NOT.
             val hadLiveNodes = scalar("SELECT 1 FROM tree_nodes WHERE generation=0 LIMIT 1") != null
             if (!hadLiveNodes) {
-                rows("SELECT DISTINCT parent FROM tree_nodes WHERE generation=?", listOf(generation)) { changed += it.string(0)!! }
+                rows("SELECT DISTINCT parent FROM tree_staging_nodes WHERE generation=?", listOf(generation)) { changed += it.string(0)!! }
+                db.execute(
+                    "INSERT INTO tree_nodes SELECT 0,id,parent,folder,virtual,name,norm_name,excluded,bytes,gcid,duration,video,payload,seq FROM tree_staging_nodes WHERE generation=?",
+                    listOf(generation),
+                )
             } else {
+                val diffPredicate =
+                    "a.parent<>b.parent OR a.folder<>b.folder OR a.virtual<>b.virtual OR a.name<>b.name OR a.norm_name<>b.norm_name OR a.excluded<>b.excluded OR a.bytes<>b.bytes OR a.gcid IS NOT b.gcid OR a.duration IS NOT b.duration OR a.video<>b.video OR a.payload<>b.payload"
                 rows(
-                    "SELECT DISTINCT a.parent FROM tree_nodes a LEFT JOIN tree_nodes b ON b.generation=? AND b.id=a.id WHERE a.generation=0 AND (b.id IS NULL OR a.parent<>b.parent OR a.name<>b.name OR a.bytes<>b.bytes OR a.payload<>b.payload) " +
-                        "UNION SELECT DISTINCT b.parent FROM tree_nodes b LEFT JOIN tree_nodes a ON a.generation=0 AND a.id=b.id WHERE b.generation=? AND (a.id IS NULL OR a.parent<>b.parent OR a.name<>b.name OR a.bytes<>b.bytes OR a.payload<>b.payload)",
+                    "SELECT DISTINCT a.parent FROM tree_nodes a LEFT JOIN tree_staging_nodes b ON b.generation=? AND b.id=a.id WHERE a.generation=0 AND (b.id IS NULL OR $diffPredicate) " +
+                        "UNION SELECT DISTINCT b.parent FROM tree_staging_nodes b LEFT JOIN tree_nodes a ON a.generation=0 AND a.id=b.id WHERE b.generation=? AND (a.id IS NULL OR $diffPredicate)",
                     listOf(generation, generation),
                 ) { changed += it.string(0)!! }
-                db.execute("DELETE FROM tree_nodes WHERE generation=0")
+                db.execute(
+                    "DELETE FROM tree_nodes WHERE generation=0 AND NOT EXISTS (SELECT 1 FROM tree_staging_nodes s WHERE s.generation=? AND s.id=tree_nodes.id)",
+                    listOf(generation),
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO tree_nodes " +
+                        "SELECT 0,s.id,s.parent,s.folder,s.virtual,s.name,s.norm_name,s.excluded,s.bytes,s.gcid,s.duration,s.video,s.payload,s.seq " +
+                        "FROM tree_staging_nodes s LEFT JOIN tree_nodes n ON n.generation=0 AND n.id=s.id " +
+                        "WHERE s.generation=? AND (n.id IS NULL OR s.parent<>n.parent OR s.folder<>n.folder OR s.virtual<>n.virtual OR s.name<>n.name OR s.norm_name<>n.norm_name OR s.excluded<>n.excluded OR s.bytes<>n.bytes OR s.gcid IS NOT n.gcid OR s.duration IS NOT n.duration OR s.video<>n.video OR s.payload<>n.payload)",
+                    listOf(generation),
+                )
             }
-            db.execute("UPDATE tree_nodes SET generation=0 WHERE generation=?", listOf(generation))
+            db.execute("DELETE FROM tree_staging_nodes WHERE generation=?", listOf(generation))
             db.execute("DELETE FROM tree_vault WHERE generation=0")
             db.execute("UPDATE tree_vault SET generation=0 WHERE generation=?", listOf(generation))
             db.execute("DELETE FROM tree_vault_state WHERE generation=0")
@@ -1490,6 +1749,7 @@ internal class SqliteTreeStore(
             db.execute("DELETE FROM tree_overrides WHERE name_seq<=? AND parent_seq<=?", listOf(sequence, sequence))
             db.execute("DELETE FROM tree_vault_revision WHERE seq<=?", listOf(sequence))
             clearCandidateCheckpointMeta()
+            db.execute("DELETE FROM tree_meta WHERE key='candidate_content_dirty'")
             meta("complete", "true")
             if ((meta("usage_seq")?.toLongOrNull() ?: 0L) <= baseline && usage != null) meta("usage", usage.toString())
             meta("synced", syncedAt.toString())
@@ -1501,6 +1761,7 @@ internal class SqliteTreeStore(
             rebuildAll = true
         }
         candidates.clear()
+        dirtyCandidateContentKeys.clear()
         clearCandidateContentCache()
         runCatching { db.query("PRAGMA wal_checkpoint(PASSIVE)").use { while (it.next()) Unit } }
             .onFailure { err -> PikoLog.w(TAG, "Post-commit WAL checkpoint (PASSIVE) failed (acct=${logAccountSlot(ownerAccount)})", err) }
@@ -1581,7 +1842,9 @@ internal class SqliteTreeStore(
     }
 
     private fun rebuildAggregates() {
-        val replaceAll = rebuildAll || cachedFolderProjection == null || cachedSubtreeStats == null
+        val prevFolders = mutationPrevFolders
+        val prevSubtree = cachedSubtreeStats
+        val replaceAll = rebuildAll || prevSubtree == null || (cachedFolderProjection == null && prevFolders == null)
         val aggregateSql = "INSERT INTO tree_aggregate SELECT parent,virtual,SUM(bytes),COUNT(*),COALESCE(SUM(duration),0),SUM(CASE WHEN video=1 AND duration>0 THEN 1 ELSE 0 END),SUM(CASE WHEN video=1 AND (duration IS NULL OR duration<=0) THEN 1 ELSE 0 END) FROM tree_nodes WHERE generation=0 AND folder=0 AND excluded=0"
         val usageSql = "INSERT INTO tree_direct_usage SELECT parent,SUM(bytes),COUNT(*) FROM tree_nodes WHERE generation=0 AND folder=0 AND virtual=0"
         if (rebuildAll) {
@@ -1597,6 +1860,19 @@ internal class SqliteTreeStore(
         }
         val subtreeStats = computeFolderStats()
         val folders = ensureFolderProjection().folders
+        val removedFolderIds = if (prevFolders != null) {
+            prevFolders.keys.filterTo(HashSet()) { it !in folders }
+        } else {
+            emptySet()
+        }
+        if (!rebuildAll && removedFolderIds.isNotEmpty()) {
+            for (removed in removedFolderIds) {
+                if (removed !in touchedFolders) {
+                    db.execute("DELETE FROM tree_aggregate WHERE folder=?", listOf(removed))
+                    db.execute("DELETE FROM tree_direct_usage WHERE folder=?", listOf(removed))
+                }
+            }
+        }
         val usageByFolder = HashMap<String, UsageAcc>(folders.size + 1)
         val seen = HashSet<String>(16)
         rows("SELECT folder,bytes,count FROM tree_direct_usage") { c ->
@@ -1613,13 +1889,41 @@ internal class SqliteTreeStore(
             }
         }
         val affected = HashSet<String>()
-        for (folder in touchedFolders) {
-            var id = folder
-            while (affected.add(id) && id.isNotEmpty()) id = folders[id]?.parentId ?: break
+        fun addAncestors(start: String, topology: Map<String, FileStat>) {
+            var id = start
+            while (affected.add(id) && id.isNotEmpty()) {
+                id = topology[id]?.parentId ?: break
+            }
         }
-        if (replaceAll) db.execute("DELETE FROM tree_subtree")
+        for (folder in touchedFolders) {
+            addAncestors(folder, folders)
+            if (prevFolders != null) addAncestors(folder, prevFolders)
+        }
+        if (prevFolders != null) {
+            for (removed in removedFolderIds) addAncestors(removed, prevFolders)
+            for ((id, nextFolder) in folders) {
+                val prevFolder = prevFolders[id]
+                if (prevFolder == null) {
+                    addAncestors(id, folders)
+                } else if (prevFolder.parentId != nextFolder.parentId) {
+                    addAncestors(id, folders)
+                    addAncestors(prevFolder.parentId, prevFolders)
+                    addAncestors(prevFolder.parentId, folders)
+                }
+            }
+        }
+        if (replaceAll) {
+            db.execute("DELETE FROM tree_subtree")
+        } else {
+            val staleSubtreeIds = HashSet<String>(removedFolderIds)
+            prevSubtree.keys.forEach { if (it !in subtreeStats) staleSubtreeIds += it }
+            for (chunk in staleSubtreeIds.chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.execute("DELETE FROM tree_subtree WHERE folder IN ($placeholders)", chunk)
+            }
+        }
         for ((id, stats) in subtreeStats) {
-            if (!replaceAll && id !in affected) continue
+            if (!replaceAll && id !in affected && prevSubtree?.get(id) == stats) continue
             val physicalUsage = usageByFolder[id]
             db.execute(
                 "INSERT OR REPLACE INTO tree_subtree VALUES (?,?,?,?)",
@@ -1628,7 +1932,9 @@ internal class SqliteTreeStore(
         }
         cachedSubtreeStats = subtreeStats
         meta("aggregate_version", "2")
-        touchedFolders.clear(); rebuildAll = false
+        touchedFolders.clear()
+        mutationPrevFolders = null
+        rebuildAll = false
     }
     private fun saturated(a: Long, b: Long): Long = if (a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
 
@@ -1755,14 +2061,32 @@ internal class SqliteTreeStore(
         return result
     }
 
+    private fun readSubtreeStatsFromDb(): Map<String, SubtreeStats> {
+        val stats = HashMap<String, SubtreeStats>()
+        rows("SELECT folder,payload FROM tree_subtree") {
+            stats[it.string(0)!!] = json.decodeFromString(SubtreeStats.serializer(), it.string(1)!!)
+        }
+        return stats
+    }
+
     fun sortContext(state: DriveTreeIndex.State, folderId: String? = null, files: List<FileStat>? = null, order: PikoFileSortOrder? = null): SortContext {
         if (closed) return SortContext(state.revision, emptyMap(), emptyMap(), emptyMap(), emptyMap())
-        val stats = ensureSubtreeStats()
+        val stats = state.sortProjection?.subtreeStats ?: publishedSubtreeStats ?: readSubtreeStatsFromDb()
         if (files == null && folderId == null) {
-            val folderProj = ensureFolderProjection()
-            return SortContext(state.revision, stats, folderProj.created, folderProj.modified, emptyMap())
+            state.sortProjection?.let { return it }
+            val folderProj = publishedFolderProjection
+            if (folderProj != null) {
+                return SortContext(state.revision, stats, folderProj.created, folderProj.modified, emptyMap())
+            }
+            val created = HashMap<String, Long>(state.entries.size)
+            val modified = HashMap<String, Long>(state.entries.size)
+            for (folder in state.entries.values) {
+                treeEpochMillis(folder.createdTime)?.let { created[folder.id] = it }
+                treeEpochMillis(folder.modifiedTime)?.let { modified[folder.id] = it }
+            }
+            return SortContext(state.revision, stats, created, modified, emptyMap())
         }
-        val folderProj = cachedFolderProjection
+        val folderProj = publishedFolderProjection
         val created = HashMap<String, Long>(); val modified = HashMap<String, Long>()
         val metadataByKey = HashMap<ContentKey, ContentMetadata>()
         fun collect(f: FileStat, original: Long?) {
@@ -1799,7 +2123,7 @@ internal class SqliteTreeStore(
     }
     fun folderUsage(root: String, state: DriveTreeIndex.State): FolderUsage? {
         if (closed) return null
-        val memStats = cachedSubtreeStats
+        val memStats = state.sortProjection?.subtreeStats ?: publishedSubtreeStats
         if (memStats != null) {
             val stats = memStats[root] ?: return null
             if (!stats.structuralValid || !stats.physical.listingComplete) return null
