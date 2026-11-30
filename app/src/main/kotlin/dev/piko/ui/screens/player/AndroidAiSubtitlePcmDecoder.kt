@@ -148,18 +148,24 @@ private class AndroidMpegTsAdtsPcmReader(
                     return@withLock
                 }
 
-                // 在 [0, source.size] 上直接基于 audioPid 的 PES PTS 做二分查找（最多 10 次 48 KiB 探测），
+                // 在 [0, source.size] 上直接基于 PES PTS 做二分查找（最多 10 次探测），
                 // 不依赖总时长估算、不受 VBR 码率波动影响，1~2 秒内稳定收敛到目标时刻前 0~8 秒。
                 val basePts = firstPtsMs
                 var bestOffset = 0L
                 var bestLandedMs = 0L
+                var probes = 0
                 if (basePts != null && source.size > 188L * 512L) {
                     var lo = 0L
                     var hi = ((source.size - 188L * 256L).coerceAtLeast(0L) / 188L) * 188L
                     repeat(10) {
                         if (hi - lo <= 188L * 256L) return@repeat
                         val mid = (((lo + hi) ushr 1) / 188L) * 188L
-                        val midMs = probeFirstPtsAtLocked(mid, basePts) ?: return@repeat
+                        probes++
+                        val midMs = probeFirstPtsAtLocked(mid, basePts)
+                        if (midMs == null) {
+                            lo = minOf(hi, mid + 188L * 1024L)
+                            return@repeat
+                        }
                         if (midMs <= targetMs) {
                             bestOffset = mid
                             bestLandedMs = midMs
@@ -170,7 +176,7 @@ private class AndroidMpegTsAdtsPcmReader(
                         }
                     }
                 }
-                PikoLog.d(TAG, "Android MPEG-TS binary seek: targetMs=$targetMs, landedMs=$bestLandedMs, offset=$bestOffset/${source.size}")
+                PikoLog.d(TAG, "Android MPEG-TS binary seek: targetMs=$targetMs, basePts=$basePts, probes=$probes, landedMs=$bestLandedMs, offset=$bestOffset/${source.size}")
                 resetStreamPositionLocked(bestOffset, bestLandedMs)
             } finally {
                 if (closeRequested) closeNativeLocked()
@@ -364,7 +370,7 @@ private class AndroidMpegTsAdtsPcmReader(
                 break
             }
             tsOffset += n
-            var i = 0
+            var i = findTsSyncOffset(scratch, n)
             while (i + 188 <= n) {
                 if (scratch[i] != 0x47.toByte()) {
                     i++
@@ -412,13 +418,30 @@ private class AndroidMpegTsAdtsPcmReader(
         }
     }
 
+    private fun findTsSyncOffset(bytes: ByteArray, length: Int): Int {
+        val limit = minOf(188, length - 188 * 2)
+        for (k in 0 until limit) {
+            if (bytes[k] == 0x47.toByte() &&
+                bytes[k + 188] == 0x47.toByte() &&
+                bytes[k + 376] == 0x47.toByte()
+            ) {
+                return k
+            }
+        }
+        for (k in 0 until minOf(188, length - 188)) {
+            if (bytes[k] == 0x47.toByte() && bytes[k + 188] == 0x47.toByte()) return k
+        }
+        return 0
+    }
+
     private suspend fun probeFirstPtsAtLocked(offset: Long, basePts: Long): Long? {
-        val len = minOf(188L * 256L, source.size - offset).toInt()
-        if (len < 188) return null
+        val len = minOf(188L * 1024L, source.size - offset).toInt()
+        if (len < 188 * 2) return null
         val raw = ByteArray(len)
         val n = runCatching { source.readAt(offset, raw, 0, len) }.getOrDefault(-1)
-        if (n < 188) return null
-        var i = 0
+        if (n < 188 * 2) return null
+        var fallbackVideoPts: Long? = null
+        var i = findTsSyncOffset(raw, n)
         while (i + 188 <= n) {
             if (raw[i] != 0x47.toByte()) {
                 i++
@@ -440,10 +463,13 @@ private class AndroidMpegTsAdtsPcmReader(
                 if ((audioPid >= 0 && pid == audioPid) || streamId in 0xC0..0xDF) {
                     return (parsePtsMs(raw, pos + 9) - basePts).coerceAtLeast(0L)
                 }
+                if (fallbackVideoPts == null && streamId in 0xE0..0xEF) {
+                    fallbackVideoPts = (parsePtsMs(raw, pos + 9) - basePts).coerceAtLeast(0L)
+                }
             }
             i += 188
         }
-        return null
+        return fallbackVideoPts
     }
 
     private data class AdtsHeaderInfo(
