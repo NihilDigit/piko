@@ -78,7 +78,6 @@ private class AndroidMpegTsAdtsPcmReader(
     private var audioPid: Int = -1
     private var tsOffset: Long = 0L
     private var firstPtsMs: Long? = null
-    private var estimatedDurationMs: Long? = null
     private var currentPtsMs: Long = 0L
     private var dropBeforeMs: Long = 0L
     private var eof = false
@@ -149,30 +148,30 @@ private class AndroidMpegTsAdtsPcmReader(
                     return@withLock
                 }
 
-                val durationMs = resolveEstimatedDurationMsLocked()
-                var guessOffset = if (durationMs != null && durationMs > 1_000L) {
-                    val ratio = (targetMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 0.98)
-                    ((source.size * ratio).toLong() / 188L) * 188L
-                } else {
-                    0L
-                }
-
-                // 最多纠偏 2 次：保证落点位于目标时刻之前且尽量贴近目标（误差 < 8s）
+                // 在 [0, source.size] 上直接基于 audioPid 的 PES PTS 做二分查找（最多 10 次 48 KiB 探测），
+                // 不依赖总时长估算、不受 VBR 码率波动影响，1~2 秒内稳定收敛到目标时刻前 0~8 秒。
                 val basePts = firstPtsMs
-                if (basePts != null && durationMs != null && durationMs > 1_000L) {
-                    val bytesPerMs = source.size.toDouble() / durationMs.toDouble()
-                    repeat(2) {
-                        val landedMs = probeFirstPtsAtLocked(guessOffset, basePts) ?: return@repeat
-                        val diffMs = landedMs - targetMs
-                        if (diffMs in -8_000L..0L) return@repeat
-                        // 若超前于目标（diffMs > 0），多回退 3 秒余量防止丢句首
-                        val adjustMs = if (diffMs > 0L) -(diffMs + 3_000L) else -diffMs - 2_000L
-                        val nextOffset = ((guessOffset + (adjustMs * bytesPerMs).toLong()).coerceIn(0L, (source.size - 188L).coerceAtLeast(0L)) / 188L) * 188L
-                        if (nextOffset == guessOffset) return@repeat
-                        guessOffset = nextOffset
+                var bestOffset = 0L
+                var bestLandedMs = 0L
+                if (basePts != null && source.size > 188L * 512L) {
+                    var lo = 0L
+                    var hi = ((source.size - 188L * 256L).coerceAtLeast(0L) / 188L) * 188L
+                    repeat(10) {
+                        if (hi - lo <= 188L * 256L) return@repeat
+                        val mid = (((lo + hi) ushr 1) / 188L) * 188L
+                        val midMs = probeFirstPtsAtLocked(mid, basePts) ?: return@repeat
+                        if (midMs <= targetMs) {
+                            bestOffset = mid
+                            bestLandedMs = midMs
+                            lo = mid
+                            if (targetMs - midMs <= 3_000L) return@repeat
+                        } else {
+                            hi = mid
+                        }
                     }
                 }
-                resetStreamPositionLocked(guessOffset, targetMs)
+                PikoLog.d(TAG, "Android MPEG-TS binary seek: targetMs=$targetMs, landedMs=$bestLandedMs, offset=$bestOffset/${source.size}")
+                resetStreamPositionLocked(bestOffset, bestLandedMs)
             } finally {
                 if (closeRequested) closeNativeLocked()
             }
@@ -413,47 +412,6 @@ private class AndroidMpegTsAdtsPcmReader(
         }
     }
 
-    private suspend fun resolveEstimatedDurationMsLocked(): Long? {
-        estimatedDurationMs?.let { return it }
-        val basePts = firstPtsMs ?: return null
-        if (source.size < 188L * 4L) return null
-        val tailWindow = 188L * 512L
-        val start = ((source.size - tailWindow).coerceAtLeast(0L) / 188L) * 188L
-        val len = minOf(tailWindow, source.size - start).toInt()
-        if (len < 188) return null
-        val raw = ByteArray(len)
-        val n = runCatching { source.readAt(start, raw, 0, len) }.getOrDefault(-1)
-        if (n < 188) return null
-        var lastPts: Long? = null
-        var i = 0
-        while (i + 188 <= n) {
-            if (raw[i] != 0x47.toByte()) {
-                i++
-                continue
-            }
-            val pusi = (raw[i + 1].toInt() and 0x40) != 0
-            val afc = (raw[i + 3].toInt() ushr 4) and 0x03
-            var pos = i + 4
-            if (afc == 2 || afc == 3) {
-                pos += 1 + (raw[pos].toInt() and 0xFF)
-            }
-            val end = i + 188
-            if (pusi && (afc == 1 || afc == 3) && pos + 14 <= end &&
-                raw[pos] == 0x00.toByte() && raw[pos + 1] == 0x00.toByte() && raw[pos + 2] == 0x01.toByte() &&
-                (raw[pos + 7].toInt() and 0x80) != 0
-            ) {
-                val pts = parsePtsMs(raw, pos + 9)
-                if (pts >= basePts) lastPts = pts
-            }
-            i += 188
-        }
-        val endPts = lastPts ?: return null
-        val duration = endPts - basePts
-        if (duration <= 1_000L) return null
-        estimatedDurationMs = duration
-        return duration
-    }
-
     private suspend fun probeFirstPtsAtLocked(offset: Long, basePts: Long): Long? {
         val len = minOf(188L * 256L, source.size - offset).toInt()
         if (len < 188) return null
@@ -544,6 +502,18 @@ private class AndroidMpegTsAdtsPcmReader(
                 if (adtsReadPos + frameLen > adtsWritePos) {
                     return null
                 }
+                // 校验下一帧同步字，排除 AAC 负载内偶然出现的 0xFF 0xF0 伪同步字节
+                val nextPos = adtsReadPos + frameLen
+                if (nextPos + 2 <= adtsWritePos) {
+                    val nextSync = (adtsBuf[nextPos].toInt() and 0xFF) == 0xFF &&
+                        (adtsBuf[nextPos + 1].toInt() and 0xF0) == 0xF0
+                    if (!nextSync) {
+                        adtsReadPos++
+                        continue
+                    }
+                } else if (!eof) {
+                    return null
+                }
                 // 若当前帧越过 PES PTS 锚点，更新精准时间戳
                 while (ptsMarks.isNotEmpty() && ptsMarks.first().first <= adtsReadPos) {
                     currentPtsMs = ptsMarks.removeFirst().second
@@ -568,6 +538,7 @@ private class AndroidMpegTsAdtsPcmReader(
     }
 
     private companion object {
+        const val TAG = "AiSubtitle"
         const val DEQUEUE_TIMEOUT_US = 10_000L
         val ADTS_SAMPLE_RATES = intArrayOf(
             96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
@@ -776,6 +747,7 @@ private class AndroidAiSubtitlePcmReader(
     }
 
     private companion object {
+        const val TAG = "AiSubtitle"
         const val DEQUEUE_TIMEOUT_US = 10_000L
     }
 }
