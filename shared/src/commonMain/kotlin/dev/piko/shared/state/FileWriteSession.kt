@@ -140,6 +140,9 @@ class FileWriteSession(
             fileWriteIds.update { current -> maxOf(current, numericId) }
             if (numericId in activeIds) continue
             val targetName = payload.sourceParentById[TARGET_NAME_KEY].orEmpty()
+            val preExistingTargetIds = payload.sourceParentById[PREEXISTING_IDS_KEY]?.let { raw ->
+                if (raw.isEmpty()) emptySet() else raw.split(',').filterTo(HashSet()) { it.isNotEmpty() }
+            }
             val command = FileWriteCommand.Copy(
                 ids = payload.sourceIds.distinct(),
                 target = PikoPathBreadcrumb(payload.destinationParentId, targetName),
@@ -174,6 +177,7 @@ class FileWriteSession(
                 initialSubmittedChunks = payload.submittedChunks.coerceAtLeast(restoredCopies.size),
                 interruptedSubmittingChunk = payload.submittingChunkIndex,
                 initialConfirmed = initialConfirmed,
+                initialPreExistingTargetIds = preExistingTargetIds,
             )
         }
     }
@@ -185,10 +189,16 @@ class FileWriteSession(
         confirmed: Set<String>,
         targetName: String,
         status: WorkJobStatus,
+        preExistingTargetIds: Set<String>? = null,
     ): Boolean {
         val journal = repository.workJournal ?: return true
         if (!journal.isPersistentFor(work.account)) return false
-        val meta = if (targetName.isNotEmpty()) mapOf(TARGET_NAME_KEY to targetName) else emptyMap()
+        val meta = buildMap {
+            if (targetName.isNotEmpty()) put(TARGET_NAME_KEY, targetName)
+            if (submittingChunkIndex != null && preExistingTargetIds != null) {
+                put(PREEXISTING_IDS_KEY, preExistingTargetIds.joinToString(","))
+            }
+        }
         val payload = DurableCopyJobPayload(
             id = "copy-${work.id}",
             account = work.account,
@@ -215,19 +225,23 @@ class FileWriteSession(
         access: DriveWriteAccess,
         chunk: List<String>,
         targetParentId: String,
+        preExistingTargetIds: Set<String>?,
     ): Pair<List<String>, Set<String>> {
+        // Without a pre-submission target snapshot we cannot prove a same-name entry was created
+        // by this copy request rather than pre-existing before submission.
+        if (preExistingTargetIds == null) return chunk to emptySet()
         val alreadyCopied = HashSet<String>()
         var targetListing = access.listFolder(targetParentId).getOrNull() ?: return chunk to emptySet()
         if (targetListing.any { !it.trashed && (it.phase == TaskPhase.PENDING || it.phase == TaskPhase.RUNNING) }) {
             delay(pollMillis)
             targetListing = access.listFolder(targetParentId).getOrDefault(targetListing)
         }
-        val activeTargets = targetListing.filterNot { it.trashed }
+        val newActiveTargets = targetListing.filter { !it.trashed && it.id !in preExistingTargetIds }
         for (srcId in chunk) {
             val src = access.detail(srcId).getOrNull() ?: continue
             val srcIsFolder = src.kind == io.github.nihildigit.pikpak.FileKind.FOLDER
             val srcSize = src.size.toLongOrNull() ?: 0L
-            val matched = activeTargets.any { cand ->
+            val matched = newActiveTargets.any { cand ->
                 cand.name == src.name &&
                     cand.isFolder == srcIsFolder &&
                     (srcIsFolder || (cand.phase == TaskPhase.COMPLETE && cand.sizeBytes == srcSize &&
@@ -253,6 +267,7 @@ class FileWriteSession(
         initialSubmittedChunks: Int = 0,
         interruptedSubmittingChunk: Int? = null,
         initialConfirmed: Set<String> = emptySet(),
+        initialPreExistingTargetIds: Set<String>? = null,
     ) {
         val command = initial.command
         val owner = executions.forAccount(initial.account)
@@ -262,6 +277,7 @@ class FileWriteSession(
             val confirmed = (initial.result?.confirmed.orEmpty() + initialConfirmed).toMutableSet()
             var submittedChunks = initialSubmittedChunks
             var pendingReconcileChunk = interruptedSubmittingChunk
+            var pendingPreExistingIds = initialPreExistingTargetIds
             var failureError: Throwable? = null
             fun publish() { _works.update { all -> all.map { if (it.id == work.id) work else it } } }
             try {
@@ -271,8 +287,10 @@ class FileWriteSession(
                     if (_works.value.firstOrNull { it.id == work.id }?.stopping == true) break
                     val rawChunk = chunks[submittedChunks]
                     val chunk = if (pendingReconcileChunk == submittedChunks) {
+                        val baselineIds = pendingPreExistingIds
                         pendingReconcileChunk = null
-                        val (remainingToSubmit, reconciledDone) = reconcileInterruptedChunk(access, rawChunk, command.target.id)
+                        pendingPreExistingIds = null
+                        val (remainingToSubmit, reconciledDone) = reconcileInterruptedChunk(access, rawChunk, command.target.id, baselineIds)
                         if (reconciledDone.isNotEmpty()) {
                             confirmed += reconciledDone
                             access.publish(DriveChange.Copied(reconciledDone.toList(), command.target.id))
@@ -286,7 +304,12 @@ class FileWriteSession(
                     } else {
                         rawChunk
                     }
-                    if (!persistCopyWork(work, submittedChunks, submittedChunks, confirmed, command.target.name, WorkJobStatus.IN_PROGRESS)) {
+                    val preExistingIds = if (durable) {
+                        access.listFolder(command.target.id).getOrNull()?.filterNot { it.trashed }?.mapTo(HashSet()) { it.id }
+                    } else {
+                        null
+                    }
+                    if (!persistCopyWork(work, submittedChunks, submittedChunks, confirmed, command.target.name, WorkJobStatus.IN_PROGRESS, preExistingIds)) {
                         failureError = IOException("Failed to record copy submission intent")
                         break
                     }
@@ -302,7 +325,18 @@ class FileWriteSession(
                         null
                     }
                     if (chunkTasks == null) {
-                        persistCopyWork(work, submittedChunks, null, confirmed, command.target.name, WorkJobStatus.IN_PROGRESS)
+                        // Preserve pending reconciliation state on ambiguous/timeout errors so retries
+                        // reconcile against the server instead of blindly creating duplicate copies.
+                        val ambiguous = failureError?.let(::isTransientPollError) == true
+                        persistCopyWork(
+                            work = work,
+                            submittedChunks = submittedChunks,
+                            submittingChunkIndex = if (ambiguous) submittedChunks else null,
+                            confirmed = confirmed,
+                            targetName = command.target.name,
+                            status = WorkJobStatus.IN_PROGRESS,
+                            preExistingTargetIds = if (ambiguous) preExistingIds else null,
+                        )
                         break
                     }
                     submittedChunks += 1
@@ -439,6 +473,7 @@ class FileWriteSession(
         const val COPY_CHUNK_SIZE = 100
         const val MAX_DURABLE_POLL_BACKOFF_MS = 30_000L
         const val TARGET_NAME_KEY = "__target_name__"
+        const val PREEXISTING_IDS_KEY = "__preexisting_target_ids__"
     }
 }
 

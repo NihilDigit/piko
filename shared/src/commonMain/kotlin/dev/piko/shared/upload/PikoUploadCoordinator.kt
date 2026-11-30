@@ -137,6 +137,7 @@ class PikoUploadCoordinator(
     private val preparationJobs = mutableMapOf<String, Job>()
     private val pausedBatches = mutableSetOf<String>()
     private val preparingSources = mutableMapOf<String, Set<String>>()
+    private val deferredPrepSources = mutableMapOf<String, Set<String>>()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -432,17 +433,41 @@ class PikoUploadCoordinator(
                 if (unexpected) add(tr("准备出错，请核对队列中的文件与目标文件夹", "Preparation failed. Check queued files and destination folder", "準備中にエラーが発生しました。キュー内のファイルと保存先フォルダーを確認してください", "준비 중 오류가 발생했습니다. 대기열의 파일과 대상 폴더를 확인해 주세요", "準備發生錯誤，請核對佇列中的檔案與目標資料夾"))
             }.joinToString("，")
             work = work.copy(result = UploadPreparationResult(completion, message, nowMs()))
+            var keepInProgress = false
             if (!stopped) {
                 withContext(NonCancellable) {
-                    if (work.files.isNotEmpty() || completion == UploadPreparationCompletion.SUCCEEDED) {
+                    val queuePersisted = if (work.files.isNotEmpty() || completion == UploadPreparationCompletion.SUCCEEDED) {
                         flushPersistence()
+                    } else {
+                        true
                     }
                     val nextJournalStatus = when {
+                        !queuePersisted -> WorkJobStatus.IN_PROGRESS
                         completion == UploadPreparationCompletion.SUCCEEDED -> WorkJobStatus.COMPLETED
                         hadTransientOutage -> WorkJobStatus.IN_PROGRESS
                         else -> WorkJobStatus.FAILED
                     }
+                    keepInProgress = nextJournalStatus == WorkJobStatus.IN_PROGRESS
+                    withPikoLock(sourceLock) {
+                        if (keepInProgress) {
+                            preparingSources[work.id]?.let { deferredPrepSources[work.id] = it }
+                        } else {
+                            deferredPrepSources.remove(work.id)
+                        }
+                    }
                     persistUploadPrep(work, selection, nextJournalStatus)
+                }
+            } else {
+                withPikoLock(sourceLock) { deferredPrepSources.remove(work.id) }
+            }
+            if (keepInProgress && !stopped) {
+                val accountToResume = work.account
+                scope.launch {
+                    delay(8_000L)
+                    val activeClient = clientProvider.currentClient.value
+                    if (activeClient != null && activeClient.account == accountToResume) {
+                        restoreDurablePreparations(activeClient)
+                    }
                 }
             }
             PikoLog.i(TAG, "Upload preparation ${work.id} finished: status=$completion, queuedFiles=${work.files.size}, createdDirs=${work.directories.size}, issues=${work.issues.size}")
@@ -919,15 +944,17 @@ class PikoUploadCoordinator(
             .collect { flushPersistence() }
     }
 
-    suspend fun flushPersistence() {
+    suspend fun flushPersistence(): Boolean {
         restoreCompleted.await()
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             persistLock.withLock {
                 val tasks = _tasks.value
                 saveCredentials(tasks)
                 val withoutCredentials = tasks.values.map { task -> task.copy(session = task.session?.withCredentials(null)) }
                 val serialized = json.encodeToString(taskListSerializer, withoutCredentials)
-                runSuspendCatching { preferences.saveUploadTasks(serialized) }.logFailure(TAG, "Failed to save upload task table")
+                runSuspendCatching { preferences.saveUploadTasks(serialized) }
+                    .logFailure(TAG, "Failed to save upload task table")
+                    .isSuccess
             }
         }
     }
@@ -1245,6 +1272,7 @@ class PikoUploadCoordinator(
             val key = sources.permissionKey(uri)
             val pending = _pendingRequest.value
             val stillNeeded = preparingSources.values.any { key in it } ||
+                deferredPrepSources.values.any { key in it } ||
                 (pending?.files.orEmpty() + pending?.folders.orEmpty()).any { sources.permissionKey(it) == key } ||
                 _tasks.value.values.any { it.status != UploadStatus.COMPLETED && sources.permissionKey(it.sourceUri) == key }
             if (!stillNeeded) runCatching { sources.release(key) }.logFailure(TAG, "Failed to release upload source permission")

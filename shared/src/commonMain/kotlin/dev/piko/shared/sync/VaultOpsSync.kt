@@ -349,20 +349,49 @@ class VaultOpsSync(
         } ?: return
         if (confirmedSnap.name != snapName) return
 
+        // Concurrent compaction guard: deterministically elect the single highest-ordered COMPLETE
+        // snapshot as canonical. If another device uploaded a higher-ordered snapshot concurrently,
+        // abort deletion so both devices can never mutually delete each other's snapshots.
+        val completeSnapshots = freshListing.filter {
+            !it.isFolder && !it.trashed && it.phase == TaskPhase.COMPLETE &&
+                it.name.startsWith(SNAPSHOT_PREFIX) && it.name.endsWith(FILE_SUFFIX)
+        }
+        val canonicalSnap = completeSnapshots.maxByOrNull { it.name } ?: return
+        if (canonicalSnap.id != confirmedSnap.id) return
+
+        val coveredSet = candidateSnapshot.coveredBatchIds.toHashSet()
+        // Only retire older snapshots proven to be strictly covered by candidateSnapshot.
+        // If any concurrent peer snapshot contains uncovered history (a parallel branch),
+        // keep both snapshots and all remote batches intact for the next pull merge.
+        val obsoleteSnapshots = ArrayList<String>()
+        for (other in completeSnapshots) {
+            if (other.id == confirmedSnap.id) continue
+            val otherBytes = readRemoteBytes(boundClient, other.id).getOrNull() ?: return
+            val otherSnap = AccountVaultLedger.decodeSnapshot(otherBytes.decodeToString()) ?: return
+            val otherExpected = AccountVaultLedger.computeSnapshotDigest(
+                otherSnap.logicalClock,
+                otherSnap.actorId,
+                otherSnap.coveredBatchIds,
+                otherSnap.leafBatchIds,
+                otherSnap.nodes,
+            )
+            if (!otherExpected.equals(otherSnap.digest, ignoreCase = true)) return
+            if (!otherSnap.coveredBatchIds.all { it in coveredSet }) {
+                return
+            }
+            obsoleteSnapshots += other.id
+        }
+
         ledger.retireCoveredSyncedBatches(account, candidateSnapshot)
         val leafSet = candidateSnapshot.leafBatchIds.toHashSet()
-        val coveredSet = candidateSnapshot.coveredBatchIds.toHashSet()
-        val obsoleteFileIds = freshListing.mapNotNull { stat ->
-            if (stat.isFolder || stat.trashed || stat.phase != TaskPhase.COMPLETE) return@mapNotNull null
-            when {
-                stat.name.startsWith(FILE_PREFIX) && stat.name.endsWith(FILE_SUFFIX) -> {
-                    val bId = batchIdFromFileName(stat.name)
-                    stat.id.takeIf { bId in coveredSet && bId !in leafSet }
+        val obsoleteFileIds = ArrayList<String>(obsoleteSnapshots)
+        for (stat in freshListing) {
+            if (stat.isFolder || stat.trashed || stat.phase != TaskPhase.COMPLETE) continue
+            if (stat.name.startsWith(FILE_PREFIX) && stat.name.endsWith(FILE_SUFFIX)) {
+                val bId = batchIdFromFileName(stat.name)
+                if (bId in coveredSet && bId !in leafSet) {
+                    obsoleteFileIds += stat.id
                 }
-                stat.name.startsWith(SNAPSHOT_PREFIX) && stat.name.endsWith(FILE_SUFFIX) && stat.id != confirmedSnap.id -> {
-                    stat.id
-                }
-                else -> null
             }
         }
         if (obsoleteFileIds.isNotEmpty() && clients.currentClient.value === boundClient) {

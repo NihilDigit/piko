@@ -567,6 +567,17 @@ class PlayerScreenState(
                 applyTrackPreferences()
             }
         }
+        scope.launch {
+            // 仅在后端确认实际音轨切换后再重启 AI 字幕，避免切轨前用旧音轨抢跑重建
+            var lastConfirmedTrack: Pair<String, String?>? = null
+            snapshotFlow { fileId to backend.selectedAudioTrackId }.collect { current ->
+                val prev = lastConfirmedTrack
+                lastConfirmedTrack = current
+                if (prev != null && prev.first == current.first && prev.second != null && current.second != null && prev.second != current.second) {
+                    aiSubtitleController.onPlaybackContextChanged()
+                }
+            }
+        }
         reload()
     }
 
@@ -574,7 +585,6 @@ class PlayerScreenState(
         preferredAudio = track
         tracksChosenThisFile = true
         backend.selectAudioTrack(track.id)
-        aiSubtitleController.onPlaybackContextChanged()
     }
 
     /** [track] 为 null 时关闭字幕。 */

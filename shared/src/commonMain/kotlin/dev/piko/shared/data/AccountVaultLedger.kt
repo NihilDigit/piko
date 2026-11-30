@@ -697,6 +697,45 @@ class AccountVaultLedger(
         }
     }
 
+    /**
+     * Atomically applies [ops] and, if [virtualFolderId] has no remaining active children under the
+     * same ledger lock, deletes the empty virtual folder node in the same critical section so
+     * concurrently synced children can never be wiped by a check-then-delete race.
+     */
+    suspend fun applyLocalOpsAndPruneEmptyVirtualFolder(
+        account: String,
+        ops: List<VaultOp>,
+        virtualFolderId: String,
+        nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+    ): Result<Pair<Set<String>, VaultNodeSnapshot?>> = withContext(Dispatchers.Default) {
+        withPikoLock(lock) {
+            if (ops.isEmpty()) return@withPikoLock Result.success(emptySet<String>() to null)
+            val db = store.databaseFor(account)
+                ?: return@withPikoLock Result.failure(IllegalStateException("Durable database unavailable for active account"))
+            runCatching {
+                val touched = LinkedHashSet<String>()
+                touched += commitLocalOpsLocked(account, db, ops, nowMs).touchedFolders
+                var prunedFolderSnap: VaultNodeSnapshot? = null
+                if (VirtualVaultLocation.isVirtualFolder(virtualFolderId)) {
+                    val stillHasKids = _projection.value.childrenByParent[virtualFolderId].orEmpty().isNotEmpty()
+                    if (!stillHasKids) {
+                        val vNodeId = VirtualVaultLocation.nodeIdOf(virtualFolderId)
+                        if (vNodeId != null) {
+                            prunedFolderSnap = _projection.value.activeById[vNodeId]?.toSnapshot()
+                            touched += commitLocalOpsLocked(
+                                account = account,
+                                db = db,
+                                ops = listOf(VaultOp.DeleteNode(vNodeId, nowMs + 1)),
+                                nowMs = nowMs + 1,
+                            ).touchedFolders
+                        }
+                    }
+                }
+                touched to prunedFolderSnap
+            }
+        }
+    }
+
     suspend fun applyRemoteBatches(
         account: String,
         remoteBatches: List<Pair<String, VaultOpBatch>>,
@@ -890,26 +929,11 @@ class AccountVaultLedger(
                 }
                 val beforeParents = _projection.value.activeById.mapValues { it.value.parentFolderId }
                 db.transaction {
-                    val mergedCovered = LinkedHashSet<String>().apply {
-                        currentCheckpoint?.coveredBatchIds?.let(::addAll)
-                        addAll(snapshot.coveredBatchIds)
-                    }.toList()
-                    val chosenSnapshot = if (currentCheckpoint == null ||
-                        compareStamp(snapshot.logicalClock, snapshot.actorId, currentCheckpoint.logicalClock, currentCheckpoint.actorId) >= 0
-                    ) {
-                        if (mergedCovered.size == snapshot.coveredBatchIds.size) snapshot
-                        else snapshot.copy(
-                            coveredBatchIds = mergedCovered,
-                            digest = computeSnapshotDigest(
-                                snapshot.logicalClock,
-                                snapshot.actorId,
-                                mergedCovered,
-                                snapshot.leafBatchIds,
-                                snapshot.nodes,
-                            ),
-                        )
-                    } else {
-                        currentCheckpoint
+                    val chosenSnapshot = when {
+                        currentCheckpoint == null -> snapshot
+                        currentCheckpoint.coveredBatchIds.all { it in snapshot.coveredBatchIds } -> snapshot
+                        snapshot.coveredBatchIds.all { it in currentCheckpoint.coveredBatchIds } -> currentCheckpoint
+                        else -> mergeParallelCheckpoints(currentCheckpoint, snapshot)
                     }
                     db.execute(
                         "INSERT OR REPLACE INTO vault_checkpoint(id, snapshot_json) VALUES (1, ?)",
@@ -941,6 +965,67 @@ class AccountVaultLedger(
                 touched
             }
         }
+    }
+
+    private fun mergeParallelCheckpoints(
+        a: VaultCheckpointSnapshot,
+        b: VaultCheckpointSnapshot,
+    ): VaultCheckpointSnapshot {
+        val mergedCovered = LinkedHashSet<String>().apply {
+            addAll(a.coveredBatchIds)
+            addAll(b.coveredBatchIds)
+        }.toList()
+        val mergedLeaves = LinkedHashSet<String>().apply {
+            addAll(a.leafBatchIds)
+            addAll(b.leafBatchIds)
+        }.toList()
+        val byId = LinkedHashMap<String, VaultCheckpointNode>(a.nodes.size + b.nodes.size)
+        for (node in a.nodes) {
+            byId[node.nodeId] = node
+        }
+        for (incoming in b.nodes) {
+            val existing = byId[incoming.nodeId]
+            byId[incoming.nodeId] = if (existing == null) {
+                incoming
+            } else {
+                val winner = if (compareStamp(incoming.updatedClock, incoming.updatedActor, existing.updatedClock, existing.updatedActor) >= 0) {
+                    incoming
+                } else {
+                    existing
+                }
+                val delWinner = if (compareStamp(
+                        incoming.deletedClock ?: 0L,
+                        incoming.deletedActor.orEmpty(),
+                        existing.deletedClock ?: 0L,
+                        existing.deletedActor.orEmpty(),
+                    ) >= 0
+                ) {
+                    incoming
+                } else {
+                    existing
+                }
+                winner.copy(
+                    createdAt = minOf(existing.createdAt, incoming.createdAt),
+                    deletedAt = delWinner.deletedAt,
+                    deletedClock = delWinner.deletedClock,
+                    deletedActor = delWinner.deletedActor,
+                )
+            }
+        }
+        val mergedNodes = byId.values.toList()
+        val newerMeta = if (compareStamp(b.logicalClock, b.actorId, a.logicalClock, a.actorId) >= 0) b else a
+        val maxClock = maxOf(a.logicalClock, b.logicalClock)
+        val digest = computeSnapshotDigest(maxClock, newerMeta.actorId, mergedCovered, mergedLeaves, mergedNodes)
+        return VaultCheckpointSnapshot(
+            schema = maxOf(a.schema, b.schema),
+            logicalClock = maxClock,
+            actorId = newerMeta.actorId,
+            createdAt = maxOf(a.createdAt, b.createdAt),
+            coveredBatchIds = mergedCovered,
+            leafBatchIds = mergedLeaves,
+            nodes = mergedNodes,
+            digest = digest,
+        )
     }
 
     fun retireCoveredSyncedBatches(account: String, snapshot: VaultCheckpointSnapshot) = withPikoLock(lock) {

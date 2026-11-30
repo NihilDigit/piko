@@ -88,8 +88,6 @@ private object IosProcess {
             httpClient = imageHttpClient,
             imageCacheDir = SandboxPaths.resolveDirectory(directories.caches, "image_cache"),
         )
-        // 提前激活播放音频会话，避免首次进入画中画或后台音频受懒加载时序影响
-        IosHostBridge.configurePlaybackAudioSession("App")
         val appVersion = (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
             ?.takeIf { it.isNotBlank() } ?: "dev"
         val device = UIDevice.currentDevice

@@ -306,6 +306,7 @@ private fun FolderPickerContent(
 
     var searchQuery by remember { mutableStateOf("") }
     var searchSnapshot by remember { mutableStateOf(FolderSearchSnapshot()) }
+    var searchSnapshotQuery by remember { mutableStateOf("") }
     val isSearching = searchQuery.isNotBlank()
 
     var folders by remember { mutableStateOf<List<FileStat>>(emptyList()) }
@@ -328,11 +329,17 @@ private fun FolderPickerContent(
         val trimmed = searchQuery.trim()
         if (trimmed.isEmpty()) {
             searchSnapshot = FolderSearchSnapshot()
+            searchSnapshotQuery = ""
             return@LaunchedEffect
+        }
+        if (searchSnapshotQuery != trimmed) {
+            searchSnapshot = FolderSearchSnapshot()
+            searchSnapshotQuery = ""
         }
         delay(50)
         driveRepo.searchLocalFolders(trimmed).collect { snapshot ->
             searchSnapshot = snapshot
+            searchSnapshotQuery = trimmed
         }
     }
 
@@ -502,12 +509,14 @@ private fun FolderPickerContent(
                 fullscreen = fullscreen,
                 focusRequester = searchFocusRequester,
                 onSubmit = {
-                    val selectable = searchSnapshot.hits.filter { hit -> hit.path.none { it.id in blockedFolderIds } }
-                    if (selectable.size == 1) {
-                        selectSearchHit(selectable.first())
-                    } else {
-                        focusManager.clearFocus()
+                    if (searchSnapshotQuery == searchQuery.trim()) {
+                        val selectable = searchSnapshot.hits.filter { hit -> hit.path.none { it.id in blockedFolderIds } }
+                        if (selectable.size == 1) {
+                            selectSearchHit(selectable.first())
+                            return@FolderPickerSearchField
+                        }
                     }
+                    focusManager.clearFocus()
                 },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
             )

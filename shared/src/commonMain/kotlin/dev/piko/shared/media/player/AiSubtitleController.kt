@@ -589,7 +589,8 @@ class AiSubtitleController(
             existing
         }
         if (ctx != null) {
-            scope.launch(Dispatchers.IO) { ctx.close() }
+            // Independent scope so closing the player and cancelling its UI scope does not cancel decoder teardown.
+            CoroutineScope(Dispatchers.IO).launch { ctx.close() }
         }
     }
 
@@ -779,6 +780,7 @@ class AiSubtitleController(
                         }
                     }
                 }
+                PikoLog.i(AI_SUB_LOG_TAG, "AI subtitle receiveJob ended: wsClosed=${activeWs.isClosed}, loggedCueCount=$loggedCueCount")
             }
 
             val clock = TimeSource.Monotonic
@@ -902,6 +904,7 @@ class AiSubtitleController(
                     if (holdActive) releasePlaybackHold()
                     if (!sentFinalize) {
                         sentFinalize = true
+                        PikoLog.i(AI_SUB_LOG_TAG, "AI subtitle hit EOF & sending FINALIZE: scannedUntilMs=${ctx.scannedUntilMs}, playPosMs=$playPosMs, loggedFirstAudio=$loggedFirstAudio")
                         activeWs.sendControl(AiSubtitleControl.FINALIZE)
                     }
                     delay(200L)
@@ -1106,6 +1109,8 @@ class AiSubtitleController(
             return null
         }
 
+        val vad = vadFactory?.invoke()
+        PikoLog.i(AI_SUB_LOG_TAG, "ensureAudioContext ready: fileId=$fileId, chosenMediaId=$chosenMediaId, streamOrdinal=$streamOrdinal, vadLoaded=${vad != null}")
         val created = AudioContext(
             fileId = fileId,
             audioStreamIndex = streamOrdinal,
@@ -1114,7 +1119,7 @@ class AiSubtitleController(
             nodeUrl = node.url,
             randomSource = randomSource,
             pcmReader = pcmReader,
-            vadGate = SileroVadGate(vadFactory?.invoke()),
+            vadGate = SileroVadGate(vad),
         )
         withPikoLock(contextLock) { audioContext = created }
         return created

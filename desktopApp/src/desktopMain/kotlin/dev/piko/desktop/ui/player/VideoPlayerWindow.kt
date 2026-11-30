@@ -479,7 +479,7 @@ private fun VideoPlayerContent(
         PlayerScreenState(
             repository = services.mediaRepository,
             backend = backend,
-            scope = scope,
+            scope = playerScope,
             initialFileId = request.fileId,
             initialFileName = request.fileName,
             initialLocalPath = request.localPath,

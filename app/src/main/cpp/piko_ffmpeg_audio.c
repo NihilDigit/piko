@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define LOG_TAG "Piko/FfmpegAudio"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 // FFmpeg 8.x (avutil 60 / avcodec 62 / avformat 62) minimal public ABI prefixes.
@@ -130,6 +131,38 @@ typedef struct {
     int height;
     int nb_samples;
     int format;
+    int pict_type;
+    MinAVRational sample_aspect_ratio;
+    int64_t pts;
+    int64_t pkt_dts;
+    MinAVRational time_base;
+    int quality;
+    void *opaque;
+    int repeat_pict;
+    int sample_rate;
+    void *buf[8];
+    void **extended_buf;
+    int nb_extended_buf;
+    void **side_data;
+    int nb_side_data;
+    int flags;
+    int color_range;
+    int color_primaries;
+    int color_trc;
+    int colorspace;
+    int chroma_location;
+    int64_t best_effort_timestamp;
+    void *metadata;
+    int decode_error_flags;
+    void *hw_frames_ctx;
+    void *opaque_ref;
+    size_t crop_top;
+    size_t crop_bottom;
+    size_t crop_left;
+    size_t crop_right;
+    void *private_ref;
+    MinAVChannelLayout ch_layout;
+    int64_t duration;
 } MinAVFrame;
 
 #if defined(__LP64__)
@@ -145,6 +178,9 @@ _Static_assert(offsetof(MinAVPacket, pts) == 8, "AVPacket.pts offset mismatch");
 _Static_assert(offsetof(MinAVPacket, stream_index) == 36, "AVPacket.stream_index offset mismatch");
 _Static_assert(offsetof(MinAVFrame, nb_samples) == 112, "AVFrame.nb_samples offset mismatch");
 _Static_assert(offsetof(MinAVFrame, format) == 116, "AVFrame.format offset mismatch");
+_Static_assert(offsetof(MinAVFrame, sample_rate) == 180, "AVFrame.sample_rate offset mismatch");
+_Static_assert(offsetof(MinAVFrame, ch_layout) == 384, "AVFrame.ch_layout offset mismatch");
+_Static_assert(offsetof(MinAVFrame, ch_layout) + offsetof(MinAVChannelLayout, nb_channels) == 388, "AVFrame.ch_layout.nb_channels offset mismatch");
 #endif
 
 typedef struct {
@@ -293,8 +329,16 @@ typedef struct {
     int channels;
     int64_t current_pts_ms;
     int eof_reached;
+    int last_io_error;
+    int frame_has_pending;
+    int frame_sample_offset;
 } AudioDecoderCtx;
 
+// Kotlin IoCallback.readAt return protocol:
+//   > 0 : bytes read
+//     0 : real EOF
+//    -1 : reader closed
+//   <= -2 : transient/network I/O error
 static int avio_read_cb(void *opaque, uint8_t *buf, int buf_size) {
     AudioDecoderCtx *ctx = (AudioDecoderCtx *)opaque;
     if (!ctx || !ctx->active_env || buf_size <= 0) return AVERROR_EIO;
@@ -309,9 +353,18 @@ static int avio_read_cb(void *opaque, uint8_t *buf, int buf_size) {
     jint n = (*env)->CallIntMethod(env, ctx->callback_ref, ctx->read_at_mid, (jlong)ctx->io_pos, ctx->io_buf, (jint)to_read);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
+        ctx->last_io_error = 1;
+        LOGW("avio_read_cb JNI exception at pos=%lld toRead=%d", (long long)ctx->io_pos, to_read);
         return AVERROR_EIO;
     }
-    if (n <= 0) return AVERROR_EOF;
+    if (n <= -2) {
+        ctx->last_io_error = 1;
+        LOGW("avio_read_cb I/O error at pos=%lld/%lld toRead=%d code=%d", (long long)ctx->io_pos, (long long)ctx->total_size, to_read, (int)n);
+        return AVERROR_EIO;
+    }
+    if (n <= 0) {
+        return AVERROR_EOF;
+    }
     (*env)->GetByteArrayRegion(env, ctx->io_buf, 0, n, (jbyte *)buf);
     ctx->io_pos += n;
     return n;
@@ -359,47 +412,66 @@ static void destroy_ctx(JNIEnv *env, AudioDecoderCtx *ctx) {
     free(ctx);
 }
 
-static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float *out, int max_samples) {
-    int n = f->nb_samples;
-    if (n <= 0) return 0;
+static int downmix_frame_to_mono_float(const MinAVFrame *f, int fallback_channels, int sample_offset, float *out, int max_samples) {
+    int total = f->nb_samples;
+    if (total <= 0 || sample_offset < 0 || sample_offset >= total || max_samples <= 0) return 0;
+    int n = total - sample_offset;
     if (n > max_samples) n = max_samples;
-    int ch = channels > 0 ? channels : 1;
+    int frame_ch = f->ch_layout.nb_channels;
+    int ch = (frame_ch >= 1 && frame_ch <= 64) ? frame_ch : (fallback_channels > 0 ? fallback_channels : 1);
     float inv_ch = 1.0f / (float)ch;
     uint8_t **planes = f->extended_data ? f->extended_data : (uint8_t **)f->data;
+    int is_planar = (f->format >= FMT_U8P && f->format <= FMT_DBLP);
+    if (is_planar) {
+        if (!planes) return 0;
+        // Guard against mid-stream channel layout shrink or malformed frames with null planes.
+        int valid_ch = 0;
+        while (valid_ch < ch && planes[valid_ch] != NULL) {
+            valid_ch++;
+        }
+        if (valid_ch <= 0) return 0;
+        ch = valid_ch;
+        inv_ch = 1.0f / (float)ch;
+    }
 
     switch (f->format) {
         case FMT_FLTP:
             for (int i = 0; i < n; i++) {
+                int idx = sample_offset + i;
                 float sum = 0.0f;
-                for (int c = 0; c < ch; c++) sum += ((const float *)planes[c])[i];
+                for (int c = 0; c < ch; c++) sum += ((const float *)planes[c])[idx];
                 out[i] = sum * inv_ch;
             }
             return n;
         case FMT_S16P:
             for (int i = 0; i < n; i++) {
+                int idx = sample_offset + i;
                 float sum = 0.0f;
-                for (int c = 0; c < ch; c++) sum += (float)((const int16_t *)planes[c])[i] / 32768.0f;
+                for (int c = 0; c < ch; c++) sum += (float)((const int16_t *)planes[c])[idx] / 32768.0f;
                 out[i] = sum * inv_ch;
             }
             return n;
         case FMT_S32P:
             for (int i = 0; i < n; i++) {
+                int idx = sample_offset + i;
                 float sum = 0.0f;
-                for (int c = 0; c < ch; c++) sum += (float)((double)((const int32_t *)planes[c])[i] / 2147483648.0);
+                for (int c = 0; c < ch; c++) sum += (float)((double)((const int32_t *)planes[c])[idx] / 2147483648.0);
                 out[i] = sum * inv_ch;
             }
             return n;
         case FMT_DBLP:
             for (int i = 0; i < n; i++) {
+                int idx = sample_offset + i;
                 double sum = 0.0;
-                for (int c = 0; c < ch; c++) sum += ((const double *)planes[c])[i];
+                for (int c = 0; c < ch; c++) sum += ((const double *)planes[c])[idx];
                 out[i] = (float)(sum * inv_ch);
             }
             return n;
         case FMT_U8P:
             for (int i = 0; i < n; i++) {
+                int idx = sample_offset + i;
                 float sum = 0.0f;
-                for (int c = 0; c < ch; c++) sum += ((float)planes[c][i] - 128.0f) / 128.0f;
+                for (int c = 0; c < ch; c++) sum += ((float)planes[c][idx] - 128.0f) / 128.0f;
                 out[i] = sum * inv_ch;
             }
             return n;
@@ -408,7 +480,7 @@ static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float 
             if (!src) return 0;
             for (int i = 0; i < n; i++) {
                 float sum = 0.0f;
-                int base = i * ch;
+                int base = (sample_offset + i) * ch;
                 for (int c = 0; c < ch; c++) sum += src[base + c];
                 out[i] = sum * inv_ch;
             }
@@ -419,7 +491,7 @@ static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float 
             if (!src) return 0;
             for (int i = 0; i < n; i++) {
                 float sum = 0.0f;
-                int base = i * ch;
+                int base = (sample_offset + i) * ch;
                 for (int c = 0; c < ch; c++) sum += (float)src[base + c] / 32768.0f;
                 out[i] = sum * inv_ch;
             }
@@ -430,7 +502,7 @@ static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float 
             if (!src) return 0;
             for (int i = 0; i < n; i++) {
                 double sum = 0.0;
-                int base = i * ch;
+                int base = (sample_offset + i) * ch;
                 for (int c = 0; c < ch; c++) sum += (double)src[base + c] / 2147483648.0;
                 out[i] = (float)(sum * inv_ch);
             }
@@ -441,7 +513,7 @@ static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float 
             if (!src) return 0;
             for (int i = 0; i < n; i++) {
                 double sum = 0.0;
-                int base = i * ch;
+                int base = (sample_offset + i) * ch;
                 for (int c = 0; c < ch; c++) sum += src[base + c];
                 out[i] = (float)(sum * inv_ch);
             }
@@ -452,7 +524,7 @@ static int downmix_frame_to_mono_float(const MinAVFrame *f, int channels, float 
             if (!src) return 0;
             for (int i = 0; i < n; i++) {
                 float sum = 0.0f;
-                int base = i * ch;
+                int base = (sample_offset + i) * ch;
                 for (int c = 0; c < ch; c++) sum += ((float)src[base + c] - 128.0f) / 128.0f;
                 out[i] = sum * inv_ch;
             }
@@ -517,11 +589,15 @@ Java_dev_piko_ui_screens_player_AndroidFfmpegAudioBridge_nativeOpen(
     }
     ((MinAVFormatContext *)ctx->fmt_ctx)->pb = ctx->avio;
 
-    if (g_ff.avformat_open_input(&ctx->fmt_ctx, "", NULL, NULL) < 0) {
+    int open_ret = g_ff.avformat_open_input(&ctx->fmt_ctx, "", NULL, NULL);
+    if (open_ret < 0) {
+        LOGW("avformat_open_input failed: ret=%d size=%lld", open_ret, (long long)totalSize);
         destroy_ctx(env, ctx);
         return 0;
     }
-    if (g_ff.avformat_find_stream_info(ctx->fmt_ctx, NULL) < 0) {
+    int info_ret = g_ff.avformat_find_stream_info(ctx->fmt_ctx, NULL);
+    if (info_ret < 0) {
+        LOGW("avformat_find_stream_info failed: ret=%d", info_ret);
         destroy_ctx(env, ctx);
         return 0;
     }
@@ -584,6 +660,10 @@ Java_dev_piko_ui_screens_player_AndroidFfmpegAudioBridge_nativeOpen(
         (*env)->SetIntArrayRegion(env, outMeta, 0, 2, meta);
     }
 
+    LOGI("nativeOpen ok: streams=%u chosen=%d codecId=%d sr=%d ch=%d tb=%d/%d startUs=%lld size=%lld",
+         fc->nb_streams, chosen_idx, cp->codec_id, ctx->sample_rate, ctx->channels,
+         ctx->time_base_num, ctx->time_base_den, (long long)ctx->container_start_us, (long long)ctx->total_size);
+
     ctx->active_env = NULL;
     return (jlong)(uintptr_t)ctx;
 }
@@ -599,64 +679,111 @@ Java_dev_piko_ui_screens_player_AndroidFfmpegAudioBridge_nativeSeekTo(
     if (!ctx) return -1;
     ctx->active_env = env;
     ctx->eof_reached = 0;
+    ctx->last_io_error = 0;
+    if (ctx->frame_has_pending) {
+        g_ff.av_frame_unref(ctx->frame);
+        ctx->frame_has_pending = 0;
+        ctx->frame_sample_offset = 0;
+    }
 
     int64_t pos_ms = positionMs > 0 ? positionMs : 0;
     int64_t target_us = ctx->container_start_us + pos_ms * 1000LL;
     int64_t ts = (int64_t)((double)target_us / 1000000.0 * (double)ctx->time_base_den / (double)ctx->time_base_num);
     int ret = g_ff.av_seek_frame(ctx->fmt_ctx, ctx->audio_stream_idx, ts, AVSEEK_FLAG_BACKWARD);
-    if (ret < 0) {
-        ret = g_ff.av_seek_frame(ctx->fmt_ctx, -1, target_us, AVSEEK_FLAG_BACKWARD);
+    if (ret < 0 && !ctx->last_io_error) {
+        int fallback_ret = g_ff.av_seek_frame(ctx->fmt_ctx, -1, target_us, AVSEEK_FLAG_BACKWARD);
+        if (fallback_ret < 0) {
+            LOGW("nativeSeekTo failed: primary=%d fallback=%d posMs=%lld ioErr=%d",
+                 ret, fallback_ret, (long long)pos_ms, ctx->last_io_error);
+        }
+        ret = fallback_ret;
     }
-    g_ff.avcodec_flush_buffers(ctx->codec_ctx);
-    ctx->current_pts_ms = pos_ms;
+    if (ctx->last_io_error && ret >= 0) {
+        ret = AVERROR_EIO;
+    }
+    if (ret >= 0) {
+        g_ff.avcodec_flush_buffers(ctx->codec_ctx);
+        ctx->current_pts_ms = pos_ms;
+    }
     ctx->active_env = NULL;
     return ret;
 }
 
+// Returns:
+//   > 0 : sample count written into outMono (outFrameInfo[0] = ptsMs, outFrameInfo[1] = sampleRate)
+//    -1 : real end of stream
+//    -2 : transient/network I/O error
 JNIEXPORT jint JNICALL
 Java_dev_piko_ui_screens_player_AndroidFfmpegAudioBridge_nativeDecodeNext(
     JNIEnv *env,
     jobject thiz,
     jlong handle,
     jfloatArray outMono,
-    jlongArray outPtsMs
+    jlongArray outFrameInfo
 ) {
     AudioDecoderCtx *ctx = (AudioDecoderCtx *)(uintptr_t)handle;
-    if (!ctx || !outMono || !outPtsMs) return -1;
+    if (!ctx || !outMono || !outFrameInfo) return -2;
     ctx->active_env = env;
 
     jsize max_samples = (*env)->GetArrayLength(env, outMono);
+    jsize info_len = (*env)->GetArrayLength(env, outFrameInfo);
     while (1) {
-        int rec = g_ff.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
-        if (rec >= 0) {
+        if (!ctx->frame_has_pending) {
+            int rec = g_ff.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
+            if (rec >= 0) {
+                ctx->frame_has_pending = 1;
+                ctx->frame_sample_offset = 0;
+            }
+        }
+        if (ctx->frame_has_pending) {
             MinAVFrame *f = (MinAVFrame *)ctx->frame;
+            int frame_sr = (f->sample_rate >= 8000 && f->sample_rate <= 384000) ? f->sample_rate : ctx->sample_rate;
             int64_t frame_pts_ms = ctx->current_pts_ms;
             jfloat *dst = (*env)->GetFloatArrayElements(env, outMono, NULL);
-            int produced = dst ? downmix_frame_to_mono_float(f, ctx->channels, dst, max_samples) : 0;
+            int produced = dst
+                ? downmix_frame_to_mono_float(f, ctx->channels, ctx->frame_sample_offset, dst, max_samples)
+                : 0;
             if (dst) (*env)->ReleaseFloatArrayElements(env, outMono, dst, 0);
             if (produced > 0) {
-                ctx->current_pts_ms += ((int64_t)produced * 1000LL) / ctx->sample_rate;
-            }
-            g_ff.av_frame_unref(ctx->frame);
-            if (produced > 0) {
-                jlong pts_val = frame_pts_ms;
-                (*env)->SetLongArrayRegion(env, outPtsMs, 0, 1, &pts_val);
+                ctx->frame_sample_offset += produced;
+                ctx->current_pts_ms += ((int64_t)produced * 1000LL) / frame_sr;
+                if (ctx->frame_sample_offset >= f->nb_samples) {
+                    g_ff.av_frame_unref(ctx->frame);
+                    ctx->frame_has_pending = 0;
+                    ctx->frame_sample_offset = 0;
+                }
+                jlong info[2] = { (jlong)frame_pts_ms, (jlong)frame_sr };
+                (*env)->SetLongArrayRegion(env, outFrameInfo, 0, info_len >= 2 ? 2 : 1, info);
                 ctx->active_env = NULL;
                 return produced;
             }
+            g_ff.av_frame_unref(ctx->frame);
+            ctx->frame_has_pending = 0;
+            ctx->frame_sample_offset = 0;
             continue;
         }
 
+        if (ctx->last_io_error) {
+            ctx->active_env = NULL;
+            return -2;
+        }
         if (ctx->eof_reached) {
             ctx->active_env = NULL;
             return -1;
         }
 
         int read_code = g_ff.av_read_frame(ctx->fmt_ctx, ctx->pkt);
-        if (read_code == AVERROR_EOF || read_code < 0) {
+        if (read_code == AVERROR_EOF && !ctx->last_io_error) {
             ctx->eof_reached = 1;
             g_ff.avcodec_send_packet(ctx->codec_ctx, NULL);
             continue;
+        }
+        if (read_code < 0) {
+            LOGW("av_read_frame error: code=%d ioErr=%d ioPos=%lld/%lld curPtsMs=%lld",
+                 read_code, ctx->last_io_error, (long long)ctx->io_pos, (long long)ctx->total_size, (long long)ctx->current_pts_ms);
+            ctx->last_io_error = 1;
+            ctx->active_env = NULL;
+            return -2;
         }
 
         MinAVPacket *p = (MinAVPacket *)ctx->pkt;

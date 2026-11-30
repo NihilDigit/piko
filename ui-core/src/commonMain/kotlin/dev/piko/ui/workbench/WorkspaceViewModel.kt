@@ -61,6 +61,9 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
 
     init {
         if (boundToWorkspace) {
+            // Synchronously bind/reset the shared workspace before any UI consumer reads tabs,
+            // folder stack, or save target for the newly active account.
+            driveWorkspace.bindActivatedAccount(account)
             accountActivationJob = WorkspaceAccountActivator.launchActivation(
                 scope = viewModelScope,
                 account = account,

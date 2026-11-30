@@ -189,15 +189,17 @@ internal fun SubtitleStyledText(
         contentAlignment = Alignment.Center,
     ) {
         if (!clean.showBackground) {
-            val strokeWidthPx = with(density) { (fontSize.toPx() * 0.13f).coerceIn(2f, 5.5f) }
+            val strokeWidthPx = with(density) { (fontSize.toPx() * 0.11f).coerceIn(1.2.dp.toPx(), 3.dp.toPx()) }
+            val shadowOffsetPx = with(density) { 1.dp.toPx() }
+            val shadowBlurPx = with(density) { 2.5.dp.toPx() }
             Text(
                 text = text,
                 style = baseStyle.copy(
                     drawStyle = Stroke(width = strokeWidthPx, join = StrokeJoin.Round),
                     shadow = Shadow(
                         color = Color.Black.copy(alpha = 0.72f),
-                        offset = Offset(0f, 1.5f),
-                        blurRadius = 4f,
+                        offset = Offset(0f, shadowOffsetPx),
+                        blurRadius = shadowBlurPx,
                     ),
                 ),
                 color = Color.Black,

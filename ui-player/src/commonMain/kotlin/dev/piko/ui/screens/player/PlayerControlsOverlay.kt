@@ -579,9 +579,10 @@ fun MobilePlayerControls(
             val isSeeking = ui.isScrubbing || seekPreviewMillis != null
             PlayerBottomStack(controlsVisible = bottomBarVisible, isLandscape = isLandscape) {
                 snackbarHost()
+                val speedOverlayActive = speedController.active || ui.isBoosting
                 if (resumedFromMillis != null) {
                     ResumeTipCapsule(
-                        visible = ui.showResumeTip && !ui.isLocked && !modalOverlayOpen && !isSeeking,
+                        visible = ui.showResumeTip && !ui.isLocked && !modalOverlayOpen && !isSeeking && !speedOverlayActive,
                         resumedPositionMillis = resumedFromMillis,
                         onRestart = {
                             onRestartFromBeginning()
@@ -593,11 +594,12 @@ fun MobilePlayerControls(
                 FullscreenPromptButton(
                     visible = layoutPrefs.showPortraitFullscreenPrompt && !isFullscreen && !ui.isLocked &&
                         !isLandscape && isLandscapeVideo == true &&
-                        errorMessage == null && !modalOverlayOpen && !isSeeking,
+                        errorMessage == null && !modalOverlayOpen && !isSeeking && !speedOverlayActive,
                     onClick = onToggleFullscreen,
                 )
                 RestoreCropPromptButton(
-                    visible = chromeVisible && !isSeeking && aspectRatio == PlayerAspectRatio.RegionCrop && errorMessage == null,
+                    visible = chromeVisible && !isSeeking && !speedOverlayActive &&
+                        aspectRatio == PlayerAspectRatio.RegionCrop && errorMessage == null,
                     onClick = {
                         ui.interacted()
                         onCropRegionChange(null)
@@ -982,18 +984,35 @@ fun MobilePlayerControls(
             if (activeAiCue != null) displayedAiCue = activeAiCue
             val density = LocalDensity.current
             var aiCueHeightPx by remember { mutableIntStateOf(0) }
+            val (videoTopPx, videoHeightPx) = remember(viewportSize, videoAspect, aspectRatio) {
+                val vw = viewportSize.width
+                val vh = viewportSize.height
+                if (vw <= 0 || vh <= 0) {
+                    0 to 720
+                } else {
+                    val effectiveAspect = videoAspect?.takeIf { it > 0.1f }
+                    val fitHeight = if (effectiveAspect != null && aspectRatio == PlayerAspectRatio.Fit) {
+                        minOf(vh, (vw / effectiveAspect).roundToInt()).coerceAtLeast(1)
+                    } else {
+                        vh
+                    }
+                    ((vh - fitHeight) / 2) to fitHeight
+                }
+            }
             val aiFontSp = with(density) {
-                val hPx = viewportSize.height.takeIf { it > 0 } ?: 720
-                val fontPx = (effectiveSubtitleStyle.fontSize / 720f * hPx * 0.68f)
-                    .coerceIn(13.dp.toPx(), 52.dp.toPx())
+                val fontPx = (effectiveSubtitleStyle.fontSize / 720f * videoHeightPx * 0.68f)
+                    .coerceIn(13.dp.toPx(), 42.dp.toPx())
                 fontPx.toSp()
             }
             val aiCueOffsetY = with(density) {
-                val hPx = viewportSize.height.takeIf { it > 0 } ?: return@with 0
-                val topMarginPx = 24.dp.roundToPx()
-                val bottomMarginPx = (if (bottomBarVisible) 88.dp else 28.dp).roundToPx()
-                val travelPx = (hPx - aiCueHeightPx - topMarginPx - bottomMarginPx).coerceAtLeast(0)
-                topMarginPx + (travelPx * (effectiveSubtitleStyle.position / 100f)).roundToInt()
+                val vh = viewportSize.height.takeIf { it > 0 } ?: return@with 0
+                val videoBottomPx = videoTopPx + videoHeightPx
+                val marginPx = (if (videoHeightPx < vh) 8.dp else 20.dp).roundToPx()
+                val topBoundPx = (videoTopPx + marginPx).coerceAtLeast(24.dp.roundToPx())
+                val chromeBottomLimitPx = if (bottomBarVisible) vh - 88.dp.roundToPx() else vh - 24.dp.roundToPx()
+                val bottomBoundPx = minOf(videoBottomPx - marginPx, chromeBottomLimitPx)
+                val travelPx = (bottomBoundPx - topBoundPx - aiCueHeightPx).coerceAtLeast(0)
+                topBoundPx + (travelPx * (effectiveSubtitleStyle.position / 100f)).roundToInt()
             }
             AnimatedVisibility(
                 visible = activeAiCue != null,

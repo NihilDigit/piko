@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.nio.ByteOrder
 
 /**
@@ -58,12 +59,32 @@ internal object AndroidFfmpegAudioBridge {
         private val source: RandomAccessMediaSource,
         private val isClosed: () -> Boolean,
     ) {
+        @Volatile
+        private var lastError: Throwable? = null
+
+        fun clearLastError() {
+            lastError = null
+        }
+
+        fun consumeLastError(): Throwable? {
+            val err = lastError
+            lastError = null
+            return err
+        }
+
         @Suppress("unused") // invoked from piko_ffmpeg_audio.c via JNI
         fun readAt(position: Long, dst: ByteArray, maxBytes: Int): Int {
-            if (isClosed() || maxBytes <= 0 || position < 0L || position >= source.size) return -1
-            return runCatching {
-                runBlocking { source.readAt(position, dst, 0, maxBytes) }
-            }.getOrElse { -1 }
+            if (isClosed()) return -1
+            if (maxBytes <= 0 || position < 0L || position >= source.size) return 0
+            return try {
+                val n = runBlocking { source.readAt(position, dst, 0, maxBytes) }
+                if (n <= 0) 0 else n
+            } catch (t: Throwable) {
+                if (isClosed()) return -1
+                lastError = t
+                PikoLog.w("AiSubtitle", "IoCallback.readAt error at pos=$position len=$maxBytes: ${t::class.simpleName}: ${t.message}")
+                -2
+            }
         }
     }
 
@@ -79,7 +100,7 @@ internal object AndroidFfmpegAudioBridge {
     external fun nativeDecodeNext(
         handle: Long,
         outMono: FloatArray,
-        outPtsMs: LongArray,
+        outFrameInfo: LongArray,
     ): Int
 
     external fun nativeClose(handle: Long)
@@ -94,10 +115,11 @@ private class AndroidFfmpegPcmReader(
     private val resampler = AiSubtitlePcmResampler()
     private val pendingFrames = ArrayDeque<AiSubtitlePcmFrame>()
     private val monoScratch = FloatArray(16_384)
-    private val ptsOut = LongArray(1)
+    private val frameInfoOut = LongArray(2)
+    private val callback: AndroidFfmpegAudioBridge.IoCallback
 
     private var handle: Long = 0L
-    private val sampleRate: Int
+    private val defaultSampleRate: Int
     private var dropBeforeMs: Long = 0L
 
     @Volatile
@@ -106,11 +128,13 @@ private class AndroidFfmpegPcmReader(
 
     init {
         val meta = IntArray(2)
-        val callback = AndroidFfmpegAudioBridge.IoCallback(source) { closeRequested }
+        callback = AndroidFfmpegAudioBridge.IoCallback(source) { closeRequested }
         val opened = AndroidFfmpegAudioBridge.nativeOpen(callback, source.size, preferredAudioOrdinal, meta)
-        if (opened == 0L) error("FFmpeg failed to open audio stream")
+        if (opened == 0L) {
+            throw IOException("FFmpeg failed to open audio stream", callback.consumeLastError())
+        }
         handle = opened
-        sampleRate = meta[0].takeIf { it in 8_000..384_000 } ?: 48_000
+        defaultSampleRate = meta[0].takeIf { it in 8_000..384_000 } ?: 48_000
     }
 
     private fun closeNativeLocked() {
@@ -130,7 +154,11 @@ private class AndroidFfmpegPcmReader(
                 val targetMs = positionMs.coerceAtLeast(0L)
                 pendingFrames.clear()
                 resampler.reset()
-                AndroidFfmpegAudioBridge.nativeSeekTo(handle, targetMs)
+                callback.clearLastError()
+                val ret = AndroidFfmpegAudioBridge.nativeSeekTo(handle, targetMs)
+                if (ret < 0) {
+                    throw IOException("FFmpeg seekTo failed: code=$ret, targetMs=$targetMs", callback.consumeLastError())
+                }
                 dropBeforeMs = targetMs
             } finally {
                 if (closeRequested) closeNativeLocked()
@@ -146,18 +174,23 @@ private class AndroidFfmpegPcmReader(
                 while (true) {
                     while (pendingFrames.isEmpty() && !eof) {
                         if (closeRequested || nativeClosed || handle == 0L) return@withLock null
-                        val produced = AndroidFfmpegAudioBridge.nativeDecodeNext(handle, monoScratch, ptsOut)
+                        val produced = AndroidFfmpegAudioBridge.nativeDecodeNext(handle, monoScratch, frameInfoOut)
+                        if (produced == -2) {
+                            if (closeRequested) return@withLock null
+                            throw IOException("FFmpeg audio read failed", callback.consumeLastError())
+                        }
                         if (produced < 0) {
                             eof = true
                             resampler.flush(pendingFrames)
                             break
                         }
                         if (produced > 0) {
+                            val frameSr = frameInfoOut[1].toInt().takeIf { it in 8_000..384_000 } ?: defaultSampleRate
                             resampler.pushMonoFloat(
                                 monoSamples = monoScratch,
                                 sampleCount = produced,
-                                inputSampleRate = sampleRate,
-                                ptsMs = ptsOut[0].coerceAtLeast(0L),
+                                inputSampleRate = frameSr,
+                                ptsMs = frameInfoOut[0].coerceAtLeast(0L),
                                 outFrames = pendingFrames,
                             )
                         }

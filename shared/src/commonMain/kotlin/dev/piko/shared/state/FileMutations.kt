@@ -24,6 +24,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
     val outcomes = _outcomes.asSharedFlow()
     private val accounts = mutableMapOf<Long, String>()
     private val results = mutableMapOf<Long, Deferred<FileWriteResult>>()
+    private val renameTailByTarget = mutableMapOf<String, Job>()
 
     internal fun submit(id: Long, command: FileWriteCommand): Long? {
         require(command !is FileWriteCommand.Copy)
@@ -66,7 +67,10 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                 repository.finishOptimisticWrites(remainingWrites, remainingOutcomes.toBooleanArray())
             }
         }
+        val renameKey = if (command is FileWriteCommand.Rename) "$account|${command.id}" else null
+        val previousRename = renameKey?.let { renameTailByTarget[it] }
         val job = executions.forAccount(account).async(start = CoroutineStart.LAZY) {
+            previousRename?.join()
             val confirmed = mutableSetOf<String>()
             val failed = mutableSetOf<String>()
             val undoIds = mutableListOf<Long>()
@@ -183,8 +187,12 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
             }
         }
         results[id] = job
+        if (renameKey != null) renameTailByTarget[renameKey] = job
         job.invokeOnCompletion {
             accounts -= id
+            if (renameKey != null && renameTailByTarget[renameKey] === job) {
+                renameTailByTarget.remove(renameKey)
+            }
             settleRemaining(useRecordedOutcomes = false)
             _undoBlocking.update { it - id }
             _active.update { it - id }

@@ -293,9 +293,18 @@ class ArchiveExtractSession(
                 }
             }
         }
+        val expectedFolderName = job.file.name.substringBeforeLast('.', job.file.name).trim()
+        val preExistingSameNameFolder = if (job.paths.isEmpty() && job.file.parentId.isNotEmpty() && expectedFolderName.isNotEmpty()) {
+            val siblings = driveRepository.listBrowsable(job.file.parentId, dev.piko.shared.data.PikoFileSortOrder.TIME_DESC).getOrNull()
+            // Treat listing failure conservatively as pre-existing so restart recovery never misattributes an older folder.
+            siblings == null || siblings.any { cand -> cand.isFolder && !cand.trashed && cand.name == expectedFolderName }
+        } else {
+            true
+        }
+        val submittingState = if (preExistingSameNameFolder) "SUBMITTING_PREEXISTING" else "SUBMITTING"
         update(job.id) { it.copy(status = ArchiveJobStatus.Submitting, wasSubmittingBeforeRestart = false) }
         val submittingJob = jobs.firstOrNull { it.id == job.id }
-        if (submittingJob != null && !persistExtractJob(submittingJob, WorkJobStatus.IN_PROGRESS, stateOverride = "SUBMITTING")) {
+        if (submittingJob != null && !persistExtractJob(submittingJob, WorkJobStatus.IN_PROGRESS, stateOverride = submittingState)) {
             finish(
                 job = job,
                 message = tr("${job.file.name} 解压失败：无法写入本机任务记录", "Failed to extract ${job.file.name}: could not persist local task receipt", "${job.file.name} の解凍に失敗しました：ローカル記録を保存できません", "${job.file.name} 압축 해제 실패: 로컬 작업 기록을 저장할 수 없습니다", "${job.file.name} 解壓縮失敗：無法寫入本機任務記錄"),

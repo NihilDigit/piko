@@ -171,10 +171,8 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(hideInRecents, appLockEnabled) {
                 appSecurity.applyWindowSecurity(this@MainActivity)
             }
-            var hasUnlockedOnce by remember { mutableStateOf(!isLocked) }
             LaunchedEffect(isLocked) {
                 if (!isLocked) {
-                    hasUnlockedOnce = true
                     pendingLockedIntent?.let { deferred ->
                         pendingLockedIntent = null
                         handleIntentNow(deferred)
@@ -182,7 +180,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Box(Modifier.fillMaxSize()) {
-                if (hasUnlockedOnce || !isLocked) {
+                // Unmount PikoApp while locked so independent Compose Dialog/ModalBottomSheet windows
+                // cannot stay visible or interactive above AppLockOverlay; workspace state lives in services.
+                if (!isLocked) {
                     PikoApp(
                         onLanguageChanged = ::applyLanguage,
                         services = app.services,
@@ -192,8 +192,7 @@ class MainActivity : ComponentActivity() {
                     )
                     AskForNotificationsOnFirstWork(app.services)
                     if (isHeightCompact()) HideStatusBarWhileShort()
-                }
-                if (isLocked) {
+                } else {
                     CompositionLocalProvider(LocalPikoPlatform provides app.platform) {
                         PikoTheme(appearance = appearance) {
                             AppLockOverlay(

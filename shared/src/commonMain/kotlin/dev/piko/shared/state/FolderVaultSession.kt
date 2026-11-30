@@ -1205,19 +1205,15 @@ private class BoundDriveFolderVaultOperations(
                     dev.piko.shared.data.VaultOp.MarkRestored(entryId, stat.id, nowMs)
                 }
             }
-            val touched = ledger.applyLocalOps(access.account, ops, nowMs).getOrThrow().toMutableSet()
-            if (dev.piko.shared.data.VirtualVaultLocation.isVirtualFolder(folderId)) {
-                val stillHasKids = ledger.projection.value.childrenByParent[folderId].orEmpty().isNotEmpty()
-                if (!stillHasKids) {
-                    dev.piko.shared.data.VirtualVaultLocation.nodeIdOf(folderId)?.let { vNodeId ->
-                        val vNodeSnap = ledger.nodeOf(vNodeId)?.toSnapshot()
-                        touched += ledger.applyLocalOps(access.account, listOf(dev.piko.shared.data.VaultOp.DeleteNode(vNodeId, nowMs + 1)), nowMs + 1).getOrDefault(emptySet())
-                        if (vNodeSnap != null) deletedSnapshots.add(0, vNodeSnap)
-                    }
-                }
+            val touched = if (dev.piko.shared.data.VirtualVaultLocation.isVirtualFolder(folderId)) {
+                val (t, prunedSnap) = ledger.applyLocalOpsAndPruneEmptyVirtualFolder(access.account, ops, folderId, nowMs).getOrThrow()
+                if (prunedSnap != null) deletedSnapshots.add(0, prunedSnap)
                 if (deletedSnapshots.isNotEmpty()) {
                     revertOps += dev.piko.shared.data.VaultOp.RestoreSnapshot(deletedSnapshots, nowMs + 2)
                 }
+                t.toMutableSet()
+            } else {
+                ledger.applyLocalOps(access.account, ops, nowMs).getOrThrow().toMutableSet()
             }
             ledgerAfter = ledger.archivedEntriesIn(folderId) + ledger.restoredEntriesIn(folderId)
             val materializedReal = materializeLock.withLock { materializedVirtualFolders[folderId] }
