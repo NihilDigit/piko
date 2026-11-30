@@ -62,6 +62,11 @@ android {
         versionName = appVersionName.get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (!enableAbiSplits.get()) {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
+        }
     }
 
     signingConfigs {
@@ -101,6 +106,32 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            val sdkRoot = listOfNotNull(
+                providers.environmentVariable("ANDROID_HOME").orNull,
+                providers.environmentVariable("ANDROID_SDK_ROOT").orNull,
+            ).map(::file).firstOrNull { it.isDirectory }
+            val installedCmake = sdkRoot?.resolve("cmake")?.takeIf { it.isDirectory }
+                ?.listFiles()?.filter { it.isDirectory && it.resolve("bin").isDirectory }
+                ?.map { it.name }?.maxOrNull()
+            if (installedCmake != null) {
+                version = installedCmake
+            }
+        }
+    }
+    val installedNdk = listOfNotNull(
+        providers.environmentVariable("ANDROID_HOME").orNull,
+        providers.environmentVariable("ANDROID_SDK_ROOT").orNull,
+    ).map(::file).firstOrNull { it.isDirectory }
+        ?.resolve("ndk")?.takeIf { it.isDirectory }
+        ?.listFiles()?.filter { it.isDirectory && it.resolve("source.properties").isFile }
+        ?.map { it.name }?.maxOrNull()
+    if (installedNdk != null) {
+        ndkVersion = installedNdk
     }
 
     sourceSets {

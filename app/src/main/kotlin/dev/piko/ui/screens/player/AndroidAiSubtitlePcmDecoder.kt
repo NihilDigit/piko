@@ -16,44 +16,26 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
  * Android 端 AI 字幕音频解码器：
- * - 对于无索引的 MPEG-TS 流（PikPak 服务端转码流），使用轻量 TS/ADTS 拆包 + 尾块 PTS 估算总时长直接按字节定位 + [MediaCodec]，
- *   规避系统 `MediaExtractor.seekTo()` 退化为从头顺序扫描数百 MB 导致的长时间卡死；
- * - 对于 MP4/MKV 等带索引容器，继续走系统 [MediaExtractor] + [MediaDataSource] + [MediaCodec]。
+ * 优先经薄 JNI 桥 [AndroidFfmpegAudioBridge] 直调随 `libmpv` 打包的 FFmpeg 8（`libavformat.so` / `libavcodec.so` / `libavutil.so`），
+ * 与桌面端同构，全格式（MP4/MKV/MPEG-TS/FLV/AVI + AAC/AC3/EAC3/DTS/Opus/FLAC）通吃且 TS 秒跳；
+ * 仅在原生桥不可用时自动回退至系统 [MediaExtractor] + [MediaCodec]。
  */
 internal class AndroidAiSubtitlePcmDecoder : AiSubtitlePcmDecoder {
     override suspend fun open(
         source: RandomAccessMediaSource,
         audioStreamIndex: Int,
     ): AiSubtitlePcmReader = withContext(Dispatchers.IO) {
-        if (looksLikeMpegTs(source)) {
-            val tsReader = runCatching { AndroidMpegTsAdtsPcmReader(source) }
-                .onFailure { PikoLog.d(TAG, "MPEG-TS ADTS fast decoder unavailable, falling back to MediaExtractor: ${it.message}") }
+        if (AndroidFfmpegAudioBridge.isLoaded) {
+            val ffReader = runCatching { AndroidFfmpegPcmReader(source, audioStreamIndex) }
+                .onFailure { PikoLog.w(TAG, "Android FFmpeg audio decoder failed, falling back to MediaExtractor", it) }
                 .getOrNull()
-            if (tsReader != null) return@withContext tsReader
+            if (ffReader != null) return@withContext ffReader
         }
-        AndroidAiSubtitlePcmReader(source, audioStreamIndex)
-    }
-
-    private suspend fun looksLikeMpegTs(source: RandomAccessMediaSource): Boolean {
-        val probeLen = minOf(source.size, 188L * 4L).toInt()
-        if (probeLen < 188 * 3) return false
-        val buf = ByteArray(probeLen)
-        val n = runCatching { source.readAt(0L, buf, 0, probeLen) }.getOrDefault(0)
-        if (n < 188 * 3) return false
-        for (offset in 0 until minOf(188, n - 188 * 2)) {
-            if (buf[offset] == 0x47.toByte() &&
-                buf[offset + 188] == 0x47.toByte() &&
-                buf[offset + 376] == 0x47.toByte()
-            ) {
-                return true
-            }
-        }
-        return false
+        AndroidMediaExtractorPcmReader(source, audioStreamIndex)
     }
 
     private companion object {
@@ -62,228 +44,122 @@ internal class AndroidAiSubtitlePcmDecoder : AiSubtitlePcmDecoder {
 }
 
 /**
- * 面向 PikPak 服务端 MPEG-TS 转码流的快速定位 ADTS AAC + [MediaCodec] 解码器。
- * 通过尾块 PTS 估算总时长直接按字节偏移跳转（带最多 2 次纠偏），避免系统 `MPEG2TSExtractor` 从头线性扫流。
+ * 供 `app/src/main/cpp/piko_ffmpeg_audio.c` 回调的随机读适配器与 JNI 桥。
  */
-private class AndroidMpegTsAdtsPcmReader(
-    private val source: RandomAccessMediaSource,
+internal object AndroidFfmpegAudioBridge {
+    val isLoaded: Boolean = runCatching {
+        System.loadLibrary("piko_ffmpeg_audio")
+        true
+    }.onFailure {
+        PikoLog.w("AiSubtitle", "Failed to load libpiko_ffmpeg_audio.so", it)
+    }.getOrDefault(false)
+
+    class IoCallback(
+        private val source: RandomAccessMediaSource,
+        private val isClosed: () -> Boolean,
+    ) {
+        @Suppress("unused") // invoked from piko_ffmpeg_audio.c via JNI
+        fun readAt(position: Long, dst: ByteArray, maxBytes: Int): Int {
+            if (isClosed() || maxBytes <= 0 || position < 0L || position >= source.size) return -1
+            return runCatching {
+                runBlocking { source.readAt(position, dst, 0, maxBytes) }
+            }.getOrElse { -1 }
+        }
+    }
+
+    external fun nativeOpen(
+        callback: IoCallback,
+        totalSize: Long,
+        preferredAudioOrdinal: Int,
+        outMeta: IntArray,
+    ): Long
+
+    external fun nativeSeekTo(handle: Long, positionMs: Long): Int
+
+    external fun nativeDecodeNext(
+        handle: Long,
+        outMono: FloatArray,
+        outPtsMs: LongArray,
+    ): Int
+
+    external fun nativeClose(handle: Long)
+}
+
+private class AndroidFfmpegPcmReader(
+    source: RandomAccessMediaSource,
+    preferredAudioOrdinal: Int,
 ) : AiSubtitlePcmReader {
 
     private val mutex = Mutex()
-    private val codec: MediaCodec
-    private val bufferInfo = MediaCodec.BufferInfo()
     private val resampler = AiSubtitlePcmResampler()
     private val pendingFrames = ArrayDeque<AiSubtitlePcmFrame>()
+    private val monoScratch = FloatArray(16_384)
+    private val ptsOut = LongArray(1)
 
-    private var audioPid: Int = -1
-    private var tsOffset: Long = 0L
-    private var firstPtsMs: Long? = null
-    private var currentPtsMs: Long = 0L
+    private var handle: Long = 0L
+    private val sampleRate: Int
     private var dropBeforeMs: Long = 0L
-    private var eof = false
-
-    private var sampleRate: Int
-    private var channels: Int
-    private var pcmEncoding: Int = AudioFormat.ENCODING_PCM_16BIT
-    private var monoScratch = FloatArray(4096)
-
-    // 环形/线性 ADTS 字节缓冲，伴随 PES PTS 锚点（字节偏移 -> 相对毫秒）
-    private var adtsBuf = ByteArray(65536)
-    private var adtsReadPos = 0
-    private var adtsWritePos = 0
-    private val ptsMarks = ArrayDeque<Pair<Int, Long>>()
 
     @Volatile
     private var closeRequested = false
     private var nativeClosed = false
 
     init {
-        var openedCodec: MediaCodec? = null
-        try {
-            // 读取流头寻找音频 PID 与首个合法 ADTS 头
-            runBlocking { refillAdtsLocked(minBytes = 16_384) }
-            val adtsHeader = findNextAdtsHeader() ?: error("No ADTS AAC frame found in MPEG-TS header")
-            sampleRate = adtsHeader.sampleRate
-            channels = adtsHeader.channels
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
-                val csd0 = ByteBuffer.wrap(
-                    byteArrayOf(
-                        ((adtsHeader.audioObjectType shl 3) or (adtsHeader.freqIndex ushr 1)).toByte(),
-                        (((adtsHeader.freqIndex and 0x01) shl 7) or (adtsHeader.channelConfig shl 3)).toByte(),
-                    ),
-                )
-                setByteBuffer("csd-0", csd0)
-            }
-            openedCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-                configure(format, null, null, 0)
-                start()
-            }
-            codec = openedCodec
-        } catch (t: Throwable) {
-            runCatching { openedCodec?.stop() }
-            runCatching { openedCodec?.release() }
-            throw t
-        }
+        val meta = IntArray(2)
+        val callback = AndroidFfmpegAudioBridge.IoCallback(source) { closeRequested }
+        val opened = AndroidFfmpegAudioBridge.nativeOpen(callback, source.size, preferredAudioOrdinal, meta)
+        if (opened == 0L) error("FFmpeg failed to open audio stream")
+        handle = opened
+        sampleRate = meta[0].takeIf { it in 8_000..384_000 } ?: 48_000
     }
 
     private fun closeNativeLocked() {
         if (nativeClosed) return
         nativeClosed = true
-        runCatching { codec.stop() }
-        runCatching { codec.release() }
+        val h = handle
+        handle = 0L
+        if (h != 0L) {
+            runCatching { AndroidFfmpegAudioBridge.nativeClose(h) }
+        }
     }
 
     override suspend fun seekTo(positionMs: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                if (closeRequested || nativeClosed) return@withLock
+                if (closeRequested || nativeClosed || handle == 0L) return@withLock
                 val targetMs = positionMs.coerceAtLeast(0L)
                 pendingFrames.clear()
                 resampler.reset()
-                codec.flush()
+                AndroidFfmpegAudioBridge.nativeSeekTo(handle, targetMs)
                 dropBeforeMs = targetMs
-
-                if (targetMs <= 1_000L) {
-                    resetStreamPositionLocked(0L, targetMs)
-                    return@withLock
-                }
-
-                // 在 [0, source.size] 上直接基于 PES PTS 做二分查找（最多 10 次探测），
-                // 不依赖总时长估算、不受 VBR 码率波动影响，1~2 秒内稳定收敛到目标时刻前 0~8 秒。
-                val basePts = firstPtsMs
-                var bestOffset = 0L
-                var bestLandedMs = 0L
-                var probes = 0
-                if (basePts != null && source.size > 188L * 512L) {
-                    var lo = 0L
-                    var hi = ((source.size - 188L * 256L).coerceAtLeast(0L) / 188L) * 188L
-                    repeat(10) {
-                        if (hi - lo <= 188L * 256L) return@repeat
-                        val mid = (((lo + hi) ushr 1) / 188L) * 188L
-                        probes++
-                        val midMs = probeFirstPtsAtLocked(mid, basePts)
-                        if (midMs == null) {
-                            lo = minOf(hi, mid + 188L * 1024L)
-                            return@repeat
-                        }
-                        if (midMs <= targetMs) {
-                            bestOffset = mid
-                            bestLandedMs = midMs
-                            lo = mid
-                            if (targetMs - midMs <= 3_000L) return@repeat
-                        } else {
-                            hi = mid
-                        }
-                    }
-                }
-                PikoLog.d(TAG, "Android MPEG-TS binary seek: targetMs=$targetMs, basePts=$basePts, probes=$probes, landedMs=$bestLandedMs, offset=$bestOffset/${source.size}")
-                resetStreamPositionLocked(bestOffset, bestLandedMs)
             } finally {
                 if (closeRequested) closeNativeLocked()
             }
         }
     }
 
-    private fun resetStreamPositionLocked(offset: Long, targetMs: Long) {
-        tsOffset = offset
-        eof = false
-        adtsReadPos = 0
-        adtsWritePos = 0
-        ptsMarks.clear()
-        currentPtsMs = targetMs
-    }
-
     override suspend fun readFrame(): AiSubtitlePcmFrame? = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                if (closeRequested || nativeClosed) return@withLock null
-                var outputEof = false
-                var inputEofSent = false
+                if (closeRequested || nativeClosed || handle == 0L) return@withLock null
+                var eof = false
                 while (true) {
-                    while (pendingFrames.isEmpty() && !outputEof) {
-                        if (closeRequested || nativeClosed) return@withLock null
-                        if (!inputEofSent) {
-                            if (availableAdtsBytes() < 8_192 && !eof) {
-                                refillAdtsLocked(minBytes = 16_384)
-                            }
-                            val inIdx = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                            if (inIdx >= 0) {
-                                val inBuf = codec.getInputBuffer(inIdx)
-                                val frame = consumeNextAdtsFrame()
-                                if (frame != null && inBuf != null) {
-                                    inBuf.clear()
-                                    val copyLen = minOf(frame.payloadLength, inBuf.capacity())
-                                    inBuf.put(adtsBuf, frame.payloadOffset, copyLen)
-                                    val ptsUs = currentPtsMs * 1_000L
-                                    currentPtsMs += ((1024L * 1_000L) / sampleRate.coerceAtLeast(8_000))
-                                    codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
-                                } else if (eof) {
-                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    inputEofSent = true
-                                } else {
-                                    // 本块未凑齐完整 ADTS 帧，退回输入缓冲并再拉一块 TS
-                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
-                                    refillAdtsLocked(minBytes = 16_384)
-                                }
-                            }
+                    while (pendingFrames.isEmpty() && !eof) {
+                        if (closeRequested || nativeClosed || handle == 0L) return@withLock null
+                        val produced = AndroidFfmpegAudioBridge.nativeDecodeNext(handle, monoScratch, ptsOut)
+                        if (produced < 0) {
+                            eof = true
+                            resampler.flush(pendingFrames)
+                            break
                         }
-
-                        val outIdx = codec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
-                        when {
-                            outIdx >= 0 -> {
-                                try {
-                                    if (bufferInfo.size > 0) {
-                                        val outBuf = codec.getOutputBuffer(outIdx)
-                                        if (outBuf != null) {
-                                            outBuf.position(bufferInfo.offset)
-                                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                            val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
-                                            val ch = channels.coerceAtLeast(1)
-                                            val invCh = 1f / ch.toFloat()
-                                            val isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT
-                                            val bytesPerFrame = ch * (if (isFloat) 4 else 2)
-                                            val frameCount = bufferInfo.size / bytesPerFrame
-                                            if (frameCount > 0) {
-                                                if (monoScratch.size < frameCount) monoScratch = FloatArray(frameCount)
-                                                if (isFloat) {
-                                                    val fb = slice.asFloatBuffer()
-                                                    for (i in 0 until frameCount) {
-                                                        var sum = 0f
-                                                        for (c in 0 until ch) sum += fb.get()
-                                                        monoScratch[i] = sum * invCh
-                                                    }
-                                                } else {
-                                                    val sb = slice.asShortBuffer()
-                                                    for (i in 0 until frameCount) {
-                                                        var sum = 0f
-                                                        for (c in 0 until ch) sum += sb.get().toFloat() / 32768f
-                                                        monoScratch[i] = sum * invCh
-                                                    }
-                                                }
-                                                resampler.pushMonoFloat(
-                                                    monoSamples = monoScratch,
-                                                    sampleCount = frameCount,
-                                                    inputSampleRate = sampleRate,
-                                                    ptsMs = (bufferInfo.presentationTimeUs / 1_000L).coerceAtLeast(0L),
-                                                    outFrames = pendingFrames,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                        outputEof = true
-                                        resampler.flush(pendingFrames)
-                                    }
-                                } finally {
-                                    codec.releaseOutputBuffer(outIdx, false)
-                                }
-                            }
-                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                                val fmt = codec.outputFormat
-                                if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                                if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                                if (fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                            }
+                        if (produced > 0) {
+                            resampler.pushMonoFloat(
+                                monoSamples = monoScratch,
+                                sampleCount = produced,
+                                inputSampleRate = sampleRate,
+                                ptsMs = ptsOut[0].coerceAtLeast(0L),
+                                outFrames = pendingFrames,
+                            )
                         }
                     }
                     val next = pendingFrames.removeFirstOrNull() ?: return@withLock null
@@ -311,268 +187,9 @@ private class AndroidMpegTsAdtsPcmReader(
             }
         }
     }
-
-    private fun availableAdtsBytes(): Int = adtsWritePos - adtsReadPos
-
-    private fun compactAdtsBuffer() {
-        if (adtsReadPos == 0) return
-        val remaining = adtsWritePos - adtsReadPos
-        if (remaining > 0) {
-            System.arraycopy(adtsBuf, adtsReadPos, adtsBuf, 0, remaining)
-        }
-        val shift = adtsReadPos
-        adtsReadPos = 0
-        adtsWritePos = remaining
-        val updated = ArrayDeque<Pair<Int, Long>>(ptsMarks.size)
-        for ((pos, pts) in ptsMarks) {
-            val np = pos - shift
-            if (np >= 0) updated.addLast(np to pts)
-        }
-        ptsMarks.clear()
-        ptsMarks.addAll(updated)
-    }
-
-    private fun appendAdtsBytes(src: ByteArray, offset: Int, len: Int, ptsMs: Long?) {
-        if (len <= 0) return
-        if (adtsWritePos + len > adtsBuf.size) {
-            compactAdtsBuffer()
-            if (adtsWritePos + len > adtsBuf.size) {
-                var newCap = adtsBuf.size * 2
-                while (newCap < adtsWritePos + len) newCap *= 2
-                adtsBuf = adtsBuf.copyOf(newCap)
-            }
-        }
-        if (ptsMs != null) {
-            ptsMarks.addLast(adtsWritePos to ptsMs)
-        }
-        System.arraycopy(src, offset, adtsBuf, adtsWritePos, len)
-        adtsWritePos += len
-    }
-
-    private suspend fun refillAdtsLocked(minBytes: Int) {
-        val readChunk = 188 * 256 // ~48 KiB
-        val scratch = ByteArray(readChunk)
-        var attempts = 0
-        while (availableAdtsBytes() < minBytes && !eof && attempts < 24) {
-            attempts++
-            if (tsOffset >= source.size) {
-                eof = true
-                break
-            }
-            val toRead = minOf(readChunk.toLong(), source.size - tsOffset).toInt()
-            if (toRead < 188) {
-                eof = true
-                break
-            }
-            val n = runCatching { source.readAt(tsOffset, scratch, 0, toRead) }.getOrDefault(-1)
-            if (n < 188) {
-                eof = true
-                break
-            }
-            tsOffset += n
-            var i = findTsSyncOffset(scratch, n)
-            while (i + 188 <= n) {
-                if (scratch[i] != 0x47.toByte()) {
-                    i++
-                    continue
-                }
-                val pusi = (scratch[i + 1].toInt() and 0x40) != 0
-                val pid = ((scratch[i + 1].toInt() and 0x1F) shl 8) or (scratch[i + 2].toInt() and 0xFF)
-                val afc = (scratch[i + 3].toInt() ushr 4) and 0x03
-                var pos = i + 4
-                if (afc == 2 || afc == 3) {
-                    val adaptLen = scratch[pos].toInt() and 0xFF
-                    pos += 1 + adaptLen
-                }
-                val end = i + 188
-                if ((afc == 1 || afc == 3) && pos < end) {
-                    if (pusi && pos + 9 <= end &&
-                        scratch[pos] == 0x00.toByte() &&
-                        scratch[pos + 1] == 0x00.toByte() &&
-                        scratch[pos + 2] == 0x01.toByte()
-                    ) {
-                        val streamId = scratch[pos + 3].toInt() and 0xFF
-                        if (streamId in 0xC0..0xDF) {
-                            if (audioPid < 0) audioPid = pid
-                            if (pid == audioPid) {
-                                val ptsFlags = scratch[pos + 7].toInt() and 0x80
-                                val hdrLen = scratch[pos + 8].toInt() and 0xFF
-                                var relPts: Long? = null
-                                if (ptsFlags != 0 && pos + 14 <= end) {
-                                    val pts = parsePtsMs(scratch, pos + 9)
-                                    val base = firstPtsMs ?: pts.also { firstPtsMs = it }
-                                    relPts = (pts - base).coerceAtLeast(0L)
-                                }
-                                val payloadStart = pos + 9 + hdrLen
-                                if (payloadStart < end) {
-                                    appendAdtsBytes(scratch, payloadStart, end - payloadStart, relPts)
-                                }
-                            }
-                        }
-                    } else if (audioPid >= 0 && pid == audioPid) {
-                        appendAdtsBytes(scratch, pos, end - pos, null)
-                    }
-                }
-                i += 188
-            }
-        }
-    }
-
-    private fun findTsSyncOffset(bytes: ByteArray, length: Int): Int {
-        val limit = minOf(188, length - 188 * 2)
-        for (k in 0 until limit) {
-            if (bytes[k] == 0x47.toByte() &&
-                bytes[k + 188] == 0x47.toByte() &&
-                bytes[k + 376] == 0x47.toByte()
-            ) {
-                return k
-            }
-        }
-        for (k in 0 until minOf(188, length - 188)) {
-            if (bytes[k] == 0x47.toByte() && bytes[k + 188] == 0x47.toByte()) return k
-        }
-        return 0
-    }
-
-    private suspend fun probeFirstPtsAtLocked(offset: Long, basePts: Long): Long? {
-        val len = minOf(188L * 1024L, source.size - offset).toInt()
-        if (len < 188 * 2) return null
-        val raw = ByteArray(len)
-        val n = runCatching { source.readAt(offset, raw, 0, len) }.getOrDefault(-1)
-        if (n < 188 * 2) return null
-        var fallbackVideoPts: Long? = null
-        var i = findTsSyncOffset(raw, n)
-        while (i + 188 <= n) {
-            if (raw[i] != 0x47.toByte()) {
-                i++
-                continue
-            }
-            val pusi = (raw[i + 1].toInt() and 0x40) != 0
-            val pid = ((raw[i + 1].toInt() and 0x1F) shl 8) or (raw[i + 2].toInt() and 0xFF)
-            val afc = (raw[i + 3].toInt() ushr 4) and 0x03
-            var pos = i + 4
-            if (afc == 2 || afc == 3) {
-                pos += 1 + (raw[pos].toInt() and 0xFF)
-            }
-            val end = i + 188
-            if (pusi && (afc == 1 || afc == 3) && pos + 14 <= end &&
-                raw[pos] == 0x00.toByte() && raw[pos + 1] == 0x00.toByte() && raw[pos + 2] == 0x01.toByte() &&
-                (raw[pos + 7].toInt() and 0x80) != 0
-            ) {
-                val streamId = raw[pos + 3].toInt() and 0xFF
-                if ((audioPid >= 0 && pid == audioPid) || streamId in 0xC0..0xDF) {
-                    return (parsePtsMs(raw, pos + 9) - basePts).coerceAtLeast(0L)
-                }
-                if (fallbackVideoPts == null && streamId in 0xE0..0xEF) {
-                    fallbackVideoPts = (parsePtsMs(raw, pos + 9) - basePts).coerceAtLeast(0L)
-                }
-            }
-            i += 188
-        }
-        return fallbackVideoPts
-    }
-
-    private data class AdtsHeaderInfo(
-        val audioObjectType: Int,
-        val freqIndex: Int,
-        val sampleRate: Int,
-        val channelConfig: Int,
-        val channels: Int,
-    )
-
-    private data class AdtsFrameSlice(
-        val payloadOffset: Int,
-        val payloadLength: Int,
-    )
-
-    private fun findNextAdtsHeader(): AdtsHeaderInfo? {
-        var pos = adtsReadPos
-        while (pos + 7 <= adtsWritePos) {
-            if ((adtsBuf[pos].toInt() and 0xFF) == 0xFF && (adtsBuf[pos + 1].toInt() and 0xF0) == 0xF0) {
-                val profile = (adtsBuf[pos + 2].toInt() ushr 6) and 0x03
-                val freqIdx = (adtsBuf[pos + 2].toInt() ushr 2) and 0x0F
-                val chanCfg = ((adtsBuf[pos + 2].toInt() and 0x01) shl 2) or ((adtsBuf[pos + 3].toInt() ushr 6) and 0x03)
-                val frameLen = ((adtsBuf[pos + 3].toInt() and 0x03) shl 11) or
-                    ((adtsBuf[pos + 4].toInt() and 0xFF) shl 3) or
-                    ((adtsBuf[pos + 5].toInt() and 0xE0) ushr 5)
-                if (freqIdx in ADTS_SAMPLE_RATES.indices && frameLen >= 7) {
-                    val ch = if (chanCfg in 1..6) chanCfg else if (chanCfg == 7) 8 else 2
-                    return AdtsHeaderInfo(
-                        audioObjectType = profile + 1,
-                        freqIndex = freqIdx,
-                        sampleRate = ADTS_SAMPLE_RATES[freqIdx],
-                        channelConfig = chanCfg.coerceIn(1, 7),
-                        channels = ch,
-                    )
-                }
-            }
-            pos++
-        }
-        return null
-    }
-
-    private fun consumeNextAdtsFrame(): AdtsFrameSlice? {
-        while (adtsReadPos + 7 <= adtsWritePos) {
-            if ((adtsBuf[adtsReadPos].toInt() and 0xFF) == 0xFF &&
-                (adtsBuf[adtsReadPos + 1].toInt() and 0xF0) == 0xF0
-            ) {
-                val protectionAbsent = (adtsBuf[adtsReadPos + 1].toInt() and 0x01) != 0
-                val headerLen = if (protectionAbsent) 7 else 9
-                val frameLen = ((adtsBuf[adtsReadPos + 3].toInt() and 0x03) shl 11) or
-                    ((adtsBuf[adtsReadPos + 4].toInt() and 0xFF) shl 3) or
-                    ((adtsBuf[adtsReadPos + 5].toInt() and 0xE0) ushr 5)
-                if (frameLen < headerLen || frameLen > 16_384) {
-                    adtsReadPos++
-                    continue
-                }
-                if (adtsReadPos + frameLen > adtsWritePos) {
-                    return null
-                }
-                // 校验下一帧同步字，排除 AAC 负载内偶然出现的 0xFF 0xF0 伪同步字节
-                val nextPos = adtsReadPos + frameLen
-                if (nextPos + 2 <= adtsWritePos) {
-                    val nextSync = (adtsBuf[nextPos].toInt() and 0xFF) == 0xFF &&
-                        (adtsBuf[nextPos + 1].toInt() and 0xF0) == 0xF0
-                    if (!nextSync) {
-                        adtsReadPos++
-                        continue
-                    }
-                } else if (!eof) {
-                    return null
-                }
-                // 若当前帧越过 PES PTS 锚点，更新精准时间戳
-                while (ptsMarks.isNotEmpty() && ptsMarks.first().first <= adtsReadPos) {
-                    currentPtsMs = ptsMarks.removeFirst().second
-                }
-                val payloadOffset = adtsReadPos + headerLen
-                val payloadLength = frameLen - headerLen
-                adtsReadPos += frameLen
-                return AdtsFrameSlice(payloadOffset, payloadLength)
-            }
-            adtsReadPos++
-        }
-        return null
-    }
-
-    private fun parsePtsMs(bytes: ByteArray, offset: Int): Long {
-        val p0 = ((bytes[offset].toLong() ushr 1) and 0x07L) shl 30
-        val p1 = (bytes[offset + 1].toLong() and 0xFFL) shl 22
-        val p2 = ((bytes[offset + 2].toLong() ushr 1) and 0x7FL) shl 15
-        val p3 = (bytes[offset + 3].toLong() and 0xFFL) shl 7
-        val p4 = (bytes[offset + 4].toLong() ushr 1) and 0x7FL
-        return (p0 or p1 or p2 or p3 or p4) / 90L
-    }
-
-    private companion object {
-        const val TAG = "AiSubtitle"
-        const val DEQUEUE_TIMEOUT_US = 10_000L
-        val ADTS_SAMPLE_RATES = intArrayOf(
-            96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
-        )
-    }
 }
 
-private class AndroidAiSubtitlePcmReader(
+private class AndroidMediaExtractorPcmReader(
     source: RandomAccessMediaSource,
     preferredAudioOrdinal: Int,
 ) : AiSubtitlePcmReader {
@@ -773,7 +390,6 @@ private class AndroidAiSubtitlePcmReader(
     }
 
     private companion object {
-        const val TAG = "AiSubtitle"
         const val DEQUEUE_TIMEOUT_US = 10_000L
     }
 }

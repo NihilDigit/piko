@@ -782,7 +782,8 @@ class AiSubtitleController(
             }
 
             val clock = TimeSource.Monotonic
-            var lastPlayPosMs = currentPlayPos
+            // seekTo 可能耗时数秒，必须以 seek 完成后的实时播放头作为基线，避免把 seek 期间的自然播放误判为新一轮用户拖动导致无限重 seek
+            var lastPlayPosMs = positionMillisProvider().coerceAtLeast(0L)
             var lastWallSend = clock.markNow()
             var lastSentPosMs = -1L
             var relayPausedForUser = false
@@ -843,6 +844,7 @@ class AiSubtitleController(
                     activeWs.sendControl(AiSubtitleControl.SEEK)
                     ctx.pcmReader.seekTo(committedSeekMs)
                     ctx.resetForSeek(committedSeekMs)
+                    lastPlayPosMs = positionMillisProvider().coerceAtLeast(0L)
                     lastSentPosMs = -1L
                     lastWallSend = clock.markNow()
                     continue
