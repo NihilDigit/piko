@@ -248,6 +248,11 @@ interface PikoPlatform {
      * 不支持枚举的平台返回空列表。
      */
     suspend fun listSubtitleFonts(): List<String> = emptyList()
+
+    /**
+     * 异步播放一段纯波形合成的泛音（用于彩蛋交互）；不支持或无音频设备的平台为空实现。
+     */
+    fun playSynthTone(frequencyHz: Float, durationMs: Int = 2200) = Unit
 }
 
 /** 播放器全屏状态栏的电池与网络快照，由各平台实现经 [PikoPlatform.observeSystemStatus] 推送。 */

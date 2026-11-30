@@ -1,37 +1,49 @@
 package dev.piko.ui.screens.settings
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,7 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.piko.download.DownloadStatus
 import dev.piko.shared.i18n.tr
@@ -62,6 +81,7 @@ import dev.piko.update.UpdateInterruptDownloadsDialog
 import dev.piko.update.UpdateStatus
 import dev.piko.update.formatVersionBadge
 import kotlin.time.Clock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
@@ -85,6 +105,7 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
     val scope = rememberCoroutineScope()
     var updateInSheet by remember { mutableStateOf<AvailableUpdate?>(null) }
     var confirmRestartUpdate by remember { mutableStateOf<AvailableUpdate?>(null) }
+    var showShineOnEasterEgg by remember { mutableStateOf(false) }
     updater?.let { ObserveMessages(it.messages, snackbarHostState) }
 
     SettingsGroup(title = null, modifier = modifier) {
@@ -114,6 +135,7 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
             },
             onOpenRepository = { platform.openUrl(REPOSITORY_URL) },
             onOpenChannel = { platform.openUrl(CHANNEL_URL) },
+            onOpenEasterEgg = { showShineOnEasterEgg = true },
         )
     }
 
@@ -175,6 +197,10 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
             )
         }
     }
+
+    if (showShineOnEasterEgg) {
+        ShineOnVinylEasterEgg(onDismiss = { showShineOnEasterEgg = false })
+    }
 }
 
 private const val REPOSITORY_URL = "https://github.com/NihilDigit/piko"
@@ -202,24 +228,118 @@ private fun AboutCard(
     onUpdateClick: () -> Unit,
     onOpenRepository: () -> Unit,
     onOpenChannel: () -> Unit,
+    onOpenEasterEgg: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isEInk = LocalAppearance.current.isEInk
+    var easterEggTaps by remember { mutableIntStateOf(0) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+
+    // 超过 2.2 秒无后续点击时，进度弧平滑收起复原
+    LaunchedEffect(easterEggTaps, lastTapMs) {
+        if (easterEggTaps > 0) {
+            delay(2200L)
+            easterEggTaps = 0
+        }
+    }
+
+    val ringSweep by animateFloatAsState(
+        targetValue = (easterEggTaps.coerceIn(0, 3) / 3f) * 360f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
+        label = "aboutEasterEggSweep",
+    )
+    val badgeScale by animateFloatAsState(
+        targetValue = 1f + easterEggTaps * 0.03f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.55f),
+        label = "aboutBadgeScale",
+    )
+
+    fun handleBrandTap() {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val next = if (now - lastTapMs <= 2200L) easterEggTaps + 1 else 1
+        lastTapMs = now
+        if (next >= 3) {
+            easterEggTaps = 0
+            onOpenEasterEgg()
+        } else {
+            easterEggTaps = next
+        }
+    }
+
     SettingsCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // 第一行：左侧品牌徽章 + Piko（及更新状态），版本号胶囊居于卡片右上角
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
-                    modifier = Modifier.size(48.dp).clip(CircleShape).background(colors.primaryContainer),
+                    modifier = Modifier
+                        .size(52.dp)
+                        .graphicsLayer {
+                            scaleX = badgeScale
+                            scaleY = badgeScale
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(PikoBrandIcons.Glyph, contentDescription = null, tint = colors.onPrimaryContainer)
+                    if (ringSweep > 1f) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeW = 2.4.dp.toPx()
+                            val inset = strokeW * 0.5f
+                            val arcSize = Size(size.width - strokeW, size.height - strokeW)
+                            val brush = if (isEInk) {
+                                Brush.sweepGradient(listOf(Color.Black, Color.Black))
+                            } else {
+                                Brush.sweepGradient(
+                                    colors = listOf(
+                                        Color(0xFFE86F82),
+                                        Color(0xFF70ACE0),
+                                        Color(0xFF3CA688),
+                                        Color(0xFFF0B436),
+                                        Color(0xFFE86F82),
+                                    ),
+                                )
+                            }
+                            drawArc(
+                                brush = brush,
+                                startAngle = -90f,
+                                sweepAngle = ringSweep,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (isEInk) Color.White else colors.primaryContainer)
+                            .clickable(onClick = ::handleBrandTap),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            PikoBrandIcons.Glyph,
+                            contentDescription = null,
+                            tint = if (isEInk) Color.Black else colors.onPrimaryContainer,
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Piko", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = stringResource(Res.string.updater_version_label, version),
-                        style = MaterialTheme.typography.bodyMedium.tabular,
-                        color = colors.onSurfaceVariant,
+                        "Piko",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     updateStatus?.let { status ->
                         aboutUpdateStatusLine(status)?.let { (text, emphasis) ->
@@ -235,26 +355,82 @@ private fun AboutCard(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.width(10.dp))
+                Surface(
+                    onClick = ::handleBrandTap,
+                    shape = CircleShape,
+                    color = if (isEInk) Color.White else colors.surfaceContainerHighest,
+                    border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
+                    modifier = Modifier.align(Alignment.Top),
+                ) {
+                    Text(
+                        text = formatVersionBadge(version),
+                        style = MaterialTheme.typography.labelMedium.tabular,
+                        color = if (isEInk) Color.Black else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (updateStatus is UpdateStatus.Downloading) {
+                UpdateDownloadProgressBlock(status = updateStatus)
+            }
+
+            // 第二行：统一紧凑操作行（左侧更新按钮 + 中间频道按钮 + 右侧纯 GitHub 图标按钮）
+            val iconActionColors = if (isEInk) {
+                IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                )
+            } else {
+                IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = colors.surfaceContainerHighest,
+                    contentColor = colors.onSurface,
+                )
+            }
+            val linkButtonColors = if (isEInk) {
+                ButtonDefaults.filledTonalButtonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                )
+            } else {
+                ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colors.surfaceContainerHighest,
+                    contentColor = colors.onSurface,
+                )
+            }
+            val linkButtonBorder = if (isEInk) BorderStroke(1.dp, colors.outline) else null
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (updateStatus != null) {
-                    Spacer(modifier = Modifier.width(12.dp))
                     val isPrimaryAction = updateStatus is UpdateStatus.Available || updateStatus is UpdateStatus.ReadyToRestart
                     val actionLabel = when (updateStatus) {
-                        is UpdateStatus.Available -> stringResource(Res.string.updater_view_update)
-                        is UpdateStatus.ReadyToRestart -> stringResource(Res.string.text_restart_and_update)
-                        is UpdateStatus.Downloading, is UpdateStatus.Installing -> stringResource(Res.string.updater_view_progress)
-                        else -> stringResource(Res.string.updater_check_for_updates)
+                        is UpdateStatus.Available -> tr("查看更新", "Update", "更新あり", "업데이트", "查看更新")
+                        is UpdateStatus.ReadyToRestart -> tr("重启更新", "Restart", "再起動", "재시작", "重啟更新")
+                        is UpdateStatus.Downloading, is UpdateStatus.Installing -> tr("查看进度", "Progress", "進行状況", "진행률", "查看進度")
+                        else -> tr("检查更新", "Updates", "更新", "업데이트", "檢查更新")
                     }
                     if (isPrimaryAction) {
-                        Button(onClick = onUpdateClick) {
+                        Button(
+                            onClick = onUpdateClick,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
                             Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(actionLabel, maxLines = 1)
                         }
                     } else {
-                        val isEInk = LocalAppearance.current.isEInk
                         FilledTonalButton(
                             onClick = onUpdateClick,
                             enabled = updateStatus != UpdateStatus.Checking,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = if (isEInk) {
                                 ButtonDefaults.filledTonalButtonColors(
                                     containerColor = Color.White,
@@ -289,52 +465,29 @@ private fun AboutCard(
                         }
                     }
                 }
-            }
-            if (updateStatus is UpdateStatus.Downloading) {
-                Spacer(modifier = Modifier.height(14.dp))
-                UpdateDownloadProgressBlock(status = updateStatus)
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            val isEInk = LocalAppearance.current.isEInk
-            val linkButtonColors = if (isEInk) {
-                ButtonDefaults.filledTonalButtonColors(
-                    containerColor = Color.White,
-                    contentColor = Color.Black,
-                )
-            } else {
-                ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.surfaceContainerHighest,
-                    contentColor = colors.onSurface,
-                )
-            }
-            val linkButtonBorder = if (isEInk) BorderStroke(1.dp, colors.outline) else null
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenRepository,
-                    modifier = Modifier.weight(1f),
-                    colors = linkButtonColors,
-                    border = linkButtonBorder,
-                ) {
-                    Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(Res.string.text_source_code), maxLines = 1)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                }
+
                 FilledTonalButton(
                     onClick = onOpenChannel,
                     modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     colors = linkButtonColors,
                     border = linkButtonBorder,
                 ) {
                     Icon(Icons.Outlined.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(Res.string.text_telegram_channel), maxLines = 1)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text(tr("频道", "Channel", "チャンネル", "채널", "頻道"), maxLines = 1)
+                }
+
+                FilledTonalIconButton(
+                    onClick = onOpenRepository,
+                    colors = iconActionColors,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        PikoBrandIcons.GitHub,
+                        contentDescription = stringResource(Res.string.text_source_code),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

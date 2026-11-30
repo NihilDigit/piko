@@ -522,6 +522,28 @@ class DesktopPikoPlatform(
     override fun ListScrollbar(state: LazyGridState, modifier: Modifier) =
         dev.piko.desktop.ListScrollbar(state, modifier)
 
+    override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
+        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16(frequencyHz, durationMs)
+        Thread(
+            {
+                runCatching {
+                    val format = javax.sound.sampled.AudioFormat(44100f, 16, 1, true, false)
+                    javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                        line.open(format)
+                        line.start()
+                        line.write(pcm, 0, pcm.size)
+                        line.drain()
+                        line.stop()
+                    }
+                }
+            },
+            "piko-shine-on-synth",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private class MediampPreviewBackend(val inner: MediampPlaybackBackend, private val dispose: () -> Unit) : PreviewBackend, PlaybackBackend by inner {
         private var released = false
         override fun release() {
