@@ -114,6 +114,8 @@ internal fun IosVideoPlayerScreen(
     val pipController = remember(backend) { IosPictureInPictureController.create(backend.playerLayer) }
     val isInPip by (pipController?.isInPictureInPicture ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) })
         .collectAsStateWithLifecycle()
+    val isPipPossible by (pipController?.isPictureInPicturePossible ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) })
+        .collectAsStateWithLifecycle()
 
     DisposableEffect(state, backend, pipController) {
         onDispose {
@@ -214,7 +216,7 @@ internal fun IosVideoPlayerScreen(
 
     val latestSeekStepSeconds by rememberUpdatedState(seekStepSeconds)
     val latestShowListen by rememberUpdatedState(showListen)
-    val latestAutoPipEnabled by rememberUpdatedState(autoPipEnabled)
+    val latestAutoPipEnabled by rememberUpdatedState(autoPipEnabled && pipController != null && isPipPossible)
     val latestIsInPip by rememberUpdatedState(isInPip)
 
     // 锁屏与控制中心播控

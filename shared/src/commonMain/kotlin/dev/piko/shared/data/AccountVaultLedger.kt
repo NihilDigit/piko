@@ -22,7 +22,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.Buffer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -277,6 +279,16 @@ class AccountVaultLedger(
 
     private val _localBatchSignal = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val localBatchSignal: SharedFlow<String> = _localBatchSignal.asSharedFlow()
+
+    fun isReadyFor(account: String): Boolean = _projection.value.account == account
+
+    suspend fun awaitReady(account: String, timeoutMillis: Long = 5_000L): Boolean {
+        if (_projection.value.account == account) return true
+        return withTimeoutOrNull(timeoutMillis) {
+            _projection.first { it.account == account }
+            true
+        } ?: (_projection.value.account == account)
+    }
 
     init {
         store.registerAccountHook { account, db ->
@@ -876,7 +888,7 @@ class AccountVaultLedger(
                 ) {
                     return@runCatching emptySet()
                 }
-                val beforeIds = _projection.value.activeById.keys.toSet()
+                val beforeParents = _projection.value.activeById.mapValues { it.value.parentFolderId }
                 db.transaction {
                     val mergedCovered = LinkedHashSet<String>().apply {
                         currentCheckpoint?.coveredBatchIds?.let(::addAll)
@@ -917,7 +929,14 @@ class AccountVaultLedger(
                 val afterParents = _projection.value.activeById.mapValues { it.value.parentFolderId }
                 val touched = LinkedHashSet<String>()
                 for ((id, parent) in afterParents) {
-                    if (id !in beforeIds) touched += parent
+                    val prevParent = beforeParents[id]
+                    if (prevParent == null || prevParent != parent) {
+                        touched += parent
+                        if (prevParent != null) touched += prevParent
+                    }
+                }
+                for ((id, prevParent) in beforeParents) {
+                    if (id !in afterParents) touched += prevParent
                 }
                 touched
             }

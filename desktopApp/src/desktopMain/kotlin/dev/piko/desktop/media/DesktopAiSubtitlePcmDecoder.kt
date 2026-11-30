@@ -108,7 +108,9 @@ private class DesktopAiSubtitlePcmReader(
     private var currentPtsMs = 0L
     private var dropBeforeMs = 0L
     private var eofReached = false
-    private var closed = false
+    @Volatile
+    private var closeRequested = false
+    private var nativeClosed = false
 
     init {
         var success = false
@@ -194,32 +196,37 @@ private class DesktopAiSubtitlePcmReader(
 
     override suspend fun seekTo(positionMs: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (closed) return@withLock
-            pendingFrames.clear()
-            resampler.reset()
-            eofReached = false
-            val targetUs = containerStartUs + positionMs.coerceAtLeast(0L) * 1_000L
-            val ts = (targetUs.toDouble() / 1_000_000.0 * timeBaseDen.toDouble() / timeBaseNum.toDouble()).toLong()
-            val seekCode = avioReader.guarded {
-                val primary = ffmpeg.seekFrame.invokeWithArguments(input, audioStreamIndex, ts, AVSEEK_FLAG_BACKWARD) as Int
-                if (primary < 0) {
-                    ffmpeg.seekFrame.invokeWithArguments(input, -1, targetUs, AVSEEK_FLAG_BACKWARD) as Int
-                } else {
-                    primary
+            try {
+                if (closeRequested || nativeClosed) return@withLock
+                pendingFrames.clear()
+                resampler.reset()
+                eofReached = false
+                val targetUs = containerStartUs + positionMs.coerceAtLeast(0L) * 1_000L
+                val ts = (targetUs.toDouble() / 1_000_000.0 * timeBaseDen.toDouble() / timeBaseNum.toDouble()).toLong()
+                val seekCode = avioReader.guarded {
+                    val primary = ffmpeg.seekFrame.invokeWithArguments(input, audioStreamIndex, ts, AVSEEK_FLAG_BACKWARD) as Int
+                    if (primary < 0) {
+                        ffmpeg.seekFrame.invokeWithArguments(input, -1, targetUs, AVSEEK_FLAG_BACKWARD) as Int
+                    } else {
+                        primary
+                    }
                 }
+                if (seekCode < 0) {
+                    dev.piko.shared.log.PikoLog.w("AiSubtitle", "FFmpeg seekFrame failed: code=$seekCode, targetMs=$positionMs")
+                }
+                ffmpeg.flushBuffers.invokeWithArguments(codecCtx)
+                currentPtsMs = positionMs.coerceAtLeast(0L)
+                dropBeforeMs = currentPtsMs
+            } finally {
+                if (closeRequested) closeNative()
             }
-            if (seekCode < 0) {
-                dev.piko.shared.log.PikoLog.w("AiSubtitle", "FFmpeg seekFrame failed: code=$seekCode, targetMs=$positionMs")
-            }
-            ffmpeg.flushBuffers.invokeWithArguments(codecCtx)
-            currentPtsMs = positionMs.coerceAtLeast(0L)
-            dropBeforeMs = currentPtsMs
         }
     }
 
     override suspend fun readFrame(): AiSubtitlePcmFrame? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (closed) return@withLock null
+            try {
+                if (closeRequested || nativeClosed) return@withLock null
             while (true) {
                 while (pendingFrames.isEmpty()) {
                     if (eofReached) return@withLock null
@@ -265,6 +272,9 @@ private class DesktopAiSubtitlePcmReader(
             }
             @Suppress("UNREACHABLE_CODE")
             null
+            } finally {
+                if (closeRequested) closeNative()
+            }
         }
     }
 
@@ -296,13 +306,20 @@ private class DesktopAiSubtitlePcmReader(
     }
 
     override fun close() {
+        closeRequested = true
         readerJob.cancel()
-        closeNative()
+        if (mutex.tryLock()) {
+            try {
+                closeNative()
+            } finally {
+                mutex.unlock()
+            }
+        }
     }
 
     private fun closeNative() {
-        if (closed) return
-        closed = true
+        if (nativeClosed) return
+        nativeClosed = true
         runCatching {
             if (frameRef.get(ADDRESS, 0) != MemorySegment.NULL) ffmpeg.frameFree.invokeWithArguments(frameRef)
         }

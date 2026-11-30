@@ -1,9 +1,43 @@
 package dev.piko.ui.audio
 
+import dev.piko.shared.util.PikoLock
+import dev.piko.shared.util.withPikoLock
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tanh
+
+private val synthCacheLock = PikoLock()
+private val synthCache = LinkedHashMap<Long, ByteArray>()
+private const val MAX_SYNTH_CACHE_ENTRIES = 8
+
+/**
+ * 带线程安全内存缓存的 [synthesizeShineOnTonePcm16]，避免在重复点击四音符时重复执行十万级浮点合成。
+ */
+fun synthesizeShineOnTonePcm16Cached(
+    frequencyHz: Float,
+    durationMs: Int = 2200,
+    sampleRate: Int = 44100,
+): ByteArray {
+    val freqKey = (frequencyHz * 100f).roundToInt().toLong() and 0xFFFF_FFFFL
+    val durKey = durationMs.coerceIn(200, 4000).toLong() and 0xFFFFL
+    val srKey = (sampleRate / 100).toLong() and 0xFFFFL
+    val key = (freqKey shl 32) or (durKey shl 16) or srKey
+    withPikoLock(synthCacheLock) {
+        synthCache[key]?.let { return it }
+    }
+    val generated = synthesizeShineOnTonePcm16(frequencyHz, durationMs, sampleRate)
+    return withPikoLock(synthCacheLock) {
+        synthCache[key]?.let { return@withPikoLock it }
+        if (synthCache.size >= MAX_SYNTH_CACHE_ENTRIES) {
+            val oldest = synthCache.keys.firstOrNull()
+            if (oldest != null) synthCache.remove(oldest)
+        }
+        synthCache[key] = generated
+        generated
+    }
+}
 
 /**
  * 纯数学合成一段带温暖泛音与磁带回声（Tape Delay）的电吉他清音 16-bit 小端单声道 PCM。

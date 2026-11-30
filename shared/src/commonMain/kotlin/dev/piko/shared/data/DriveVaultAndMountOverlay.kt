@@ -298,7 +298,12 @@ internal class DriveVaultAndMountOverlay(
         }
         if (VirtualVaultLocation.isVirtualFolder(parentId)) {
             return runSuspendCatching {
-                val items = ctx.vaultLedger?.browsableChildrenInVirtualFolder(parentId, vaultStars, ::coverUrlOf).orEmpty()
+                val ledger = ctx.vaultLedger
+                val account = ctx.clientManager.currentClient.value?.account
+                if (ledger != null && account != null) {
+                    ledger.awaitReady(account)
+                }
+                val items = ledger?.browsableChildrenInVirtualFolder(parentId, vaultStars, ::coverUrlOf).orEmpty()
                 ctx.listing.sortFiles(items, sortOrder, parentId)
             }
         }
@@ -327,7 +332,9 @@ internal class DriveVaultAndMountOverlay(
         if (LocalLocation.isLocal(folderId)) return@reader runSuspendCatching { localMounts.list(folderId) }
         if (VirtualVaultLocation.isVirtualFolder(folderId)) {
             return@reader runSuspendCatching {
-                val items = ctx.vaultLedger?.browsableChildrenInVirtualFolder(folderId, vaultStars, ::coverUrlOf).orEmpty()
+                val ledger = ctx.vaultLedger
+                ledger?.awaitReady(asked.account)
+                val items = ledger?.browsableChildrenInVirtualFolder(folderId, vaultStars, ::coverUrlOf).orEmpty()
                 ctx.listing.sortFiles(items, PikoFileSortOrder.TIME_DESC, folderId)
             }
         }
@@ -416,6 +423,8 @@ internal class DriveVaultAndMountOverlay(
     fun cachedBrowsable(folderId: String, sortOrder: PikoFileSortOrder): List<FileStat>? {
         if (VirtualVaultLocation.isVirtualFolder(folderId)) {
             val ledger = ctx.vaultLedger ?: return emptyList()
+            val account = ctx.clientManager.currentClient.value?.account
+            if (account != null && !ledger.isReadyFor(account)) return null
             return ctx.listing.sortFiles(
                 ledger.browsableChildrenInVirtualFolder(folderId, vaultStars, ::coverUrlOf),
                 sortOrder,

@@ -1051,9 +1051,9 @@ class PlayerScreenState(
      */
     fun release(afterClosed: (() -> Unit)? = null) {
         if (released) return
-        aiSubtitleController.close()
         flushProgress(urgent = true)
         released = true
+        aiSubtitleController.close()
         persistJob?.cancel()
         workloadLease.close()
         prepareJob?.cancel()

@@ -366,7 +366,7 @@ internal fun DriveContentBody(
         val phase = when {
             galleryActive -> DrivePhase.Content
             state.isLoading || (!state.isVirtualPlace && state.loadedFolderId != activeFolderId && state.loadError == null) -> DrivePhase.Loading
-            state.files.isEmpty() && state.loadError != null -> DrivePhase.Failed(state.loadError.orEmpty())
+            state.loadError != null && (state.files.isEmpty() || (!state.isVirtualPlace && state.loadedFolderId != activeFolderId)) -> DrivePhase.Failed(state.loadError.orEmpty())
             else -> DrivePhase.Content
         }
         Crossfade(

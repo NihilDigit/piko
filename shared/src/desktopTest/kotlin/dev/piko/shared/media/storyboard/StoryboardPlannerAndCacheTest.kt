@@ -245,7 +245,7 @@ class StoryboardPlannerAndCacheTest {
                 ),
             )
             val networkCalls = AtomicInteger(0)
-            val decoderClosed = AtomicBoolean(false)
+            val decoderClosed = CompletableDeferred<Unit>()
             val gate = MutableStateFlow(StoryboardPlaybackGate(firstFrameReady = false, isPlaybackBusy = true))
             val source = StoryboardSource(
                 fileId = "f1",
@@ -275,7 +275,7 @@ class StoryboardPlannerAndCacheTest {
                             maxWidthPx: Int,
                             jpegQuality: Int,
                         ): ByteArray? = byteArrayOf(1)
-                        override fun close() { decoderClosed.set(true) }
+                        override fun close() { decoderClosed.complete(Unit) }
                     }
                 },
                 playbackGate = gate,
@@ -310,7 +310,7 @@ class StoryboardPlannerAndCacheTest {
                             maxWidthPx: Int,
                             jpegQuality: Int,
                         ): ByteArray? = null
-                        override fun close() { decoderClosed.set(true) }
+                        override fun close() { decoderClosed.complete(Unit) }
                     }
                 },
                 playbackGate = coldGate,
@@ -325,7 +325,10 @@ class StoryboardPlannerAndCacheTest {
             }
             assertTrue(coldNetworkCalls.get() >= 1, "User interaction boost must immediately break startup wait")
             coldEngine.close()
-            assertTrue(decoderClosed.get(), "Decoder must be closed deterministically")
+            withTimeout(2_000L) {
+                decoderClosed.await()
+            }
+            assertTrue(decoderClosed.isCompleted, "Decoder must be closed deterministically")
         } finally {
             scope.cancel()
         }

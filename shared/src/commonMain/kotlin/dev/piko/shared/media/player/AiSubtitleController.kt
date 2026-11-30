@@ -471,12 +471,16 @@ class AiSubtitleController(
     fun enable(language: String = _uiState.value.language) {
         if (decoder == null) return
         userManuallyPaused = false
+        val languageChanged = language != _uiState.value.language
         _uiState.update {
             it.copy(
                 on = true,
                 language = language,
                 errorMessage = null,
             )
+        }
+        if (languageChanged) {
+            onPersistLanguage?.let { persist -> scope.launch { persist(language) } }
         }
         acquirePlaybackHoldIfPlaying(positionMillisProvider().coerceAtLeast(0L))
         restartRelay(keepAudioContext = false)

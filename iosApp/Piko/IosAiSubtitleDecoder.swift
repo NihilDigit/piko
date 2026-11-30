@@ -219,6 +219,7 @@ private final class MpegTsAdtsPcmReader: NSObject, IosNativePcmReader {
     private var adtsBasePosMs: Int64 = 0
     private var currentPosMs: Int64 = 0
     private var firstPtsMs: Int64?
+    private var estimatedDurationMs: Int64?
     private var eof = false
     private var closed = false
     private var activeDecoder: ExtAudioPcmReader?
@@ -241,8 +242,10 @@ private final class MpegTsAdtsPcmReader: NSObject, IosNativePcmReader {
         activeDecoder = nil
         adtsBuffer.removeAll(keepingCapacity: true)
         eof = false
-        // 按总字节数粗略估算 TS 偏移，再对齐 188 字节边界（随后由 PES PTS 精确校准）
-        let approxByte = Int64(Double(source.size) * min(0.98, max(0.0, Double(clampedMs) / 3_600_000.0)))
+        // 优先通过尾块 PTS 估算真实总时长计算 TS 字节偏移，再对齐 188 字节边界（随后由 PES PTS 精确校准）
+        let durationMs = Double(resolveEstimatedDurationMs() ?? 3_600_000)
+        let ratio = min(0.98, max(0.0, Double(clampedMs) / max(1_000.0, durationMs)))
+        let approxByte = Int64(Double(source.size) * ratio)
         tsOffset = (approxByte / 188) * 188
         currentPosMs = clampedMs
         adtsBasePosMs = clampedMs
@@ -365,6 +368,53 @@ private final class MpegTsAdtsPcmReader: NSObject, IosNativePcmReader {
             eof = true
         }
         return !adtsBuffer.isEmpty
+    }
+
+    private func resolveEstimatedDurationMs() -> Int64? {
+        if let cached = estimatedDurationMs {
+            return cached
+        }
+        guard let basePts = firstPtsMs, source.size >= 188 * 4 else {
+            return nil
+        }
+        let tailWindow = Int64(188 * 512)
+        let start = ((max(0, source.size - tailWindow)) / 188) * 188
+        let len = Int(min(tailWindow, source.size - start))
+        guard len >= 188, let raw = source.readAt(position: start, maxBytes: Int32(len)) else {
+            return nil
+        }
+        let bytes = [UInt8](raw)
+        var lastPts: Int64?
+        var i = 0
+        while i + 188 <= bytes.count {
+            if bytes[i] != 0x47 {
+                i += 1
+                continue
+            }
+            let pusi = (bytes[i + 1] & 0x40) != 0
+            let afc = (bytes[i + 3] >> 4) & 0x03
+            var pos = i + 4
+            if afc == 2 || afc == 3 {
+                let adaptLen = Int(bytes[pos])
+                pos += 1 + adaptLen
+            }
+            let end = i + 188
+            if pusi, (afc == 1 || afc == 3), pos + 14 <= end,
+               bytes[pos] == 0x00, bytes[pos + 1] == 0x00, bytes[pos + 2] == 0x01,
+               (bytes[pos + 7] & 0x80) != 0 {
+                let pts = parsePtsMs(bytes, offset: pos + 9)
+                if pts >= basePts {
+                    lastPts = pts
+                }
+            }
+            i += 188
+        }
+        guard let endPts = lastPts, endPts - basePts > 1_000 else {
+            return nil
+        }
+        let duration = endPts - basePts
+        estimatedDurationMs = duration
+        return duration
     }
 
     private func parsePtsMs(_ bytes: [UInt8], offset: Int) -> Int64 {

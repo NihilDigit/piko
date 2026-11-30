@@ -101,34 +101,54 @@ private class IosBridgedPcmReader(
     private val native: IosNativePcmReader,
 ) : AiSubtitlePcmReader {
     private val mutex = Mutex()
-    private var closed = false
+    @Volatile
+    private var closeRequested = false
+    private var nativeClosed = false
+
+    private fun closeNativeLocked() {
+        if (nativeClosed) return
+        nativeClosed = true
+        runCatching { native.close() }
+    }
 
     override suspend fun seekTo(positionMs: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!closed) {
+            try {
+                if (closeRequested || nativeClosed) return@withLock
                 native.seekTo(positionMs.coerceAtLeast(0L))
+            } finally {
+                if (closeRequested) closeNativeLocked()
             }
         }
     }
 
     override suspend fun readFrame(): AiSubtitlePcmFrame? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (closed) return@withLock null
-            val frame = native.readFrame() ?: return@withLock null
-            val len = frame.data.length.toInt()
-            if (len <= 0) return@withLock null
-            val bytes = ByteArray(len)
-            val src = frame.data.bytes ?: return@withLock null
-            bytes.usePinned { pinned ->
-                memcpy(pinned.addressOf(0), src, frame.data.length)
+            try {
+                if (closeRequested || nativeClosed) return@withLock null
+                val frame = native.readFrame() ?: return@withLock null
+                val len = frame.data.length.toInt()
+                if (len <= 0) return@withLock null
+                val bytes = ByteArray(len)
+                val src = frame.data.bytes ?: return@withLock null
+                bytes.usePinned { pinned ->
+                    memcpy(pinned.addressOf(0), src, frame.data.length)
+                }
+                AiSubtitlePcmFrame(positionMs = frame.positionMs, pcm = bytes)
+            } finally {
+                if (closeRequested) closeNativeLocked()
             }
-            AiSubtitlePcmFrame(positionMs = frame.positionMs, pcm = bytes)
         }
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
-        native.close()
+        closeRequested = true
+        if (mutex.tryLock()) {
+            try {
+                closeNativeLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
     }
 }

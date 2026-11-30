@@ -522,19 +522,26 @@ class DesktopPikoPlatform(
     override fun ListScrollbar(state: LazyGridState, modifier: Modifier) =
         dev.piko.desktop.ListScrollbar(state, modifier)
 
+    private val synthPermits = java.util.concurrent.Semaphore(4)
+
     override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
-        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16(frequencyHz, durationMs)
+        if (!synthPermits.tryAcquire()) return
         Thread(
             {
-                runCatching {
-                    val format = javax.sound.sampled.AudioFormat(44100f, 16, 1, true, false)
-                    javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
-                        line.open(format)
-                        line.start()
-                        line.write(pcm, 0, pcm.size)
-                        line.drain()
-                        line.stop()
+                try {
+                    runCatching {
+                        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached(frequencyHz, durationMs)
+                        val format = javax.sound.sampled.AudioFormat(44100f, 16, 1, true, false)
+                        javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                            line.open(format)
+                            line.start()
+                            line.write(pcm, 0, pcm.size)
+                            line.drain()
+                            line.stop()
+                        }
                     }
+                } finally {
+                    synthPermits.release()
                 }
             },
             "piko-shine-on-synth",

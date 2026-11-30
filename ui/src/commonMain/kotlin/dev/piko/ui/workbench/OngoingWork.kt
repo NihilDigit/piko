@@ -320,6 +320,9 @@ private fun SwipeToCloseTabContainer(
                                         )
                                     }
                                     latestOnClose()
+                                    // 若关闭被并发状态拦截导致卡片未被移除，短暂等待后将其弹回原位，避免在网格中留下透明空洞
+                                    kotlinx.coroutines.delay(180L)
+                                    offsetX.animateTo(0f, animationSpec = spatialSpec)
                                 } finally {
                                     dismissing = false
                                 }

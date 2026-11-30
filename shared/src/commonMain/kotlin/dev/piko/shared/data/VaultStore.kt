@@ -749,8 +749,8 @@ class VaultStore(
     suspend fun read(folderId: String, listing: List<FileStat>): Result<List<VaultEntry>> = operation {
         runSuspendCatching {
             pendingEntries(folderId)?.let { return@runSuspendCatching it }
-            // 目录中既无在途乐观改动、无本地已提交基线、也无任何 .piko-vault-* 清单文件时，胜出清单必为空，无需阻塞首屏等待全账号缓存加载完毕
-            if (listing.none(::looksLikeManifest) && folderId !in lastCommittedByFolder.value) {
+            // 缓存加载完毕后，若目录中既无在途乐观改动、无本地已提交基线、也无任何 .piko-vault-* 清单文件，胜出清单必为空
+            if (cacheLoaded.isCompleted && listing.none(::looksLikeManifest) && folderId !in lastCommittedByFolder.value) {
                 known.update { it + (folderId to emptyList()) }
                 return@runSuspendCatching emptyList()
             }

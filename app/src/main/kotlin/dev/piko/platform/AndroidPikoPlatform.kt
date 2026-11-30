@@ -402,41 +402,45 @@ class AndroidPikoPlatform(
         }
     }
 
+    private val synthPermits = java.util.concurrent.Semaphore(4)
+
     override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
-        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16(frequencyHz, durationMs)
+        if (!synthPermits.tryAcquire()) return
         Thread(
             {
                 var track: android.media.AudioTrack? = null
-                runCatching {
-                    val sampleRate = 44100
-                    val minBuf = android.media.AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        android.media.AudioFormat.CHANNEL_OUT_MONO,
-                        android.media.AudioFormat.ENCODING_PCM_16BIT,
-                    ).coerceAtLeast(4096)
-                    val audioTrack = android.media.AudioTrack.Builder()
-                        .setAudioAttributes(
-                            android.media.AudioAttributes.Builder()
-                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build(),
-                        )
-                        .setAudioFormat(
-                            android.media.AudioFormat.Builder()
-                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(sampleRate)
-                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                                .build(),
-                        )
-                        .setTransferMode(android.media.AudioTrack.MODE_STREAM)
-                        .setBufferSizeInBytes(minBuf)
-                        .build()
-                    track = audioTrack
-                    audioTrack.play()
-                    audioTrack.write(pcm, 0, pcm.size)
-                    audioTrack.stop()
+                try {
+                    runCatching {
+                        val sampleRate = 44100
+                        val clampedMs = durationMs.coerceIn(200, 4000)
+                        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached(frequencyHz, clampedMs, sampleRate)
+                        val audioTrack = android.media.AudioTrack.Builder()
+                            .setAudioAttributes(
+                                android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build(),
+                            )
+                            .setAudioFormat(
+                                android.media.AudioFormat.Builder()
+                                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(sampleRate)
+                                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                    .build(),
+                            )
+                            .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                            .setBufferSizeInBytes(pcm.size)
+                            .build()
+                        track = audioTrack
+                        audioTrack.write(pcm, 0, pcm.size)
+                        audioTrack.play()
+                        Thread.sleep(clampedMs.toLong() + 120L)
+                        audioTrack.stop()
+                    }
+                } finally {
+                    runCatching { track?.release() }
+                    synthPermits.release()
                 }
-                runCatching { track?.release() }
             },
             "piko-shine-on-synth",
         ).apply {

@@ -236,7 +236,7 @@ internal fun ClipFeedTopBar(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (closeAsLeadingBack && onClose != null) {
+        if (closeAsLeadingBack) {
             ChromeIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 label = tr("关闭信息流", "Close feed", "フィードを閉じる", "피드 닫기", "關閉資訊流"),

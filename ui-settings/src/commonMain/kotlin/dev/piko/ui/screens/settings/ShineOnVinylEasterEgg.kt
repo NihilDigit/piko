@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,10 +71,13 @@ import dev.piko.shared.i18n.tr
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.resources.Res
 import dev.piko.ui.resources.wywh_emblem
+import dev.piko.ui.theme.LocalPikoMotion
+import dev.piko.ui.theme.LocalWindowVisible
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
@@ -157,7 +161,8 @@ private data class SoundRipple(
 @Composable
 internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
     val platform = LocalPikoPlatform.current
-    val reducedMotion = platform.motionScale.reduced
+    val reducedMotion = LocalPikoMotion.current.reduced
+    val windowVisible = LocalWindowVisible.current
     val scope = rememberCoroutineScope()
 
     platform.FullscreenDialog(
@@ -190,8 +195,10 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
             }
             platform.playSynthTone(note.frequencyHz, durationMs = toneDuration)
 
-            ripples.add(SoundRipple(nextRippleId++, note.tint, elapsedSec))
-            if (ripples.size > 10) ripples.removeAt(0)
+            if (!reducedMotion) {
+                ripples.add(SoundRipple(nextRippleId++, note.tint, elapsedSec))
+                if (ripples.size > 10) ripples.removeAt(0)
+            }
 
             scope.launch {
                 pulseEnergy.snapTo(1f)
@@ -208,7 +215,9 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                 val firstTime = !resonated
                 resonated = true
                 sequenceProgress = 0
-                ripples.add(SoundRipple(nextRippleId++, Color(0xFFF5D88E), elapsedSec, boost = true))
+                if (!reducedMotion) {
+                    ripples.add(SoundRipple(nextRippleId++, Color(0xFFF5D88E), elapsedSec, boost = true))
+                }
                 scope.launch {
                     resonanceEnergy.snapTo(1f)
                     resonanceEnergy.animateTo(0.42f, tween(if (reducedMotion) 0 else 1800, easing = FastOutSlowInEasing))
@@ -236,17 +245,25 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
             focusRequester.requestFocus()
         }
 
-        LaunchedEffect(reducedMotion) {
-            if (reducedMotion) return@LaunchedEffect
-            var lastNanos = 0L
+        LaunchedEffect(reducedMotion, windowVisible) {
+            if (reducedMotion || !windowVisible) {
+                if (reducedMotion && ripples.isNotEmpty()) ripples.clear()
+                return@LaunchedEffect
+            }
             while (true) {
-                withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
-                        val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        elapsedSec += dt
-                        ripples.removeAll { elapsedSec - it.createdAtSec > 2.2f }
+                if (ripples.isEmpty()) {
+                    snapshotFlow { ripples.isNotEmpty() }.first { it }
+                }
+                var lastNanos = 0L
+                while (ripples.isNotEmpty()) {
+                    withFrameNanos { frameNanos ->
+                        if (lastNanos != 0L) {
+                            val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                            elapsedSec += dt
+                            ripples.removeAll { elapsedSec - it.createdAtSec > 2.2f }
+                        }
+                        lastNanos = frameNanos
                     }
-                    lastNanos = frameNanos
                 }
             }
         }
@@ -300,7 +317,7 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                         .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val emblemDp = min(maxWidth, maxHeight).coerceIn(220.dp, 380.dp) * 0.90f
+                    val emblemDp = min(maxWidth, maxHeight).coerceAtMost(380.dp) * 0.90f
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
@@ -431,7 +448,7 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                             enter = fadeIn(tween(if (reducedMotion) 0 else 1200, delayMillis = 1600, easing = FastOutSlowInEasing)),
                         ) {
                             Text(
-                                text = "Shine On You Crazy Diamond (Pts. 1-9)——Pink Floyd",
+                                text = "Shine On You Crazy Diamond (Pts. 1-9) — Pink Floyd",
                                 color = Color.White.copy(alpha = 0.46f),
                                 fontSize = 11.sp,
                                 letterSpacing = 0.6.sp,

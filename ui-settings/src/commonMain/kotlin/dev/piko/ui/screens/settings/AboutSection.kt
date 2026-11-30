@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,15 +30,21 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -220,6 +227,7 @@ private suspend fun exportLogs(platform: PikoPlatform): Boolean {
 /**
  * 版本、更新状态（含内嵌波浪进度条与实时遥测）与两个外部链接放在一张卡片里。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AboutCard(
     version: String,
@@ -478,16 +486,25 @@ private fun AboutCard(
                     Text(tr("频道", "Channel", "チャンネル", "채널", "頻道"), maxLines = 1)
                 }
 
-                FilledTonalIconButton(
-                    onClick = onOpenRepository,
-                    colors = iconActionColors,
-                    modifier = Modifier.size(40.dp),
+                val repoLabel = stringResource(Res.string.text_source_code)
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+                    tooltip = { PlainTooltip { Text(repoLabel) } },
+                    state = rememberTooltipState(),
                 ) {
-                    Icon(
-                        PikoBrandIcons.GitHub,
-                        contentDescription = stringResource(Res.string.text_source_code),
-                        modifier = Modifier.size(20.dp),
-                    )
+                    FilledTonalIconButton(
+                        onClick = onOpenRepository,
+                        colors = iconActionColors,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .then(if (isEInk) Modifier.border(1.dp, colors.outline, CircleShape) else Modifier),
+                    ) {
+                        Icon(
+                            PikoBrandIcons.GitHub,
+                            contentDescription = repoLabel,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

@@ -18,10 +18,13 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,33 +171,38 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(hideInRecents, appLockEnabled) {
                 appSecurity.applyWindowSecurity(this@MainActivity)
             }
+            var hasUnlockedOnce by remember { mutableStateOf(!isLocked) }
             LaunchedEffect(isLocked) {
                 if (!isLocked) {
+                    hasUnlockedOnce = true
                     pendingLockedIntent?.let { deferred ->
                         pendingLockedIntent = null
                         handleIntentNow(deferred)
                     }
                 }
             }
-            if (isLocked) {
-                CompositionLocalProvider(LocalPikoPlatform provides app.platform) {
-                    PikoTheme(appearance = appearance) {
-                        AppLockOverlay(
-                            activity = this@MainActivity,
-                            appSecurity = appSecurity,
-                        )
+            Box(Modifier.fillMaxSize()) {
+                if (hasUnlockedOnce || !isLocked) {
+                    PikoApp(
+                        onLanguageChanged = ::applyLanguage,
+                        services = app.services,
+                        platform = app.platform,
+                        appearance = appearance,
+                        videoPlayer = videoPlayer,
+                    )
+                    AskForNotificationsOnFirstWork(app.services)
+                    if (isHeightCompact()) HideStatusBarWhileShort()
+                }
+                if (isLocked) {
+                    CompositionLocalProvider(LocalPikoPlatform provides app.platform) {
+                        PikoTheme(appearance = appearance) {
+                            AppLockOverlay(
+                                activity = this@MainActivity,
+                                appSecurity = appSecurity,
+                            )
+                        }
                     }
                 }
-            } else {
-                PikoApp(
-                    onLanguageChanged = ::applyLanguage,
-                    services = app.services,
-                    platform = app.platform,
-                    appearance = appearance,
-                    videoPlayer = videoPlayer,
-                )
-                AskForNotificationsOnFirstWork(app.services)
-                if (isHeightCompact()) HideStatusBarWhileShort()
             }
         }
     }
@@ -406,6 +414,11 @@ private fun AppLockOverlay(
 
     fun requestUnlock() {
         errorText = null
+        if (!appSecurity.canUseDeviceLock()) {
+            // 设备锁屏密码已被用户在系统设置中关闭，自动停用应用锁避免永久锁死（覆盖 API 30+ BiometricPrompt 异步报错路径）
+            appSecurity.setAppLockEnabled(false)
+            return
+        }
         val handled = appSecurity.promptBiometricUnlock(
             activity = activity,
             onSuccess = { errorText = null },
@@ -439,8 +452,15 @@ private fun AppLockOverlay(
         requestUnlock()
     }
 
+    BackHandler(enabled = true) {}
+
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(

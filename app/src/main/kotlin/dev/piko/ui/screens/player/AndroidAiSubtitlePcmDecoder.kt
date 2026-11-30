@@ -49,7 +49,17 @@ private class AndroidAiSubtitlePcmReader(
     private var dropBeforeMs = 0L
     private var inputEof = false
     private var outputEof = false
-    private var closed = false
+    @Volatile
+    private var closeRequested = false
+    private var nativeClosed = false
+
+    private fun closeNativeLocked() {
+        if (nativeClosed) return
+        nativeClosed = true
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+        runCatching { extractor.release() }
+    }
 
     init {
         var openedCodec: MediaCodec? = null
@@ -97,20 +107,25 @@ private class AndroidAiSubtitlePcmReader(
 
     override suspend fun seekTo(positionMs: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (closed) return@withLock
-            pendingFrames.clear()
-            resampler.reset()
-            inputEof = false
-            outputEof = false
-            extractor.seekTo(positionMs.coerceAtLeast(0L) * 1_000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            codec.flush()
-            dropBeforeMs = positionMs.coerceAtLeast(0L)
+            try {
+                if (closeRequested || nativeClosed) return@withLock
+                pendingFrames.clear()
+                resampler.reset()
+                inputEof = false
+                outputEof = false
+                extractor.seekTo(positionMs.coerceAtLeast(0L) * 1_000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                codec.flush()
+                dropBeforeMs = positionMs.coerceAtLeast(0L)
+            } finally {
+                if (closeRequested) closeNativeLocked()
+            }
         }
     }
 
     override suspend fun readFrame(): AiSubtitlePcmFrame? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (closed) return@withLock null
+            try {
+                if (closeRequested || nativeClosed) return@withLock null
             while (true) {
                 while (pendingFrames.isEmpty() && !outputEof) {
                     if (!inputEof) {
@@ -195,15 +210,21 @@ private class AndroidAiSubtitlePcmReader(
             }
             @Suppress("UNREACHABLE_CODE")
             null
+            } finally {
+                if (closeRequested) closeNativeLocked()
+            }
         }
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
-        runCatching { codec.stop() }
-        runCatching { codec.release() }
-        runCatching { extractor.release() }
+        closeRequested = true
+        if (mutex.tryLock()) {
+            try {
+                closeNativeLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
     }
 
     private companion object {

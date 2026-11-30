@@ -22,17 +22,22 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -177,7 +182,7 @@ fun LoginScreen(
     val appLanguage by preferences.appLanguageFlow.collectAsState(initialSnapshot.appLanguage)
     var showProxyDialog by remember { mutableStateOf(false) }
     val allowWelcome = onCancel == null && state.reauthContext == null
-    val splitWide = allowWelcome && currentWidthClass() != WidthClass.Compact
+    val splitWide = allowWelcome && currentWidthClass() == WidthClass.Expanded
     var showWelcome by remember(allowWelcome) {
         mutableStateOf(allowWelcome && state.browserAuth is BrowserAuthState.Idle)
     }
@@ -224,7 +229,15 @@ fun LoginScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (windowCaption == null) Modifier.safeDrawingPadding() else Modifier)
+                    .then(
+                        if (windowCaption == null) {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -276,15 +289,16 @@ fun LoginScreen(
                 }
             }
 
+            val bodyInsetModifier = if (windowCaption == null) Modifier.navigationBarsPadding() else Modifier
             if (splitWide) {
                 LoginWideSplitContent(
                     state = state,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().then(bodyInsetModifier),
                 )
             } else {
                 AnimatedContent(
                     targetState = showWelcome,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().then(bodyInsetModifier),
                     transitionSpec = {
                         val forward = !targetState
                         val slideIn = slideInHorizontally(expressive.defaultSpatialSpec()) { w -> if (forward) w / 6 else -w / 6 }
@@ -387,8 +401,8 @@ private fun LoginWideSplitContent(
         ) {
             val gap = 48.dp
             val totalW = maxWidth
-            val stageW = ((totalW - gap) * 0.50f).coerceAtLeast(280.dp)
-            val formW = (totalW - stageW - gap).coerceAtLeast(280.dp)
+            val stageW = ((totalW - gap) * 0.50f).coerceAtLeast(0.dp)
+            val formW = (totalW - stageW - gap).coerceAtLeast(0.dp)
             val centerShiftDp = (totalW - stageW) / 2f
 
             // 左侧品牌舞台：直接悬浮于主画布之上，无底色卡片

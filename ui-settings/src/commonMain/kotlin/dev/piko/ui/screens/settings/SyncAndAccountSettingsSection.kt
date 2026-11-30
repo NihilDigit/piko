@@ -59,7 +59,8 @@ internal fun hasDataSectionMatches(searchQuery: String): Boolean {
     val matchWebDav = isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
     val matchPrivacy = platform.appSecurity != null && match(
         "应用锁", "App lock", "锁屏", "screen off", "隐藏", "最近任务", "隐私", "安全",
-        "privacy", "security", "biometric", "アプリロック", "画面オフ", "앱 잠금", "應用程式鎖",
+        "privacy", "security", "biometric", "lock", "Hide in recents", "screenshot", "防截屏",
+        "アプリロック", "画面オフ", "プライバシー", "앱 잠금", "최근 앱 숨기기", "應用程式鎖",
     )
     return matchSyncSettings || matchSyncHistory || matchArchivePw || matchEncSync || matchWebDav || matchPrivacy
 }
