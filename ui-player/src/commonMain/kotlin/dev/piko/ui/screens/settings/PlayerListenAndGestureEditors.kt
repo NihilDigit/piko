@@ -603,6 +603,21 @@ internal fun GestureCustomizationEditor(
                 )
             }
         }
+        DependentRow(visible = g.doubleTapSeekEnabled || g.swipeSeekEnabled) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.Tune,
+                title = tr(
+                    "快进时显示底部进度条",
+                    "Show progress bar while seeking",
+                    "シーク時に下部シークバーを表示",
+                    "탐색 시 하단 진행 막대 표시",
+                    "快轉時顯示底部進度條",
+                ),
+                supporting = null,
+                checked = g.showProgressBarOnSeek,
+                onCheckedChange = { enabled -> onUpdate { p -> p.updateGestures { it.copy(showProgressBarOnSeek = enabled) } } },
+            )
+        }
     }
 
     // 2. 倍速手势

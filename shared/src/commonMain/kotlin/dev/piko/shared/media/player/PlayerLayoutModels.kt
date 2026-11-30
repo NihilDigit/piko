@@ -514,6 +514,7 @@ data class PlayerGestureConfig(
     val swipeSeekSensitivity: SwipeSeekSensitivity = SwipeSeekSensitivity.Standard,
     val swipeSeekCancelZone: Boolean = true,
     val doubleTapZoneFraction: Float = DEFAULT_DOUBLE_TAP_ZONE_FRACTION,
+    val showProgressBarOnSeek: Boolean = true,
 ) {
     fun sanitize(): PlayerGestureConfig = sanitizePlayerGestureConfig(this)
 

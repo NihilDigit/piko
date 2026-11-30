@@ -372,7 +372,8 @@ fun MobilePlayerControls(
     } else {
         loadingSpeedText
     }
-    val bottomBarVisible = (chromeVisible || seekPreviewMillis != null) && !modalOverlayOpen && !speedController.active
+    val showBarForSeek = seekPreviewMillis != null && layoutPrefs.gestures.showProgressBarOnSeek
+    val bottomBarVisible = (chromeVisible || showBarForSeek) && !modalOverlayOpen && !speedController.active
     val showCenterCluster = transportInCenter && chromeVisible && !ui.isBoosting && errorMessage == null
     val centerUnblocked = errorMessage == null && !modalOverlayOpen &&
         activeSeekGesture == null && activeEpisodeSwipe == null && !speedController.active
