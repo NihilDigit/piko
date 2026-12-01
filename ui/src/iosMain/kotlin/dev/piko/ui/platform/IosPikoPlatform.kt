@@ -660,7 +660,7 @@ class IosPikoPlatform(
         dispatch_async(dispatch_get_main_queue()) {
             if (cancelled) return@dispatch_async
             runCatching {
-                IosHostBridge.activatePlaybackAudioSession()
+                IosHostBridge.configurePlaybackAudioSession(TAG)
                 activeSynthPlayers.removeAll { !it.playing }
                 while (activeSynthPlayers.size >= 6) {
                     activeSynthPlayers.removeAt(0).stop()
