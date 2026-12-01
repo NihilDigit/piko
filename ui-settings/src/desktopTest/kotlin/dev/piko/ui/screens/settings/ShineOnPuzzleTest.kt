@@ -1,5 +1,6 @@
 package dev.piko.ui.screens.settings
 
+import dev.piko.ui.audio.wrapPcm16MonoAsWav
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -76,5 +77,19 @@ class ShineOnPuzzleTest {
         }
         val triggeredLines = SHINE_ON_SCORE.mapNotNull { it.lyricLineIndex }
         assertEquals(listOf(1, 2, 3, 4), triggeredLines)
+    }
+
+    @Test
+    fun wrapPcm16MonoAsWavProducesValidRiffHeaderAndPayload() {
+        val pcm = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val wav = wrapPcm16MonoAsWav(pcm, sampleRate = 44100)
+        assertEquals(48, wav.size)
+        assertEquals("RIFF", wav.copyOfRange(0, 4).decodeToString())
+        assertEquals("WAVE", wav.copyOfRange(8, 12).decodeToString())
+        assertEquals("fmt ", wav.copyOfRange(12, 16).decodeToString())
+        assertEquals("data", wav.copyOfRange(36, 40).decodeToString())
+        assertEquals(40, (wav[4].toInt() and 0xFF) or ((wav[5].toInt() and 0xFF) shl 8))
+        assertEquals(4, (wav[40].toInt() and 0xFF) or ((wav[41].toInt() and 0xFF) shl 8))
+        assertEquals(pcm.toList(), wav.copyOfRange(44, 48).toList())
     }
 }

@@ -551,6 +551,50 @@ class DesktopPikoPlatform(
         }
     }
 
+    override fun playSynthPcm16(pcm: ByteArray, sampleRate: Int): () -> Unit {
+        if (pcm.isEmpty()) return {}
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lineRef = java.util.concurrent.atomic.AtomicReference<javax.sound.sampled.SourceDataLine?>(null)
+        Thread(
+            {
+                runCatching {
+                    if (cancelled.get()) return@runCatching
+                    val format = javax.sound.sampled.AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
+                    javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                        lineRef.set(line)
+                        if (cancelled.get()) return@use
+                        line.open(format, 8192)
+                        if (cancelled.get()) return@use
+                        line.start()
+                        var offset = 0
+                        val chunkSize = 4096
+                        while (offset < pcm.size && !cancelled.get()) {
+                            val len = minOf(chunkSize, pcm.size - offset)
+                            line.write(pcm, offset, len)
+                            offset += len
+                        }
+                        if (!cancelled.get()) line.drain() else line.flush()
+                        line.stop()
+                    }
+                }
+                lineRef.set(null)
+            },
+            "piko-shine-on-score",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+        return {
+            cancelled.set(true)
+            runCatching {
+                lineRef.get()?.let {
+                    it.stop()
+                    it.flush()
+                }
+            }
+        }
+    }
+
     private class MediampPreviewBackend(val inner: MediampPlaybackBackend, private val dispose: () -> Unit) : PreviewBackend, PlaybackBackend by inner {
         private var released = false
         override fun release() {

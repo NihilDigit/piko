@@ -32,6 +32,8 @@ import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.upload.importIosUploadDocument
 import dev.piko.shared.upload.importIosUploadFolder
 import dev.piko.ui.adaptive.FormFactor
+import dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached
+import dev.piko.ui.audio.wrapPcm16MonoAsWav
 import dev.piko.ui.i18n.syncPlatformResourceLocale
 import dev.piko.ui.ios.IosHostBridge
 import dev.piko.ui.screens.clips.BackdropBlurKernel
@@ -66,6 +68,7 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
+import platform.AVFAudio.AVAudioPlayer
 import platform.AVFoundation.AVAssetImageGenerator
 import platform.AVFoundation.AVURLAsset
 import platform.CoreGraphics.CGBitmapContextCreate
@@ -83,11 +86,13 @@ import platform.CoreGraphics.kCGBitmapByteOrder32Little
 import platform.CoreMedia.CMTimeMake
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSBundle
+import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSFileSystemSize
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.create
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
@@ -636,6 +641,51 @@ class IosPikoPlatform(
             ordered.addAll(seen.values.sortedBy { it.lowercase() })
             cachedSubtitleFonts = ordered
             ordered
+        }
+    }
+
+    private val activeSynthPlayers = mutableListOf<AVAudioPlayer>()
+
+    override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
+        val sampleRate = 44100
+        val pcm = synthesizeShineOnTonePcm16Cached(frequencyHz, durationMs, sampleRate)
+        playSynthPcm16(pcm, sampleRate)
+    }
+
+    override fun playSynthPcm16(pcm: ByteArray, sampleRate: Int): () -> Unit {
+        if (pcm.isEmpty()) return {}
+        val wav = wrapPcm16MonoAsWav(pcm, sampleRate)
+        var cancelled = false
+        var startedPlayer: AVAudioPlayer? = null
+        dispatch_async(dispatch_get_main_queue()) {
+            if (cancelled) return@dispatch_async
+            runCatching {
+                IosHostBridge.activatePlaybackAudioSession()
+                activeSynthPlayers.removeAll { !it.playing }
+                while (activeSynthPlayers.size >= 6) {
+                    activeSynthPlayers.removeAt(0).stop()
+                }
+                val nsData = wav.usePinned { pinned ->
+                    NSData.create(bytes = pinned.addressOf(0), length = wav.size.toULong())
+                }
+                val player = AVAudioPlayer(data = nsData, error = null)
+                startedPlayer = player
+                activeSynthPlayers.add(player)
+                player.prepareToPlay()
+                player.play()
+            }.onFailure { err ->
+                PikoLog.w(TAG, "Failed to play synth audio on iOS", err)
+            }
+        }
+        return {
+            dispatch_async(dispatch_get_main_queue()) {
+                cancelled = true
+                startedPlayer?.let { player ->
+                    runCatching { player.stop() }
+                    activeSynthPlayers.remove(player)
+                }
+                startedPlayer = null
+            }
         }
     }
 

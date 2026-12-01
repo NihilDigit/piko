@@ -1,10 +1,12 @@
 package dev.piko.ui.screens.settings
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,18 +16,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import dev.piko.shared.i18n.tr
+import dev.piko.ui.audio.SynthScoreNote
+import dev.piko.ui.audio.synthesizeShineOnScorePcm16
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.resources.Res
 import dev.piko.ui.resources.wywh_emblem
@@ -78,9 +90,12 @@ import dev.piko.ui.theme.LocalWindowVisible
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 
 /**
@@ -169,44 +184,93 @@ internal data class ShineOnScoreNote(
 )
 
 /**
- * 《Shine On You Crazy Diamond (Part IV, 08:44)》原曲 G 小调主歌真实旋律：
- * - "Remember when you were young,"  : G3 - D4 - C4 - D4 - F4 - C4 - D4 (Gm)
- * - "You shone like the sun."        : B♭3 - B♭3 - C4 - D♭4 - D4 (F# -> B♭)
- * - "Shine on,"                      : G4 - G4 (E♭)
- * - "You crazy diamond."             : F4 - E♭4 - D4 - F4 - E♭4 - D4 - C4 (E♭/D -> Cm7 -> B♭ -> F)
+ * 《Shine On You Crazy Diamond (Part IV, 08:44)》原曲 12/8 拍 G 小调主歌真实演唱音高（G3–G4，高音八度记谱法）：
+ * - Line 1 (0.00s): "Remember when you were young,"  — G3 - D4 - C4 - D4 - F4 - C4 - D4 (Gm)
+ * - Line 2 (5.65s): "You shone like the sun."        — B♭3 - B♭3 - C4 - D♭4 - D4 (F# -> B♭)
+ * - Line 3 (9.78s): "Shine on,"                      — G4 - G4 (E♭ -> E♭/D)
+ * - Line 4 (11.96s): "You crazy diamond."            — F4 - E♭4 - D4 - F4 - E♭4 - D4 - C4 (Cm7 -> B♭ -> F)
  */
 internal val SHINE_ON_SCORE: List<ShineOnScoreNote> = listOf(
-    // Line 1: "Remember when you were young,"
-    ShineOnScoreNote(timeMs = 0L, durationMs = 340, frequencyHz = 196.00f, staffStep = 6f, hasFlat = false, tint = COLOR_WATER, lyricLineIndex = 1),
-    ShineOnScoreNote(timeMs = 220L, durationMs = 340, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
-    ShineOnScoreNote(timeMs = 440L, durationMs = 340, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
-    ShineOnScoreNote(timeMs = 660L, durationMs = 920, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
-    ShineOnScoreNote(timeMs = 1520L, durationMs = 340, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
-    ShineOnScoreNote(timeMs = 1740L, durationMs = 300, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
-    ShineOnScoreNote(timeMs = 1960L, durationMs = 1350, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    // Line 1: "Remember when you were young," (0.00s .. 3.21s)
+    ShineOnScoreNote(timeMs = 0L, durationMs = 220, frequencyHz = 196.00f, staffStep = 6f, hasFlat = false, tint = COLOR_WATER, lyricLineIndex = 1),
+    ShineOnScoreNote(timeMs = 217L, durationMs = 220, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 435L, durationMs = 230, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 652L, durationMs = 830, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 1522L, durationMs = 230, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 1739L, durationMs = 200, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 1957L, durationMs = 1250, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
 
-    // Line 2: "You shone like the sun."
-    ShineOnScoreNote(timeMs = 4200L, durationMs = 340, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE, lyricLineIndex = 2),
-    ShineOnScoreNote(timeMs = 4420L, durationMs = 520, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE),
-    ShineOnScoreNote(timeMs = 4860L, durationMs = 500, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
-    ShineOnScoreNote(timeMs = 5300L, durationMs = 500, frequencyHz = 277.18f, staffStep = 2f, hasFlat = true, tint = COLOR_FIRE),
-    ShineOnScoreNote(timeMs = 5740L, durationMs = 1300, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    // Line 2: "You shone like the sun." (5.65s .. 8.36s)
+    ShineOnScoreNote(timeMs = 5652L, durationMs = 220, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE, lyricLineIndex = 2),
+    ShineOnScoreNote(timeMs = 5870L, durationMs = 435, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE),
+    ShineOnScoreNote(timeMs = 6304L, durationMs = 420, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 6739L, durationMs = 420, frequencyHz = 277.18f, staffStep = 2f, hasFlat = true, tint = COLOR_FIRE),
+    ShineOnScoreNote(timeMs = 7174L, durationMs = 1250, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
 
-    // Line 3: "Shine on,"
-    ShineOnScoreNote(timeMs = 8200L, durationMs = 1300, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD, lyricLineIndex = 3),
-    ShineOnScoreNote(timeMs = 9500L, durationMs = 880, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD),
+    // Line 3: "Shine on," (9.78s .. 11.88s)
+    ShineOnScoreNote(timeMs = 9783L, durationMs = 1220, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD, lyricLineIndex = 3),
+    ShineOnScoreNote(timeMs = 11087L, durationMs = 800, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD),
 
-    // Line 4: "You crazy diamond."
-    ShineOnScoreNote(timeMs = 10380L, durationMs = 360, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND, lyricLineIndex = 4),
-    ShineOnScoreNote(timeMs = 10820L, durationMs = 2200, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
-    ShineOnScoreNote(timeMs = 13000L, durationMs = 450, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
-    ShineOnScoreNote(timeMs = 13440L, durationMs = 500, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
-    ShineOnScoreNote(timeMs = 13880L, durationMs = 280, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
-    ShineOnScoreNote(timeMs = 14100L, durationMs = 260, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
-    ShineOnScoreNote(timeMs = 14320L, durationMs = 1600, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_GOLD),
+    // Line 4: "You crazy diamond." (11.96s .. 17.20s)
+    ShineOnScoreNote(timeMs = 11957L, durationMs = 300, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND, lyricLineIndex = 4),
+    ShineOnScoreNote(timeMs = 12391L, durationMs = 2150, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
+    ShineOnScoreNote(timeMs = 14565L, durationMs = 380, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 15000L, durationMs = 435, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 15435L, durationMs = 210, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
+    ShineOnScoreNote(timeMs = 15652L, durationMs = 210, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 15870L, durationMs = 1550, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_GOLD),
 )
 
-private const val PERFORMANCE_TOTAL_MS = 16_200L
+private const val PERFORMANCE_TOTAL_MS = 17_800L
+
+private data class AlbumPlatformLink(
+    val label: () -> String,
+    val url: String,
+)
+
+private val WYWH_ALBUM_LINKS: List<AlbumPlatformLink> = listOf(
+    AlbumPlatformLink({ "Apple Music" }, "https://music.apple.com/album/wish-you-were-here/1065973975"),
+    AlbumPlatformLink({ "Spotify" }, "https://open.spotify.com/album/0bCAjiUamIFqKJsekOYuRw"),
+    AlbumPlatformLink({ "YouTube Music" }, "https://music.youtube.com/playlist?list=OLAK5uy_mzowhqljIOba8BVGEmVkeaWeL2S_bO4bw"),
+    AlbumPlatformLink(
+        { tr("网易云音乐", "NetEase Cloud", "網易雲音楽", "NetEase Cloud", "網易雲音樂") },
+        "https://music.163.com/#/album?id=428486",
+    ),
+    AlbumPlatformLink(
+        { tr("QQ 音乐", "QQ Music", "QQ Music", "QQ Music", "QQ 音樂") },
+        "https://y.qq.com/n/ryqq/albumDetail/004Ic2OV3CHYwx",
+    ),
+)
+
+/**
+ * 原曲演唱八度（G3–G4）主旋律 + 极轻的柔和风琴衬底（仅作和声色彩，不抢主旋律）。
+ */
+private fun buildPerformanceSynthNotes(): List<SynthScoreNote> = buildList {
+    for (note in SHINE_ON_SCORE) {
+        add(
+            SynthScoreNote(
+                startMs = note.timeMs,
+                durationMs = (note.durationMs + 160).coerceAtMost(2400),
+                frequencyHz = note.frequencyHz,
+                gain = 0.96f,
+                isPad = false,
+            ),
+        )
+    }
+    fun addPadChord(startMs: Long, durMs: Int, vararg freqs: Float) {
+        for (f in freqs) {
+            add(SynthScoreNote(startMs = startMs, durationMs = durMs, frequencyHz = f, gain = 0.24f, isPad = true))
+        }
+    }
+    addPadChord(0L, 4550, 98.00f, 146.83f) // Gm (G2, D3)
+    addPadChord(4570L, 2600, 92.50f, 138.59f) // F# (F#2, C#3)
+    addPadChord(7174L, 2600, 116.54f, 174.61f) // Bb (Bb2, F3)
+    addPadChord(9783L, 1320, 155.56f, 233.08f) // Eb (Eb3, Bb3)
+    addPadChord(11087L, 1320, 146.83f, 233.08f) // Eb/D (D3, Bb3)
+    addPadChord(12391L, 1320, 130.81f, 196.00f) // Cm7 (C3, G3)
+    addPadChord(13700L, 1320, 116.54f, 196.00f) // Eb/Bb (Bb2, G3)
+    addPadChord(15000L, 2650, 174.61f, 220.00f) // F (F3, A3)
+}
 
 /** Syd's Theme 正确的四音符目标顺序始终为 B♭3 (0) -> F4 (1) -> G3 (2) -> E4 (3)。 */
 internal val SYDS_THEME_TARGET_ORDER: List<Int> = listOf(0, 1, 2, 3)
@@ -265,10 +329,11 @@ private data class SoundRipple(
  * Pink Floyd《Wish You Were Here》(1975) 全屏彩蛋。
  *
  * 顶部仅留一个关闭键；中央呈现原版 1975 黑色封套上的 George Hardie 四元素机械握手圆标。
- * 每次打开会随机打乱四个音符的解谜顺序，只有按顺序按下对应的四个音符攒满进度条后才会解锁：
- * 解锁后同步演奏《Shine On You Crazy Diamond》对应旋律、逐句浮现四句致敬歌词，
- * 并在下方直接展示与演奏实时同步的动态滚动五线谱。
+ * 底部五线谱每次打开会随机打乱四个音符的排布位置，按 Syd's Theme（B♭ - F - G - E）依次点亮攒满进度条后解锁：
+ * 解锁后同步演奏《Shine On You Crazy Diamond》主歌旋律、逐句浮现四句致敬歌词，
+ * 并在下方展示与演奏实时同步的动态滚动五线谱；演奏结束后进度条与五线谱淡出，呈现专辑平台链接。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
     val platform = LocalPikoPlatform.current
@@ -288,9 +353,9 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
         var sequenceProgress by remember { mutableIntStateOf(0) }
         var resonated by remember { mutableStateOf(false) }
         var revealedLines by remember { mutableIntStateOf(0) }
+        var activeLyricLine by remember { mutableIntStateOf(0) }
         var activeNoteId by remember { mutableIntStateOf(-1) }
         var activeTint by remember { mutableStateOf(SYDS_THEME_NOTES[0].tint) }
-        var playbackRun by remember { mutableIntStateOf(0) }
         var performanceTimeMs by remember { mutableLongStateOf(0L) }
         var performanceFinished by remember { mutableStateOf(false) }
 
@@ -314,19 +379,26 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
         }
 
         fun playNote(note: ShineOnNote) {
+            // 演奏进行中屏蔽单音叠加，避免打断或干扰主旋律
+            if (resonated && !performanceFinished) return
             activeNoteId = note.id
-            val toneDuration = when (note.id) {
-                0 -> 2600
-                1 -> 2200
-                2 -> 2000
-                else -> 2800
+            val outcome = if (!resonated) advancePuzzleProgress(sequenceProgress, note.id) else null
+            // 解谜最后一音缩短延音，避免 E4 余音与随后开场的 Gm 主歌叠在一起发乱
+            val toneDuration = if (outcome?.solved == true) {
+                1000
+            } else {
+                when (note.id) {
+                    0 -> 2200
+                    1 -> 1900
+                    2 -> 1800
+                    else -> 2200
+                }
             }
             platform.playSynthTone(note.frequencyHz, durationMs = toneDuration)
             emitPulse(note.tint)
 
-            if (resonated) return
+            if (outcome == null) return
 
-            val outcome = advancePuzzleProgress(sequenceProgress, note.id)
             sequenceProgress = outcome.nextProgress
             val targetFill = (outcome.nextProgress.toFloat() / SYDS_THEME_TARGET_ORDER.size).coerceIn(0f, 1f)
             scope.launch {
@@ -345,7 +417,6 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                 resonated = true
                 performanceFinished = false
                 performanceTimeMs = 0L
-                playbackRun++
                 emitPulse(COLOR_GOLD, boost = true)
                 scope.launch {
                     resonanceEnergy.snapTo(1f)
@@ -358,44 +429,57 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
             focusRequester.requestFocus()
         }
 
-        // 解锁后驱动曲子演奏、歌词浮现与底部动态五线谱的时间轴
-        LaunchedEffect(resonated, playbackRun) {
-            if (!resonated || playbackRun <= 0) return@LaunchedEffect
+        // 解锁后单缓冲混音演奏、逐句高亮歌词与底部动态五线谱共享同一时钟；
+        // 正常播完保留尾音自然收尾，仅在弹窗关闭取消时立即停音
+        LaunchedEffect(resonated) {
+            if (!resonated) return@LaunchedEffect
             performanceFinished = false
             performanceTimeMs = 0L
-            // 留出 420ms 缓冲让解谜最后一音自然过渡到主歌第一拍
-            delay(420L)
-
-            val noteJob = launch {
-                var lastTimeMs = 0L
-                for (note in SHINE_ON_SCORE) {
-                    val waitMs = (note.timeMs - lastTimeMs).coerceAtLeast(0L)
-                    if (waitMs > 0L) delay(waitMs)
-                    lastTimeMs = note.timeMs
-                    note.lyricLineIndex?.let { lineIdx ->
-                        if (revealedLines < lineIdx) revealedLines = lineIdx
-                    }
-                    platform.playSynthTone(note.frequencyHz, durationMs = note.durationMs)
-                    emitPulse(note.tint, boost = note.lyricLineIndex != null)
-                }
-                if (revealedLines < SYDS_THEME_NOTES.size) revealedLines = SYDS_THEME_NOTES.size
+            activeLyricLine = 0
+            // 后台线程预混整段复音 PCM（主旋律 + 双声部和声 + Gm→F#→Bb→Eb→Cm7→F 和弦铺底），
+            // 同时自然留出解谜最后一音的余韵缓冲
+            val pcm = withContext(Dispatchers.Default) {
+                synthesizeShineOnScorePcm16(
+                    notes = buildPerformanceSynthNotes(),
+                    totalDurationMs = PERFORMANCE_TOTAL_MS,
+                )
             }
+            // 留足余韵让解谜最后一音 E4 自然收尾，再切入 Gm 主歌第一拍
+            delay(1050L)
 
-            if (reducedMotion) {
-                revealedLines = SYDS_THEME_NOTES.size
-                noteJob.join()
-                performanceTimeMs = PERFORMANCE_TOTAL_MS
-                performanceFinished = true
-            } else {
-                var startNanos = 0L
-                while (performanceTimeMs < PERFORMANCE_TOTAL_MS) {
-                    withFrameNanos { frameNanos ->
-                        if (startNanos == 0L) startNanos = frameNanos
-                        performanceTimeMs = ((frameNanos - startNanos) / 1_000_000L).coerceAtMost(PERFORMANCE_TOTAL_MS)
+            val stopAudio = platform.playSynthPcm16(pcm)
+            try {
+                if (reducedMotion) {
+                    revealedLines = SYDS_THEME_NOTES.size
+                    activeLyricLine = SYDS_THEME_NOTES.size
+                    delay(PERFORMANCE_TOTAL_MS)
+                    performanceTimeMs = PERFORMANCE_TOTAL_MS
+                    performanceFinished = true
+                } else {
+                    var startNanos = 0L
+                    var nextNoteIdx = 0
+                    while (performanceTimeMs < PERFORMANCE_TOTAL_MS) {
+                        withFrameNanos { frameNanos ->
+                            if (startNanos == 0L) startNanos = frameNanos
+                            val nowMs = ((frameNanos - startNanos) / 1_000_000L).coerceAtMost(PERFORMANCE_TOTAL_MS)
+                            performanceTimeMs = nowMs
+                            while (nextNoteIdx < SHINE_ON_SCORE.size && SHINE_ON_SCORE[nextNoteIdx].timeMs <= nowMs) {
+                                val note = SHINE_ON_SCORE[nextNoteIdx]
+                                note.lyricLineIndex?.let { lineIdx ->
+                                    activeLyricLine = lineIdx
+                                    if (revealedLines < lineIdx) revealedLines = lineIdx
+                                }
+                                emitPulse(note.tint, boost = note.lyricLineIndex != null)
+                                nextNoteIdx++
+                            }
+                        }
                     }
+                    if (revealedLines < SYDS_THEME_NOTES.size) revealedLines = SYDS_THEME_NOTES.size
+                    performanceFinished = true
                 }
-                noteJob.join()
-                performanceFinished = true
+            } catch (cancel: CancellationException) {
+                stopAudio()
+                throw cancel
             }
         }
 
@@ -568,94 +652,178 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                 ) {
                     SYDS_THEME_NOTES.forEachIndexed { idx, note ->
                         val visible = resonated && idx < revealedLines
+                        val isCurrentLine = resonated && !performanceFinished && activeLyricLine == idx + 1
                         val isFinalPair = idx >= 2
                         Box(
-                            modifier = Modifier.height(if (isFinalPair) 24.dp else 21.dp),
+                            modifier = Modifier.heightIn(min = if (isFinalPair) 24.dp else 21.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = visible,
-                                enter = fadeIn(tween(if (reducedMotion) 0 else 850, easing = FastOutSlowInEasing)) +
-                                    slideInVertically(tween(if (reducedMotion) 0 else 800, easing = FastOutSlowInEasing)) { it / 3 },
+                                enter = fadeIn(tween(if (reducedMotion) 0 else 280, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(tween(if (reducedMotion) 0 else 300, easing = FastOutSlowInEasing)) { it / 3 },
                             ) {
                                 Text(
                                     text = note.lyricLine,
-                                    color = if (isFinalPair) Color(0xFFF6E4BE) else Color.White.copy(alpha = 0.80f),
+                                    color = when {
+                                        isCurrentLine -> Color(0xFFFFF1CE)
+                                        isFinalPair -> Color(0xFFF6E4BE).copy(alpha = if (performanceFinished) 0.92f else 0.72f)
+                                        else -> Color.White.copy(alpha = if (performanceFinished) 0.78f else 0.56f)
+                                    },
                                     fontSize = if (isFinalPair) 17.sp else 15.sp,
                                     fontFamily = FontFamily.Serif,
                                     fontStyle = FontStyle.Italic,
-                                    fontWeight = if (isFinalPair) FontWeight.Medium else FontWeight.Normal,
+                                    fontWeight = if (isCurrentLine || isFinalPair) FontWeight.Medium else FontWeight.Normal,
                                     letterSpacing = 0.4.sp,
                                     textAlign = TextAlign.Center,
                                 )
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.height(16.dp), contentAlignment = Alignment.Center) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = resonated && revealedLines >= SYDS_THEME_NOTES.size,
-                            enter = fadeIn(tween(if (reducedMotion) 0 else 1200, delayMillis = 900, easing = FastOutSlowInEasing)),
-                        ) {
-                            Text(
-                                text = "Shine On You Crazy Diamond (Pts. 1-9) — Pink Floyd",
-                                color = Color.White.copy(alpha = 0.46f),
-                                fontSize = 11.sp,
-                                letterSpacing = 0.6.sp,
-                                fontFamily = FontFamily.Serif,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
                 }
 
-                // 底部：未解锁时为解谜进度条 + 四音符交互五线谱；解锁后直接切换为同步演奏的动态五线谱
-                Column(
+                // 底部固定高度舞台：
+                // - 解谜中：充能进度条 + 打乱的四音符五线谱
+                // - 演奏中：金色满格进度条 + 动态滚动五线谱
+                // - 演奏结束后：进度条与五线谱共同淡出，仅呈现专辑外链卡片
+                val bottomStage = when {
+                    !resonated -> 0
+                    !performanceFinished -> 1
+                    else -> 2
+                }
+                Crossfade(
+                    targetState = bottomStage,
+                    animationSpec = tween(if (reducedMotion) 0 else 700, easing = FastOutSlowInEasing),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 420.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PuzzleProgressBar(
-                        progress = if (resonated) 1f else progressFill.value,
-                        tint = if (resonated) COLOR_GOLD else activeTint,
-                        wrongFlash = wrongFlash.value,
-                        resonated = resonated,
-                        modifier = Modifier
-                            .fillMaxWidth(0.68f)
-                            .height(8.dp),
-                    )
-
-                    if (!resonated) {
-                        val lockedNoteIds = remember(sequenceProgress) {
-                            SYDS_THEME_TARGET_ORDER.take(sequenceProgress).toSet()
+                        .widthIn(max = 520.dp)
+                        .heightIn(min = 122.dp),
+                ) { stage ->
+                    when (stage) {
+                        0 -> {
+                            val lockedNoteIds = remember(sequenceProgress) {
+                                SYDS_THEME_TARGET_ORDER.take(sequenceProgress).toSet()
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(122.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                            ) {
+                                PuzzleProgressBar(
+                                    progress = progressFill.value,
+                                    tint = activeTint,
+                                    wrongFlash = wrongFlash.value,
+                                    resonated = false,
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.68f)
+                                        .height(8.dp),
+                                )
+                                PuzzleStaffNotesBar(
+                                    notes = displayNotes,
+                                    activeNoteId = activeNoteId,
+                                    pulse = pulseEnergy.value,
+                                    lockedNoteIds = lockedNoteIds,
+                                    onPlayNote = ::playNote,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 360.dp)
+                                        .height(94.dp),
+                                )
+                            }
                         }
-                        PuzzleStaffNotesBar(
-                            notes = displayNotes,
-                            activeNoteId = activeNoteId,
-                            pulse = pulseEnergy.value,
-                            lockedNoteIds = lockedNoteIds,
-                            onPlayNote = ::playNote,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .height(94.dp),
-                        )
-                    } else {
-                        DynamicPerformanceStaff(
-                            score = SHINE_ON_SCORE,
-                            currentTimeMs = performanceTimeMs,
-                            onTapReplay = {
-                                if (performanceFinished) {
-                                    playbackRun++
+                        1 -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(122.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                            ) {
+                                PuzzleProgressBar(
+                                    progress = 1f,
+                                    tint = COLOR_GOLD,
+                                    wrongFlash = 0f,
+                                    resonated = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.68f)
+                                        .height(8.dp),
+                                )
+                                DynamicPerformanceStaff(
+                                    score = SHINE_ON_SCORE,
+                                    currentTimeMs = performanceTimeMs,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 420.dp)
+                                        .height(104.dp),
+                                )
+                            }
+                        }
+                        else -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 122.dp)
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Album,
+                                        contentDescription = null,
+                                        tint = COLOR_GOLD.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Wish You Were Here (1975) — Pink Floyd",
+                                        color = Color(0xFFF6E4BE).copy(alpha = 0.88f),
+                                        fontSize = 13.sp,
+                                        letterSpacing = 0.5.sp,
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.Medium,
+                                    )
                                 }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(104.dp),
-                        )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    WYWH_ALBUM_LINKS.forEach { link ->
+                                        val label = link.label()
+                                        Surface(
+                                            onClick = { platform.openUrl(link.url) },
+                                            shape = CircleShape,
+                                            color = COLOR_GOLD.copy(alpha = 0.10f),
+                                            border = BorderStroke(1.dp, COLOR_GOLD.copy(alpha = 0.36f)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    color = Color(0xFFF6E4BE),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                                    contentDescription = label,
+                                                    tint = COLOR_GOLD.copy(alpha = 0.80f),
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -818,20 +986,15 @@ private fun PuzzleStaffNotesBar(
 /**
  * 解锁后的动态滚动五线谱：
  * 高音谱号 + 实时金色演奏指针 + 随旋律从右向左滑过的真实音高音符（含下加线与降号），
- * 经过指针时同步绽放光晕。演奏完毕后轻点可重播。
+ * 经过指针时同步绽放光晕。
  */
 @Composable
 private fun DynamicPerformanceStaff(
     score: List<ShineOnScoreNote>,
     currentTimeMs: Long,
-    onTapReplay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(
-        modifier = modifier.pointerInput(Unit) {
-            detectTapGestures { onTapReplay() }
-        },
-    ) {
+    Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val staffTop = h * 0.20f

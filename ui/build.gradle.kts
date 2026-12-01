@@ -5,7 +5,11 @@ plugins {
 val enableAndroid: Boolean = providers.gradleProperty("piko.enableAndroid").map { it.toBoolean() }.orNull
     ?: providers.gradleProperty("piko.desktopOnly").map { !it.toBoolean() }.orNull
     ?: (
-        providers.environmentVariable("CI").orNull.equals("true", ignoreCase = true) ||
+        (
+            providers.environmentVariable("CI").orNull.equals("true", ignoreCase = true) &&
+                (!providers.environmentVariable("ANDROID_HOME").orNull.isNullOrBlank() ||
+                    !providers.environmentVariable("ANDROID_SDK_ROOT").orNull.isNullOrBlank())
+        ) ||
             providers.gradleProperty("android.injected.invoked.from.ide").orNull.equals("true", ignoreCase = true) ||
             gradle.startParameter.taskNames.any {
                 it.startsWith(":app:") || it == ":app" ||

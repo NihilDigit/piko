@@ -253,6 +253,11 @@ interface PikoPlatform {
      * 异步播放一段纯波形合成的泛音（用于彩蛋交互）；不支持或无音频设备的平台为空实现。
      */
     fun playSynthTone(frequencyHz: Float, durationMs: Int = 2200) = Unit
+
+    /**
+     * 异步播放一整段已混音的 16-bit 小端单声道 PCM 音频，返回可随时中止播放的取消回调。
+     */
+    fun playSynthPcm16(pcm: ByteArray, sampleRate: Int = 44100): () -> Unit = {}
 }
 
 /** 播放器全屏状态栏的电池与网络快照，由各平台实现经 [PikoPlatform.observeSystemStatus] 推送。 */
