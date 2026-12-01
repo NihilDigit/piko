@@ -22,6 +22,10 @@
 
 <p align="center">Telegram 소식 채널 <a href="https://t.me/piko_dev">@piko_dev</a> ｜ <a href="https://t.me/+mTkqVFyYnjszMjA1">채팅방</a></p>
 
+<p align="center">
+<a href="https://trendshift.io/repositories/263280?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/263280/daily?language=Kotlin" alt="NihilDigit/piko | Trendshift" width="250" height="55"/></a>
+</p>
+
 ## 워크스페이스
 
 대규모 폴더 탐색과 멀티태스킹을 위해 설계되었으며 데스크톱과 모바일 모두에서 일관된 쾌적함을 제공합니다. 다중 탭, 폴더 고정, 로컬 폴더 마운트를 지원합니다.

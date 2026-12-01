@@ -22,6 +22,10 @@
 
 <p align="center">Telegram Channel <a href="https://t.me/piko_dev">@piko_dev</a> | <a href="https://t.me/+mTkqVFyYnjszMjA1">Chat Group</a></p>
 
+<p align="center">
+<a href="https://trendshift.io/repositories/263280?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/263280/daily?language=Kotlin" alt="NihilDigit/piko | Trendshift" width="250" height="55"/></a>
+</p>
+
 ## Workspace
 
 Built for large directories and multitasking with a consistent, responsive experience across desktop and mobile, supporting tabs, pinned folders, and local folder mounting.

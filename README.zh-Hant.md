@@ -22,6 +22,10 @@
 
 <p align="center">Telegram 更新頻道 <a href="https://t.me/piko_dev">@piko_dev</a> ｜ <a href="https://t.me/+mTkqVFyYnjszMjA1">交流群</a></p>
 
+<p align="center">
+<a href="https://trendshift.io/repositories/263280?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/263280/daily?language=Kotlin" alt="NihilDigit/piko | Trendshift" width="250" height="55"/></a>
+</p>
+
 ## 工作區
 
 面向大目錄瀏覽與多工整理，在桌面端與行動端均保持一致的流暢體驗，支援多分頁、釘選資料夾與本機資料夾掛載。
