@@ -87,7 +87,7 @@ class StoredPikoPreferencesTest {
         assertEquals(PlayerGestureDefaults.PLAYBACK_AUTO_HEIGHT, prefs.playbackMaxHeightFlow.first())
         assertNull(prefs.downloadMaxHeightFlow.first())
         assertEquals(10, prefs.playerSeekStepSecondsFlow.first())
-        assertEquals(2f, prefs.playerBoostSpeedFlow.first())
+        assertEquals(2.5f, prefs.playerBoostSpeedFlow.first())
         assertEquals(ProxySetting(), prefs.proxySettingFlow.first())
         assertEquals(0L, prefs.getPlaybackPosition("file"))
         assertEquals("LIST", prefs.driveViewModeFlow.first())

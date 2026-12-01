@@ -939,43 +939,55 @@ class InstantSheetState private constructor(
         fun locateFolderId(): String =
             resolvedFolders.entries.filter { it.key.isNotEmpty() && '/' !in it.key }.singleOrNull()?.value ?: target.id
         return try {
+            fun formatStreamSummary(foldersScanned: Int, filesCollected: Int, filesSaved: Int, currentFolderName: String?): String = buildString {
+                if (filesSaved > 0) {
+                    append(
+                        tr(
+                            "已保存 $filesSaved 项，已扫描 $foldersScanned 个目录，发现 $filesCollected 项",
+                            "Saved ${enCount(filesSaved, "item", "items")}, scanned ${enCount(foldersScanned, "folder", "folders")}, found ${enCount(filesCollected, "item", "items")}",
+                            "$filesSaved 項目を保存済み、$foldersScanned フォルダーをスキャン、$filesCollected 項目を検出",
+                            "${filesSaved}개 항목 저장됨, 폴더 ${foldersScanned}개 스캔, ${filesCollected}개 항목 발견",
+                            "已儲存 $filesSaved 項，已掃描 $foldersScanned 個目錄，發現 $filesCollected 項",
+                        ),
+                    )
+                } else {
+                    append(
+                        tr(
+                            "已扫描 $foldersScanned 个目录，发现 $filesCollected 项",
+                            "Scanned ${enCount(foldersScanned, "folder", "folders")}, found ${enCount(filesCollected, "item", "items")}",
+                            "$foldersScanned フォルダーをスキャン、$filesCollected 項目を検出",
+                            "폴더 ${foldersScanned}개 스캔, ${filesCollected}개 항목 발견",
+                            "已掃描 $foldersScanned 個目錄，發現 $filesCollected 項",
+                        ),
+                    )
+                }
+                val currentName = currentFolderName?.takeIf { it.isNotBlank() }
+                if (currentName != null && currentName != title) {
+                    append("（")
+                    append(currentName)
+                    append("）")
+                }
+            }
             val streamResult = browser.streamSelectedForVault(
                 onProgress = { progress ->
                     if (attemptId != null) {
-                        val currentName = progress.currentFolderName.takeIf { it.isNotBlank() }
-                        val scanSummary = buildString {
-                            append(
-                                tr(
-                                    "已扫描 ${progress.foldersScanned} 个目录，读取 ${progress.filesCollected} 项",
-                                    "Scanned ${enCount(progress.foldersScanned, "folder", "folders")}, read ${enCount(progress.filesCollected, "item", "items")}",
-                                    "${progress.foldersScanned} フォルダーをスキャン、${progress.filesCollected} 項目を読み込み",
-                                    "폴더 ${progress.foldersScanned}개 스캔, ${progress.filesCollected}개 항목 읽음",
-                                    "已掃描 ${progress.foldersScanned} 個目錄，讀取 ${progress.filesCollected} 項",
-                                ),
-                            )
-                            if (currentName != null && currentName != title) {
-                                append("（")
-                                append(currentName)
-                                append("）")
-                            }
-                        }
                         val hasSavedAny = progress.filesSaved > 0
                         saveRecords.updateAttemptProgress(
                             id = attemptId,
                             account = account,
                             done = progress.filesSaved,
-                            total = if (hasSavedAny) maxOf(progress.filesCollected, progress.filesSaved) else 0,
+                            // 边扫边存时最终总数未知，保持不确定进度条，避免随扫描发现更多文件而倒退拉长
+                            total = 0,
                             status = if (hasSavedAny) {
                                 tr("正在以引用保存", "Saving as references", "参照として保存中", "참조로 저장 중", "正在以引用儲存")
                             } else {
                                 tr("正在扫描分享目录", "Scanning shared folders", "共有フォルダーをスキャン中", "공유 폴더 스캔 중", "正在掃描分享目錄")
                             },
-                            detail = scanSummary,
+                            detail = formatStreamSummary(progress.foldersScanned, progress.filesCollected, progress.filesSaved, progress.currentFolderName),
                         )
                     }
                 },
             ) { batch ->
-                val batchTotal = maxOf(createdIds.size + batch.size, browser.vaultProgress?.filesCollected ?: 0)
                 val ledger = driveRepo.vaultLedger
                 val ids = if (ledger != null) {
                     val outcome = ledger.importTree(
@@ -989,13 +1001,15 @@ class InstantSheetState private constructor(
                         knownMetaLookup = driveRepo.knownVaultMetaLookupFor(batch),
                     ).getOrThrow()
                     if (attemptId != null) {
+                        val vp = browser.vaultProgress
+                        val savedNow = createdIds.size + outcome.confirmedByPath.size
                         saveRecords.updateAttemptProgress(
                             id = attemptId,
                             account = account,
-                            done = createdIds.size + outcome.confirmedByPath.size,
-                            total = batchTotal,
+                            done = savedNow,
+                            total = 0,
                             status = tr("正在以引用保存", "Saving as references", "参照として保存中", "참조로 저장 중", "正在以引用儲存"),
-                            detail = null,
+                            detail = vp?.let { formatStreamSummary(it.foldersScanned, it.filesCollected, savedNow, it.currentFolderName) },
                         )
                     }
                     if (driveRepo.currentAccount == account && outcome.touchedFolders.isNotEmpty()) {
@@ -1020,13 +1034,15 @@ class InstantSheetState private constructor(
                         },
                         onProgress = { batchDone, _, status, detail ->
                             if (attemptId != null) {
+                                val vp = browser.vaultProgress
+                                val savedNow = createdIds.size + batchDone.coerceAtMost(batch.size)
                                 saveRecords.updateAttemptProgress(
                                     id = attemptId,
                                     account = account,
-                                    done = createdIds.size + batchDone.coerceAtMost(batch.size),
-                                    total = batchTotal,
+                                    done = savedNow,
+                                    total = 0,
                                     status = status,
-                                    detail = detail,
+                                    detail = detail ?: vp?.let { formatStreamSummary(it.foldersScanned, it.filesCollected, savedNow, it.currentFolderName) },
                                 )
                             }
                         },

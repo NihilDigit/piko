@@ -10,7 +10,7 @@ import kotlin.math.tanh
 
 private val synthCacheLock = PikoLock()
 private val synthCache = LinkedHashMap<Long, ByteArray>()
-private const val MAX_SYNTH_CACHE_ENTRIES = 8
+private const val MAX_SYNTH_CACHE_ENTRIES = 24
 
 /**
  * 带线程安全内存缓存的 [synthesizeShineOnTonePcm16]，避免在重复点击四音符时重复执行十万级浮点合成。

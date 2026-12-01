@@ -54,7 +54,7 @@ class MemoryPreferences : PikoUserPreferences {
     override suspend fun setDownloadMaxHeight(height: Int?) { downloadMaxHeightFlow.value = height }
     override val playerSeekStepSecondsFlow: Flow<Int> = MutableStateFlow(10)
     override suspend fun setPlayerSeekStepSeconds(seconds: Int) = Unit
-    override val playerBoostSpeedFlow: Flow<Float> = MutableStateFlow(2f)
+    override val playerBoostSpeedFlow: Flow<Float> = MutableStateFlow(PlayerGestureDefaults.BOOST_SPEED)
     override suspend fun setPlayerBoostSpeed(speed: Float) = Unit
     override val clipAutoExtendFlow = MutableStateFlow(true)
     override suspend fun setClipAutoExtend(enabled: Boolean) { clipAutoExtendFlow.value = enabled }

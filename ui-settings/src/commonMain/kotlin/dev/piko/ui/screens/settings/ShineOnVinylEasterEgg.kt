@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.key.Key
@@ -88,7 +90,7 @@ import org.jetbrains.compose.resources.painterResource
  * - G3  (G弦空弦) -> 右下（水 / 碧海浪花）
  * - E4  (E弦空弦) -> 左下（土 / 金黄沙漠）
  *
- * [staffSlot] 表示音符在五线谱上的相对垂直槽位（0f 为最顶线，4f 为最底线），直观呈现“低-高-更低-高”轮廓。
+ * [staffSlot] 表示音符在解谜五线谱上的相对垂直槽位（0f 为最顶线，4f 为最底线），直观呈现“低-高-更低-高”轮廓。
  */
 private data class ShineOnNote(
     val id: Int,
@@ -101,13 +103,19 @@ private data class ShineOnNote(
     val lyricLine: String,
 )
 
+private val COLOR_FIRE = Color(0xFFE86F82)
+private val COLOR_WIND = Color(0xFF70ACE0)
+private val COLOR_WATER = Color(0xFF3CA688)
+private val COLOR_EARTH = Color(0xFFF0B436)
+private val COLOR_GOLD = Color(0xFFF5D88E)
+
 private val SYDS_THEME_NOTES = listOf(
     ShineOnNote(
         id = 0,
         label = "B♭",
         hasFlat = true,
         frequencyHz = 233.08f,
-        tint = Color(0xFFE86F82),
+        tint = COLOR_FIRE,
         startAngleDeg = -180f,
         staffSlot = 3.0f,
         lyricLine = "Remember when you were young,",
@@ -117,7 +125,7 @@ private val SYDS_THEME_NOTES = listOf(
         label = "F",
         hasFlat = false,
         frequencyHz = 349.23f,
-        tint = Color(0xFF70ACE0),
+        tint = COLOR_WIND,
         startAngleDeg = -90f,
         staffSlot = 0.7f,
         lyricLine = "You shone like the sun.",
@@ -127,7 +135,7 @@ private val SYDS_THEME_NOTES = listOf(
         label = "G",
         hasFlat = false,
         frequencyHz = 196.00f,
-        tint = Color(0xFF3CA688),
+        tint = COLOR_WATER,
         startAngleDeg = 0f,
         staffSlot = 3.85f,
         lyricLine = "Shine on,",
@@ -137,12 +145,114 @@ private val SYDS_THEME_NOTES = listOf(
         label = "E",
         hasFlat = false,
         frequencyHz = 329.63f,
-        tint = Color(0xFFF0B436),
+        tint = COLOR_EARTH,
         startAngleDeg = 90f,
         staffSlot = 1.25f,
         lyricLine = "You crazy diamond.",
     ),
 )
+
+/**
+ * 动态演奏谱面中的一个音符（采用高音八度记谱法，与吉他/男高音谱表一致：发声在原曲演唱八度 G3–G4，
+ * 谱面落在高音谱表五线内 G4–G5）。
+ * [staffStep] 为高音谱号下的自然音级步数（-1f = G5 上加间，0f = F5 最顶线，1f = E5，2f = D5，
+ * 3f = C5，4f = B4，5f = A4，6f = G4）。
+ */
+internal data class ShineOnScoreNote(
+    val timeMs: Long,
+    val durationMs: Int,
+    val frequencyHz: Float,
+    val staffStep: Float,
+    val hasFlat: Boolean,
+    val tint: Color,
+    val lyricLineIndex: Int? = null,
+)
+
+/**
+ * 《Shine On You Crazy Diamond (Part IV, 08:44)》原曲 G 小调主歌真实旋律：
+ * - "Remember when you were young,"  : G3 - D4 - C4 - D4 - F4 - C4 - D4 (Gm)
+ * - "You shone like the sun."        : B♭3 - B♭3 - C4 - D♭4 - D4 (F# -> B♭)
+ * - "Shine on,"                      : G4 - G4 (E♭)
+ * - "You crazy diamond."             : F4 - E♭4 - D4 - F4 - E♭4 - D4 - C4 (E♭/D -> Cm7 -> B♭ -> F)
+ */
+internal val SHINE_ON_SCORE: List<ShineOnScoreNote> = listOf(
+    // Line 1: "Remember when you were young,"
+    ShineOnScoreNote(timeMs = 0L, durationMs = 340, frequencyHz = 196.00f, staffStep = 6f, hasFlat = false, tint = COLOR_WATER, lyricLineIndex = 1),
+    ShineOnScoreNote(timeMs = 220L, durationMs = 340, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 440L, durationMs = 340, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 660L, durationMs = 920, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 1520L, durationMs = 340, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 1740L, durationMs = 300, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 1960L, durationMs = 1350, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+
+    // Line 2: "You shone like the sun."
+    ShineOnScoreNote(timeMs = 4200L, durationMs = 340, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE, lyricLineIndex = 2),
+    ShineOnScoreNote(timeMs = 4420L, durationMs = 520, frequencyHz = 233.08f, staffStep = 4f, hasFlat = true, tint = COLOR_FIRE),
+    ShineOnScoreNote(timeMs = 4860L, durationMs = 500, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 5300L, durationMs = 500, frequencyHz = 277.18f, staffStep = 2f, hasFlat = true, tint = COLOR_FIRE),
+    ShineOnScoreNote(timeMs = 5740L, durationMs = 1300, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+
+    // Line 3: "Shine on,"
+    ShineOnScoreNote(timeMs = 8200L, durationMs = 1300, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD, lyricLineIndex = 3),
+    ShineOnScoreNote(timeMs = 9500L, durationMs = 880, frequencyHz = 392.00f, staffStep = -1f, hasFlat = false, tint = COLOR_GOLD),
+
+    // Line 4: "You crazy diamond."
+    ShineOnScoreNote(timeMs = 10380L, durationMs = 360, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND, lyricLineIndex = 4),
+    ShineOnScoreNote(timeMs = 10820L, durationMs = 2200, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
+    ShineOnScoreNote(timeMs = 13000L, durationMs = 450, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 13440L, durationMs = 500, frequencyHz = 349.23f, staffStep = 0f, hasFlat = false, tint = COLOR_WIND),
+    ShineOnScoreNote(timeMs = 13880L, durationMs = 280, frequencyHz = 311.13f, staffStep = 1f, hasFlat = true, tint = COLOR_EARTH),
+    ShineOnScoreNote(timeMs = 14100L, durationMs = 260, frequencyHz = 293.66f, staffStep = 2f, hasFlat = false, tint = COLOR_GOLD),
+    ShineOnScoreNote(timeMs = 14320L, durationMs = 1600, frequencyHz = 261.63f, staffStep = 3f, hasFlat = false, tint = COLOR_GOLD),
+)
+
+private const val PERFORMANCE_TOTAL_MS = 16_200L
+
+/** Syd's Theme 正确的四音符目标顺序始终为 B♭3 (0) -> F4 (1) -> G3 (2) -> E4 (3)。 */
+internal val SYDS_THEME_TARGET_ORDER: List<Int> = listOf(0, 1, 2, 3)
+
+/** 生成底部五线谱的随机打乱排布，保证不会恰好与 0, 1, 2, 3 相同。 */
+internal fun shuffledPuzzleDisplayOrder(random: kotlin.random.Random = kotlin.random.Random): List<Int> {
+    val indices = SYDS_THEME_TARGET_ORDER.toMutableList()
+    do {
+        indices.shuffle(random)
+    } while (indices == SYDS_THEME_TARGET_ORDER)
+    return indices
+}
+
+internal data class PuzzleStepOutcome(
+    val nextProgress: Int,
+    val matched: Boolean,
+    val solved: Boolean,
+)
+
+/**
+ * 推进 Syd's Theme 四音符解谜进度（目标顺序固定为 B♭ -> F -> G -> E）：
+ * - 命中当前期望音符时进度 +1；
+ * - 按错时若恰好命中起始音 B♭(0) 则回到 1，否则清零。
+ */
+internal fun advancePuzzleProgress(
+    currentProgress: Int,
+    pressedNoteId: Int,
+    targetOrder: List<Int> = SYDS_THEME_TARGET_ORDER,
+): PuzzleStepOutcome {
+    if (targetOrder.isEmpty()) return PuzzleStepOutcome(0, matched = false, solved = false)
+    val expected = targetOrder.getOrNull(currentProgress)
+    if (expected == pressedNoteId) {
+        val next = currentProgress + 1
+        return PuzzleStepOutcome(
+            nextProgress = next,
+            matched = true,
+            solved = next >= targetOrder.size,
+        )
+    }
+    val fallback = if (pressedNoteId == targetOrder.first()) 1 else 0
+    return PuzzleStepOutcome(
+        nextProgress = fallback,
+        matched = false,
+        solved = false,
+    )
+}
 
 private data class SoundRipple(
     val id: Long,
@@ -154,9 +264,10 @@ private data class SoundRipple(
 /**
  * Pink Floyd《Wish You Were Here》(1975) 全屏彩蛋。
  *
- * 顶部仅留一个关闭键；中央呈现原版 1975 黑色封套上的 George Hardie 四元素机械握手圆标，
- * 下方为五线谱高低错落的四个音符（B♭3 - F4 - G3 - E4）。
- * 未按顺序弹完四个音符前不剧透歌名与歌词；依次触发四音符后，四句致敬歌词快速浮现。
+ * 顶部仅留一个关闭键；中央呈现原版 1975 黑色封套上的 George Hardie 四元素机械握手圆标。
+ * 每次打开会随机打乱四个音符的解谜顺序，只有按顺序按下对应的四个音符攒满进度条后才会解锁：
+ * 解锁后同步演奏《Shine On You Crazy Diamond》对应旋律、逐句浮现四句致敬歌词，
+ * 并在下方直接展示与演奏实时同步的动态滚动五线谱。
  */
 @Composable
 internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
@@ -171,6 +282,7 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
         systemBarsVisible = false,
     ) {
         val focusRequester = remember { FocusRequester() }
+        val displayNotes = remember { shuffledPuzzleDisplayOrder().map { SYDS_THEME_NOTES[it] } }
 
         var elapsedSec by remember { mutableFloatStateOf(0f) }
         var sequenceProgress by remember { mutableIntStateOf(0) }
@@ -178,71 +290,113 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
         var revealedLines by remember { mutableIntStateOf(0) }
         var activeNoteId by remember { mutableIntStateOf(-1) }
         var activeTint by remember { mutableStateOf(SYDS_THEME_NOTES[0].tint) }
+        var playbackRun by remember { mutableIntStateOf(0) }
+        var performanceTimeMs by remember { mutableLongStateOf(0L) }
+        var performanceFinished by remember { mutableStateOf(false) }
 
         val pulseEnergy = remember { Animatable(0f) }
         val resonanceEnergy = remember { Animatable(0f) }
+        val progressFill = remember { Animatable(0f) }
+        val wrongFlash = remember { Animatable(0f) }
         val ripples = remember { mutableStateListOf<SoundRipple>() }
         var nextRippleId by remember { mutableLongStateOf(1L) }
 
+        fun emitPulse(tint: Color, boost: Boolean = false) {
+            activeTint = tint
+            if (!reducedMotion) {
+                ripples.add(SoundRipple(nextRippleId++, tint, elapsedSec, boost = boost))
+                if (ripples.size > 12) ripples.removeAt(0)
+            }
+            scope.launch {
+                pulseEnergy.snapTo(if (boost) 1f else 0.85f)
+                pulseEnergy.animateTo(0f, tween(if (reducedMotion) 0 else 820, easing = FastOutSlowInEasing))
+            }
+        }
+
         fun playNote(note: ShineOnNote) {
             activeNoteId = note.id
-            activeTint = note.tint
             val toneDuration = when (note.id) {
-                0 -> 3600
-                1 -> 3000
-                2 -> 2600
-                else -> 3800
+                0 -> 2600
+                1 -> 2200
+                2 -> 2000
+                else -> 2800
             }
             platform.playSynthTone(note.frequencyHz, durationMs = toneDuration)
+            emitPulse(note.tint)
 
-            if (!reducedMotion) {
-                ripples.add(SoundRipple(nextRippleId++, note.tint, elapsedSec))
-                if (ripples.size > 10) ripples.removeAt(0)
-            }
+            if (resonated) return
 
+            val outcome = advancePuzzleProgress(sequenceProgress, note.id)
+            sequenceProgress = outcome.nextProgress
+            val targetFill = (outcome.nextProgress.toFloat() / SYDS_THEME_TARGET_ORDER.size).coerceIn(0f, 1f)
             scope.launch {
-                pulseEnergy.snapTo(1f)
-                pulseEnergy.animateTo(0f, tween(if (reducedMotion) 0 else 900, easing = FastOutSlowInEasing))
+                progressFill.animateTo(
+                    targetValue = targetFill,
+                    animationSpec = tween(if (reducedMotion) 0 else 280, easing = FastOutSlowInEasing),
+                )
             }
-
-            val nextProgress = when {
-                note.id == sequenceProgress -> sequenceProgress + 1
-                note.id == 0 -> 1
-                else -> 0
-            }
-            sequenceProgress = nextProgress
-            if (nextProgress == SYDS_THEME_NOTES.size) {
-                val firstTime = !resonated
-                resonated = true
-                sequenceProgress = 0
-                if (!reducedMotion) {
-                    ripples.add(SoundRipple(nextRippleId++, Color(0xFFF5D88E), elapsedSec, boost = true))
+            if (!outcome.matched) {
+                scope.launch {
+                    wrongFlash.snapTo(1f)
+                    wrongFlash.animateTo(0f, tween(if (reducedMotion) 0 else 420, easing = FastOutSlowInEasing))
                 }
+            }
+            if (outcome.solved) {
+                resonated = true
+                performanceFinished = false
+                performanceTimeMs = 0L
+                playbackRun++
+                emitPulse(COLOR_GOLD, boost = true)
                 scope.launch {
                     resonanceEnergy.snapTo(1f)
-                    resonanceEnergy.animateTo(0.42f, tween(if (reducedMotion) 0 else 1800, easing = FastOutSlowInEasing))
-                }
-                if (firstTime) {
-                    scope.launch {
-                        if (reducedMotion) {
-                            revealedLines = SYDS_THEME_NOTES.size
-                        } else {
-                            // 贴合原曲 Part IV（08:44）真实呼吸节奏：
-                            // Remember when you were young, -> (+2.2s) You shone like the sun. -> (+3.8s 器乐留白) Shine on, -> (+1.25s) You crazy diamond.
-                            val lineDelaysMs = longArrayOf(2200L, 3800L, 1250L, 0L)
-                            for (line in 1..SYDS_THEME_NOTES.size) {
-                                revealedLines = line
-                                val waitMs = lineDelaysMs[line - 1]
-                                if (waitMs > 0L) delay(waitMs)
-                            }
-                        }
-                    }
+                    resonanceEnergy.animateTo(0.45f, tween(if (reducedMotion) 0 else 1800, easing = FastOutSlowInEasing))
                 }
             }
         }
 
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
+        }
+
+        // 解锁后驱动曲子演奏、歌词浮现与底部动态五线谱的时间轴
+        LaunchedEffect(resonated, playbackRun) {
+            if (!resonated || playbackRun <= 0) return@LaunchedEffect
+            performanceFinished = false
+            performanceTimeMs = 0L
+            // 留出 420ms 缓冲让解谜最后一音自然过渡到主歌第一拍
+            delay(420L)
+
+            val noteJob = launch {
+                var lastTimeMs = 0L
+                for (note in SHINE_ON_SCORE) {
+                    val waitMs = (note.timeMs - lastTimeMs).coerceAtLeast(0L)
+                    if (waitMs > 0L) delay(waitMs)
+                    lastTimeMs = note.timeMs
+                    note.lyricLineIndex?.let { lineIdx ->
+                        if (revealedLines < lineIdx) revealedLines = lineIdx
+                    }
+                    platform.playSynthTone(note.frequencyHz, durationMs = note.durationMs)
+                    emitPulse(note.tint, boost = note.lyricLineIndex != null)
+                }
+                if (revealedLines < SYDS_THEME_NOTES.size) revealedLines = SYDS_THEME_NOTES.size
+            }
+
+            if (reducedMotion) {
+                revealedLines = SYDS_THEME_NOTES.size
+                noteJob.join()
+                performanceTimeMs = PERFORMANCE_TOTAL_MS
+                performanceFinished = true
+            } else {
+                var startNanos = 0L
+                while (performanceTimeMs < PERFORMANCE_TOTAL_MS) {
+                    withFrameNanos { frameNanos ->
+                        if (startNanos == 0L) startNanos = frameNanos
+                        performanceTimeMs = ((frameNanos - startNanos) / 1_000_000L).coerceAtMost(PERFORMANCE_TOTAL_MS)
+                    }
+                }
+                noteJob.join()
+                performanceFinished = true
+            }
         }
 
         LaunchedEffect(reducedMotion, windowVisible) {
@@ -282,31 +436,31 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                             true
                         }
                         Key.One, Key.A -> {
-                            playNote(SYDS_THEME_NOTES[0])
+                            playNote(displayNotes[0])
                             true
                         }
                         Key.Two, Key.S -> {
-                            playNote(SYDS_THEME_NOTES[1])
+                            playNote(displayNotes[1])
                             true
                         }
                         Key.Three, Key.D -> {
-                            playNote(SYDS_THEME_NOTES[2])
+                            playNote(displayNotes[2])
                             true
                         }
                         Key.Four, Key.F -> {
-                            playNote(SYDS_THEME_NOTES[3])
+                            playNote(displayNotes[3])
                             true
                         }
                         else -> false
                     }
                 },
         ) {
-            // 主舞台：中央原版四元素机械握手圆标 + 触发后快速浮现的四句歌词 + 底部五线谱四音符
+            // 主舞台：中央四元素机械握手圆标 + 中部歌词与解谜进度条 + 底部解谜/动态演奏五线谱
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .padding(top = 52.dp, bottom = 26.dp, start = 24.dp, end = 24.dp),
+                    .padding(top = 52.dp, bottom = 24.dp, start = 24.dp, end = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -317,12 +471,11 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                         .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val emblemDp = min(maxWidth, maxHeight).coerceAtMost(380.dp) * 0.90f
+                    val emblemDp = min(maxWidth, maxHeight).coerceAtMost(360.dp) * 0.88f
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // 底层环境光晕与扩散声波涟漪
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val center = Offset(size.width * 0.5f, size.height * 0.5f)
                             val r = (emblemDp.toPx() * 0.42f)
@@ -352,7 +505,6 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                             }
                         }
 
-                        // 原版高清四元素机械握手圆标（已去除左上剧透文字，边缘羽化无缝融入深黑底）
                         Image(
                             painter = painterResource(Res.drawable.wywh_emblem),
                             contentDescription = null,
@@ -380,7 +532,6 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                                 },
                         )
 
-                        // 叠加在原图上的柔和象限高光脉冲与共鸣金环
                         Canvas(modifier = Modifier.size(emblemDp)) {
                             val c = Offset(size.width * 0.5f, size.height * 0.5f)
                             val innerR = size.width * (226f / 560f)
@@ -397,7 +548,7 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                             }
                             if (resonated) {
                                 drawCircle(
-                                    color = Color(0xFFF5D88E).copy(alpha = 0.28f + resonanceEnergy.value * 0.35f),
+                                    color = COLOR_GOLD.copy(alpha = 0.28f + resonanceEnergy.value * 0.35f),
                                     radius = size.width * (252f / 560f),
                                     center = c,
                                     style = Stroke(width = 1.6f),
@@ -407,11 +558,11 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                     }
                 }
 
-                // 中部：四句致敬歌词（仅在按顺序弹完四个音符后快速依次浮现，事前不剧透）
+                // 中部：解锁前展示解谜进度条，解锁后同步浮现四句致敬歌词
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -424,12 +575,12 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = visible,
-                                enter = fadeIn(tween(if (reducedMotion) 0 else 900, easing = FastOutSlowInEasing)) +
-                                    slideInVertically(tween(if (reducedMotion) 0 else 850, easing = FastOutSlowInEasing)) { it / 3 },
+                                enter = fadeIn(tween(if (reducedMotion) 0 else 850, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(tween(if (reducedMotion) 0 else 800, easing = FastOutSlowInEasing)) { it / 3 },
                             ) {
                                 Text(
                                     text = note.lyricLine,
-                                    color = if (isFinalPair) Color(0xFFF6E4BE) else Color.White.copy(alpha = 0.78f),
+                                    color = if (isFinalPair) Color(0xFFF6E4BE) else Color.White.copy(alpha = 0.80f),
                                     fontSize = if (isFinalPair) 17.sp else 15.sp,
                                     fontFamily = FontFamily.Serif,
                                     fontStyle = FontStyle.Italic,
@@ -445,7 +596,7 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                     Box(modifier = Modifier.height(16.dp), contentAlignment = Alignment.Center) {
                         androidx.compose.animation.AnimatedVisibility(
                             visible = resonated && revealedLines >= SYDS_THEME_NOTES.size,
-                            enter = fadeIn(tween(if (reducedMotion) 0 else 1200, delayMillis = 1600, easing = FastOutSlowInEasing)),
+                            enter = fadeIn(tween(if (reducedMotion) 0 else 1200, delayMillis = 900, easing = FastOutSlowInEasing)),
                         ) {
                             Text(
                                 text = "Shine On You Crazy Diamond (Pts. 1-9) — Pink Floyd",
@@ -459,18 +610,54 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
                     }
                 }
 
-                // 底部：五线谱高低错落的四个真实音符（B♭3 - F4 - G3 - E4）
-                MusicalStaffNotesBar(
-                    activeNoteId = activeNoteId,
-                    pulse = pulseEnergy.value,
-                    sequenceProgress = sequenceProgress,
-                    resonated = resonated,
-                    onPlayNote = ::playNote,
+                // 底部：未解锁时为解谜进度条 + 四音符交互五线谱；解锁后直接切换为同步演奏的动态五线谱
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 360.dp)
-                        .height(92.dp),
-                )
+                        .widthIn(max = 420.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PuzzleProgressBar(
+                        progress = if (resonated) 1f else progressFill.value,
+                        tint = if (resonated) COLOR_GOLD else activeTint,
+                        wrongFlash = wrongFlash.value,
+                        resonated = resonated,
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(8.dp),
+                    )
+
+                    if (!resonated) {
+                        val lockedNoteIds = remember(sequenceProgress) {
+                            SYDS_THEME_TARGET_ORDER.take(sequenceProgress).toSet()
+                        }
+                        PuzzleStaffNotesBar(
+                            notes = displayNotes,
+                            activeNoteId = activeNoteId,
+                            pulse = pulseEnergy.value,
+                            lockedNoteIds = lockedNoteIds,
+                            onPlayNote = ::playNote,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 360.dp)
+                                .height(94.dp),
+                        )
+                    } else {
+                        DynamicPerformanceStaff(
+                            score = SHINE_ON_SCORE,
+                            currentTimeMs = performanceTimeMs,
+                            onTapReplay = {
+                                if (performanceFinished) {
+                                    playbackRun++
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(104.dp),
+                        )
+                    }
+                }
             }
 
             // 顶部整行仅保留右上角一个关闭键
@@ -492,25 +679,86 @@ internal fun ShineOnVinylEasterEgg(onDismiss: () -> Unit) {
 }
 
 /**
- * 极简五线谱四音符交互条：
- * 五条纤细银线承托四个按真实音高高低错落排布的倾斜椭圆符头与符干（B♭3、F4、G3、E4）。
+ * 四段式解谜充能进度条：按对随机顺序中的音符逐格推进，按错回退并轻微警示，攒满后化为常亮金线。
  */
 @Composable
-private fun MusicalStaffNotesBar(
+private fun PuzzleProgressBar(
+    progress: Float,
+    tint: Color,
+    wrongFlash: Float,
+    resonated: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val radius = CornerRadius(h * 0.5f, h * 0.5f)
+
+        val trackColor = if (wrongFlash > 0.02f) {
+            Color(0xFFD45A62).copy(alpha = 0.20f + wrongFlash * 0.25f)
+        } else {
+            Color.White.copy(alpha = 0.12f)
+        }
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset.Zero,
+            size = Size(w, h),
+            cornerRadius = radius,
+        )
+
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped > 0.005f) {
+            val fillW = (w * clamped).coerceAtLeast(h)
+            val fillBrush = Brush.horizontalGradient(
+                colors = if (resonated) {
+                    listOf(COLOR_GOLD.copy(alpha = 0.75f), COLOR_GOLD, Color(0xFFFFF0C4))
+                } else {
+                    listOf(tint.copy(alpha = 0.65f), tint)
+                },
+                startX = 0f,
+                endX = fillW,
+            )
+            drawRoundRect(
+                brush = fillBrush,
+                topLeft = Offset.Zero,
+                size = Size(fillW, h),
+                cornerRadius = radius,
+            )
+        }
+
+        // 四等分细刻度，暗示需要连续命中四个音符
+        for (tick in 1..3) {
+            val tx = w * (tick / 4f)
+            drawLine(
+                color = Color(0xFF060709).copy(alpha = if (resonated) 0.28f else 0.72f),
+                start = Offset(tx, 0f),
+                end = Offset(tx, h),
+                strokeWidth = 2f,
+            )
+        }
+    }
+}
+
+/**
+ * 解谜阶段的五线谱四音符交互条：
+ * 不提前剧透下一个音符；仅点亮本次已按对锁定的音符，点击任意音符均可试听并推进解谜。
+ */
+@Composable
+private fun PuzzleStaffNotesBar(
+    notes: List<ShineOnNote>,
     activeNoteId: Int,
     pulse: Float,
-    sequenceProgress: Int,
-    resonated: Boolean,
+    lockedNoteIds: Set<Int>,
     onPlayNote: (ShineOnNote) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Canvas(
-        modifier = modifier.pointerInput(Unit) {
+        modifier = modifier.pointerInput(notes) {
             detectTapGestures { tap ->
-                if (size.width <= 0) return@detectTapGestures
-                val colWidth = size.width / 4f
-                val idx = (tap.x / colWidth).toInt().coerceIn(0, SYDS_THEME_NOTES.lastIndex)
-                onPlayNote(SYDS_THEME_NOTES[idx])
+                if (size.width <= 0 || notes.isEmpty()) return@detectTapGestures
+                val colWidth = size.width / notes.size.toFloat()
+                val idx = (tap.x / colWidth).toInt().coerceIn(0, notes.lastIndex)
+                onPlayNote(notes[idx])
             }
         },
     ) {
@@ -520,47 +768,28 @@ private fun MusicalStaffNotesBar(
         val staffBottom = h * 0.76f
         val lineGap = (staffBottom - staffTop) / 4f
 
-        val staffBrush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color.White.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.18f),
-                Color.Transparent,
-            ),
-        )
-        for (i in 0..4) {
-            val y = staffTop + i * lineGap
-            drawLine(
-                brush = staffBrush,
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = 1.1f,
-            )
-        }
+        drawStaffLines(w, staffTop, lineGap)
 
-        val colWidth = w / 4f
+        val colWidth = w / notes.size.coerceAtLeast(1).toFloat()
         val headRx = (lineGap * 0.66f).coerceIn(7f, 12f)
         val headRy = headRx * 0.72f
         val stemHeight = lineGap * 2.55f
 
-        SYDS_THEME_NOTES.forEachIndexed { idx, note ->
+        notes.forEachIndexed { idx, note ->
             val cx = colWidth * (idx + 0.5f)
             val cy = staffTop + note.staffSlot * lineGap
             val isActive = activeNoteId == note.id && pulse > 0.05f
-            val isLit = resonated || idx < sequenceProgress
-            val isNextHint = !resonated && sequenceProgress == idx
+            val isLocked = note.id in lockedNoteIds
 
             val noteColor = when {
                 isActive -> note.tint
-                isLit -> note.tint.copy(alpha = 0.92f)
-                isNextHint -> Color.White.copy(alpha = 0.92f)
-                else -> Color.White.copy(alpha = 0.50f)
+                isLocked -> note.tint.copy(alpha = 0.92f)
+                else -> Color.White.copy(alpha = 0.56f)
             }
 
-            if (isActive || isNextHint) {
+            if (isActive || isLocked) {
                 val glowAlpha = if (isActive) 0.42f * pulse else 0.16f
-                val glowR = headRx * (if (isActive) 3.4f + pulse * 1.4f else 2.5f)
+                val glowR = headRx * (if (isActive) 3.4f + pulse * 1.4f else 2.4f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(note.tint.copy(alpha = glowAlpha), Color.Transparent),
@@ -572,49 +801,263 @@ private fun MusicalStaffNotesBar(
                 )
             }
 
-            if (note.hasFlat) {
-                val fx = cx - headRx * 1.95f
-                val flatTop = cy - headRy * 2.2f
-                val flatBot = cy + headRy * 0.75f
-                drawLine(
-                    color = noteColor,
-                    start = Offset(fx, flatTop),
-                    end = Offset(fx, flatBot),
-                    strokeWidth = 1.8f,
-                    cap = StrokeCap.Round,
-                )
-                val belly = Path().apply {
-                    moveTo(fx, cy - headRy * 0.15f)
-                    cubicTo(
-                        fx + headRx * 0.95f,
-                        cy - headRy * 0.65f,
-                        fx + headRx * 0.90f,
-                        cy + headRy * 0.45f,
-                        fx,
-                        flatBot,
-                    )
-                }
-                drawPath(belly, color = noteColor, style = Stroke(width = 1.7f, cap = StrokeCap.Round))
-            }
-
-            val stemUp = note.staffSlot >= 2.0f
-            val stemX = if (stemUp) cx + headRx * 0.86f else cx - headRx * 0.86f
-            val stemEndY = if (stemUp) cy - stemHeight else cy + stemHeight
-            drawLine(
+            drawMusicNote(
+                cx = cx,
+                cy = cy,
+                headRx = headRx,
+                headRy = headRy,
+                stemHeight = stemHeight,
+                stemUp = note.staffSlot >= 2.0f,
+                hasFlat = note.hasFlat,
                 color = noteColor,
-                start = Offset(stemX, cy),
-                end = Offset(stemX, stemEndY),
-                strokeWidth = 2.0f,
-                cap = StrokeCap.Round,
             )
+        }
+    }
+}
 
-            rotate(degrees = -22f, pivot = Offset(cx, cy)) {
-                drawOval(
-                    color = noteColor,
-                    topLeft = Offset(cx - headRx, cy - headRy),
-                    size = Size(headRx * 2f, headRy * 2f),
-                )
+/**
+ * 解锁后的动态滚动五线谱：
+ * 高音谱号 + 实时金色演奏指针 + 随旋律从右向左滑过的真实音高音符（含下加线与降号），
+ * 经过指针时同步绽放光晕。演奏完毕后轻点可重播。
+ */
+@Composable
+private fun DynamicPerformanceStaff(
+    score: List<ShineOnScoreNote>,
+    currentTimeMs: Long,
+    onTapReplay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier.pointerInput(Unit) {
+            detectTapGestures { onTapReplay() }
+        },
+    ) {
+        val w = size.width
+        val h = size.height
+        val staffTop = h * 0.20f
+        val staffBottom = h * 0.66f
+        val lineGap = (staffBottom - staffTop) / 4f
+        val halfStep = lineGap * 0.5f
+
+        drawStaffLines(w, staffTop, lineGap)
+        drawMinimalTrebleClef(
+            x = w * 0.085f,
+            staffTop = staffTop,
+            lineGap = lineGap,
+            color = COLOR_GOLD.copy(alpha = 0.55f),
+        )
+
+        val playheadX = w * 0.28f
+        val pxPerMs = w / 4200f
+        val headRx = (lineGap * 0.62f).coerceIn(5.5f, 10.5f)
+        val headRy = headRx * 0.72f
+        val stemHeight = lineGap * 2.45f
+
+        // 检查当前是否正有音符经过指针，驱动指针微光
+        var activeAtPlayhead: ShineOnScoreNote? = null
+        for (note in score) {
+            if (currentTimeMs in note.timeMs..(note.timeMs + note.durationMs)) {
+                activeAtPlayhead = note
             }
         }
+
+        // 金色演奏指针竖线
+        val playheadTint = activeAtPlayhead?.tint ?: COLOR_GOLD
+        drawLine(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    playheadTint.copy(alpha = if (activeAtPlayhead != null) 0.72f else 0.34f),
+                    Color.Transparent,
+                ),
+                startY = staffTop - lineGap * 0.9f,
+                endY = staffBottom + lineGap * 2.2f,
+            ),
+            start = Offset(playheadX, staffTop - lineGap * 0.9f),
+            end = Offset(playheadX, staffBottom + lineGap * 2.2f),
+            strokeWidth = if (activeAtPlayhead != null) 2.2f else 1.4f,
+            cap = StrokeCap.Round,
+        )
+
+        for (note in score) {
+            val deltaMs = note.timeMs - currentTimeMs
+            val cx = playheadX + deltaMs * pxPerMs
+            if (cx < -headRx * 4f || cx > w + headRx * 4f) continue
+
+            val cy = staffTop + note.staffStep * halfStep
+            val isSounding = currentTimeMs in note.timeMs..(note.timeMs + note.durationMs)
+            val isPast = currentTimeMs > note.timeMs + note.durationMs
+
+            // 左右边缘渐隐，融入黑色背景
+            val edgeFade = (minOf(cx / (w * 0.14f), (w - cx) / (w * 0.14f))).coerceIn(0f, 1f)
+            val baseAlpha = when {
+                isSounding -> 1f
+                isPast -> 0.44f
+                else -> 0.76f
+            } * edgeFade
+
+            val noteColor = when {
+                isSounding -> note.tint.copy(alpha = baseAlpha)
+                isPast -> note.tint.copy(alpha = baseAlpha)
+                else -> Color.White.copy(alpha = baseAlpha)
+            }
+
+            // 下加线（C4 = 10f，A3 = 12f）
+            if (note.staffStep >= 10f) {
+                var ledgerStep = 10f
+                while (ledgerStep <= note.staffStep + 0.01f) {
+                    val ly = staffTop + ledgerStep * halfStep
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.34f * edgeFade),
+                        start = Offset(cx - headRx * 1.55f, ly),
+                        end = Offset(cx + headRx * 1.55f, ly),
+                        strokeWidth = 1.2f,
+                        cap = StrokeCap.Round,
+                    )
+                    ledgerStep += 2f
+                }
+            }
+
+            if (isSounding) {
+                val sustainProgress = ((currentTimeMs - note.timeMs).toFloat() / note.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val glowStrength = (1f - sustainProgress * 0.75f).coerceIn(0.2f, 1f)
+                val glowR = headRx * (2.6f + glowStrength * 1.6f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(note.tint.copy(alpha = 0.52f * glowStrength * edgeFade), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = glowR,
+                    ),
+                    radius = glowR,
+                    center = Offset(cx, cy),
+                )
+            }
+
+            val scaleBoost = if (isSounding) 1.14f else 1f
+            drawMusicNote(
+                cx = cx,
+                cy = cy,
+                headRx = headRx * scaleBoost,
+                headRy = headRy * scaleBoost,
+                stemHeight = stemHeight,
+                stemUp = note.staffStep >= 4f,
+                hasFlat = note.hasFlat,
+                color = noteColor,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawStaffLines(width: Float, staffTop: Float, lineGap: Float) {
+    val staffBrush = Brush.horizontalGradient(
+        colors = listOf(
+            Color.Transparent,
+            Color.White.copy(alpha = 0.18f),
+            Color.White.copy(alpha = 0.24f),
+            Color.White.copy(alpha = 0.18f),
+            Color.Transparent,
+        ),
+    )
+    for (i in 0..4) {
+        val y = staffTop + i * lineGap
+        drawLine(
+            brush = staffBrush,
+            start = Offset(0f, y),
+            end = Offset(width, y),
+            strokeWidth = 1.1f,
+        )
+    }
+}
+
+/** 极简矢量高音谱号（不依赖系统音乐字体，跨平台无缺字）。 */
+private fun DrawScope.drawMinimalTrebleClef(x: Float, staffTop: Float, lineGap: Float, color: Color) {
+    val gLineY = staffTop + 3f * lineGap
+    val clefPath = Path().apply {
+        moveTo(x + lineGap * 0.15f, gLineY + lineGap * 0.15f)
+        cubicTo(
+            x - lineGap * 0.65f, gLineY + lineGap * 0.05f,
+            x - lineGap * 0.55f, gLineY - lineGap * 0.95f,
+            x + lineGap * 0.18f, gLineY - lineGap * 0.85f,
+        )
+        cubicTo(
+            x + lineGap * 0.82f, gLineY - lineGap * 0.72f,
+            x + lineGap * 0.75f, gLineY + lineGap * 0.75f,
+            x - lineGap * 0.12f, gLineY + lineGap * 0.78f,
+        )
+        cubicTo(
+            x - lineGap * 0.95f, gLineY + lineGap * 0.75f,
+            x - lineGap * 0.72f, staffTop + lineGap * 0.75f,
+            x + lineGap * 0.22f, staffTop - lineGap * 0.35f,
+        )
+        cubicTo(
+            x + lineGap * 0.62f, staffTop - lineGap * 0.85f,
+            x + lineGap * 0.10f, staffTop - lineGap * 1.15f,
+            x - lineGap * 0.06f, staffTop - lineGap * 0.45f,
+        )
+        lineTo(x + lineGap * 0.08f, staffTop + 4.75f * lineGap)
+        cubicTo(
+            x + lineGap * 0.12f, staffTop + 5.25f * lineGap,
+            x - lineGap * 0.42f, staffTop + 5.30f * lineGap,
+            x - lineGap * 0.46f, staffTop + 4.88f * lineGap,
+        )
+    }
+    drawPath(
+        path = clefPath,
+        color = color,
+        style = Stroke(width = 1.6f, cap = StrokeCap.Round),
+    )
+}
+
+private fun DrawScope.drawMusicNote(
+    cx: Float,
+    cy: Float,
+    headRx: Float,
+    headRy: Float,
+    stemHeight: Float,
+    stemUp: Boolean,
+    hasFlat: Boolean,
+    color: Color,
+) {
+    if (hasFlat) {
+        val fx = cx - headRx * 1.95f
+        val flatTop = cy - headRy * 2.2f
+        val flatBot = cy + headRy * 0.75f
+        drawLine(
+            color = color,
+            start = Offset(fx, flatTop),
+            end = Offset(fx, flatBot),
+            strokeWidth = 1.7f,
+            cap = StrokeCap.Round,
+        )
+        val belly = Path().apply {
+            moveTo(fx, cy - headRy * 0.15f)
+            cubicTo(
+                fx + headRx * 0.95f,
+                cy - headRy * 0.65f,
+                fx + headRx * 0.90f,
+                cy + headRy * 0.45f,
+                fx,
+                flatBot,
+            )
+        }
+        drawPath(belly, color = color, style = Stroke(width = 1.6f, cap = StrokeCap.Round))
+    }
+
+    val stemX = if (stemUp) cx + headRx * 0.86f else cx - headRx * 0.86f
+    val stemEndY = if (stemUp) cy - stemHeight else cy + stemHeight
+    drawLine(
+        color = color,
+        start = Offset(stemX, cy),
+        end = Offset(stemX, stemEndY),
+        strokeWidth = 1.9f,
+        cap = StrokeCap.Round,
+    )
+
+    rotate(degrees = -22f, pivot = Offset(cx, cy)) {
+        drawOval(
+            color = color,
+            topLeft = Offset(cx - headRx, cy - headRy),
+            size = Size(headRx * 2f, headRy * 2f),
+        )
     }
 }

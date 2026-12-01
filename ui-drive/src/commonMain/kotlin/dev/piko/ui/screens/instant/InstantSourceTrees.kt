@@ -119,11 +119,11 @@ internal fun ShareTreeProgressBanner(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val label = when {
                     vault != null -> tr(
-                        "正在流式保存引用：已扫描 ${vault.foldersScanned} 个文件夹，已保存 ${vault.filesSaved} / ${vault.filesCollected} 个文件",
-                        "Streaming references: ${vault.foldersScanned} folders scanned, ${vault.filesSaved} / ${vault.filesCollected} files saved",
-                        "参照を保存中：${vault.foldersScanned} フォルダー確認済み、${vault.filesSaved} / ${vault.filesCollected} ファイル保存済み",
-                        "참조 저장 중: 폴더 ${vault.foldersScanned}개 확인, 파일 ${vault.filesSaved} / ${vault.filesCollected}개 저장됨",
-                        "正在串流儲存引用：已掃描 ${vault.foldersScanned} 個資料夾，已儲存 ${vault.filesSaved} / ${vault.filesCollected} 個檔案",
+                        "正在流式保存引用：已扫描 ${vault.foldersScanned} 个文件夹，发现 ${vault.filesCollected} 个文件，已保存 ${vault.filesSaved} 个",
+                        "Streaming references: ${vault.foldersScanned} folders scanned, ${vault.filesCollected} files found, ${vault.filesSaved} saved",
+                        "参照を保存中：${vault.foldersScanned} フォルダー確認済み、${vault.filesCollected} ファイル検出、${vault.filesSaved} 件保存済み",
+                        "참조 저장 중: 폴더 ${vault.foldersScanned}개 확인, 파일 ${vault.filesCollected}개 발견, ${vault.filesSaved}개 저장됨",
+                        "正在串流儲存引用：已掃描 ${vault.foldersScanned} 個資料夾，發現 ${vault.filesCollected} 個檔案，已儲存 ${vault.filesSaved} 個",
                     )
                     restore != null -> tr(
                         "正在云端转存：第 ${restore.completedBatches} / ${restore.totalBatches} 批（已提交 ${restore.submittedItems} 项）",
