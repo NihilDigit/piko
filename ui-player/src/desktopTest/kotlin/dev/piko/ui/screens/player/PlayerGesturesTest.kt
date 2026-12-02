@@ -33,6 +33,7 @@ import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.media.player.PlayerAspectRatio
 import dev.piko.shared.media.player.PlayerGestureConfig
 import dev.piko.shared.media.player.VerticalSwipeAction
+import dev.piko.shared.media.player.VideoZoom
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.PointerSource
@@ -983,6 +984,83 @@ class PlayerGesturesTest {
             }
         } finally {
             executor.shutdownNow()
+        }
+    }
+
+    /**
+     * 双指放大后单指拖动改为平移画面：不再提交进退，也不调节亮度/音量。
+     */
+    @Test
+    fun zoomedSurfacePansWithOneFingerInsteadOfSeeking() = withSingleThreadScene { ctx, motionScale ->
+        var zoom by mutableStateOf(VideoZoom(scale = 2f))
+        var activeGesture by mutableStateOf<PlayerGesture?>(null)
+        val seeks = mutableListOf<Long>()
+        var eventTimeMs = 100L
+        var virtualNano = 1_000_000L
+        val scene = ImageComposeScene(width = 600, height = 360, coroutineContext = ctx) {
+            ProvideTestPlayerEnvironment(motionScale) {
+                PlayerGestureLayer(
+                    isLocked = false,
+                    durationMillis = 240_000L,
+                    positionProvider = { 60_000L },
+                    brightness = null,
+                    volume = null,
+                    speedController = null,
+                    speedSupported = false,
+                    gestureConfig = PlayerGestureConfig.Default,
+                    canPrevious = false,
+                    canNext = false,
+                    onGestureChange = { activeGesture = it },
+                    onVideoZoomChange = { zoom = it },
+                    onToggleControls = {},
+                    onSeekTo = { seeks += it },
+                    onDoubleTap = {},
+                    onPrevious = {},
+                    onNext = {},
+                    onSpeedStart = {},
+                    supportsVideoZoom = true,
+                    videoZoomProvider = { zoom },
+                    videoAspect = 16f / 9f,
+                    aspectRatio = PlayerAspectRatio.Fit,
+                )
+            }
+        }
+
+        suspend fun pumpFrames(count: Int = 3) {
+            repeat(count) {
+                virtualNano += 16_000_000L
+                scene.render(virtualNano).close()
+                delay(5)
+            }
+        }
+
+        fun touch(type: PointerEventType, x: Float, y: Float) {
+            eventTimeMs += 15L
+            scene.sendPointerEvent(type, Offset(x, y), timeMillis = eventTimeMs, type = PointerType.Touch)
+        }
+
+        try {
+            pumpFrames()
+            touch(PointerEventType.Press, 300f, 180f)
+            touch(PointerEventType.Move, 380f, 180f)
+            pumpFrames()
+
+            assertEquals(2f, zoom.scale, "平移不应改变缩放倍数")
+            assertEquals(80f / 600f, zoom.panX, 0.002f, "平移量应等于手指位移，不能反复累加")
+            // 平移不发 HUD 手势，避免倍率读数一直挂在画面上
+            assertNull(activeGesture)
+
+            // 再移动一段：仍按起点到当前点的总位移计算，而不是把上一帧的平移再加一遍
+            touch(PointerEventType.Move, 420f, 180f)
+            pumpFrames()
+            assertEquals(120f / 600f, zoom.panX, 0.002f, "连续移动不得叠加上一帧的平移")
+
+            touch(PointerEventType.Release, 380f, 180f)
+            pumpFrames()
+            assertNull(activeGesture)
+            assertTrue(seeks.isEmpty(), "放大后的单指拖动不得提交进退")
+        } finally {
+            scene.close()
         }
     }
 

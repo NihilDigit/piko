@@ -127,11 +127,12 @@ internal fun FullscreenPromptButtonContent(
 }
 
 /**
- * 框选填充生效时的「还原」浮窗胶囊按钮，随控件栏显隐浮在画面底部，一键还原回适应屏幕。
+ * 双指放大或框选填充生效时的「还原画面」浮窗胶囊按钮，随控件栏显隐浮在画面底部，
+ * 一键回到原始画面与适应屏幕。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun RestoreCropPromptButton(
+internal fun RestoreViewPromptButton(
     visible: Boolean,
     onClick: () -> Unit,
 ) {
@@ -149,7 +150,7 @@ internal fun RestoreCropPromptButton(
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ),
         ) {
-            Text(stringResource(Res.string.text_reset))
+            Text(tr("还原画面", "Reset view", "表示をリセット", "화면 초기화", "重設畫面"))
         }
     }
 }

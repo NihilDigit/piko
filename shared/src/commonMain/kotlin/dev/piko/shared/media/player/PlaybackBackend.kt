@@ -99,6 +99,18 @@ interface PlaybackBackend {
     val cropRegion: VideoCropRegion? get() = null
     fun setCropRegion(region: VideoCropRegion?) = Unit
 
+    /** 为 false 时手势层不接受双指缩放，控件也不显示缩放还原入口。 */
+    val supportsVideoZoom: Boolean get() = false
+
+    /** 当前双指缩放状态，后端不支持时始终为原始画面。 */
+    val videoZoom: VideoZoom get() = VideoZoom()
+
+    /** 是否已偏离原始画面。界面只订阅这一个粗粒度状态，避免逐帧手势刷新整块控件。 */
+    val isVideoZoomed: Boolean get() = false
+
+    /** 应用双指缩放；缩放与平移按当前画面比例模式换算到后端。 */
+    fun setVideoZoom(zoom: VideoZoom) = Unit
+
     /**
      * 读一个 mpv 属性的字符串值，播放详细信息面板用，见 readPlaybackStats。两端都是 libmpv，属性名通用；
      * 读不到（还没加载、后端不是 mpv、已释放）时为 null。
