@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,7 @@ import dev.piko.ui.resources.player_gesture_episode_swipe_up
 import dev.piko.ui.resources.player_seek_backward_seconds
 import dev.piko.ui.resources.player_seek_forward_seconds
 import dev.piko.ui.resources.player_seek_release_to_cancel
+import dev.piko.shared.media.player.VideoZoom
 import dev.piko.ui.theme.LocalFixedColors
 import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.tabular
@@ -297,6 +299,70 @@ internal fun SeekHudOverlay(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 双指缩放中央轻量胶囊：显示当前倍率，手势结束后随读数一起淡出。
+ */
+@Composable
+internal fun PlayerZoomHud(
+    zoom: VideoZoom?,
+    showBackground: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val retained = remember { mutableStateOf<VideoZoom?>(null) }
+    if (zoom != null) SideEffect { retained.value = zoom }
+    val shown = zoom ?: retained.value
+    val motion = MaterialTheme.motionScheme
+    val fixed = LocalFixedColors.current
+
+    AnimatedVisibility(
+        visible = zoom != null,
+        enter = fadeIn(motion.fastEffectsSpec()),
+        exit = fadeOut(motion.fastEffectsSpec()),
+        modifier = modifier,
+    ) {
+        val current = shown ?: return@AnimatedVisibility
+        val tenths = (current.scale * 10f).roundToInt()
+        val label = "${tenths / 10}.${tenths % 10}×"
+        val desc = tr("缩放 $label", "Zoom $label", "ズーム $label", "확대 $label", "縮放 $label")
+        val labelStyle = MaterialTheme.typography.titleSmall.tabular.let {
+            if (showBackground) it else it.copy(shadow = PlayerTextShadow)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .then(
+                    if (showBackground) {
+                        Modifier
+                            .clip(CircleShape)
+                            .background(fixed.ScrimOnMedia)
+                            .border(1.dp, fixed.HudSpecularBorder, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    } else {
+                        Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    },
+                )
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = desc
+                },
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ZoomIn,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(LevelEdgeIconSize),
+            )
+            Text(
+                text = label,
+                style = labelStyle,
+                color = fixed.OnMedia,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -77,6 +77,7 @@ import dev.piko.shared.media.player.PlayerControlId
 import dev.piko.shared.media.player.PlaylistEntry
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.VideoCropRegion
+import dev.piko.shared.media.player.VideoZoom
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.isKeyboardModality
@@ -118,6 +119,10 @@ fun MobilePlayerControls(
     onSpeedChange: (Float) -> Unit,
     onAspectRatioChange: (PlayerAspectRatio) -> Unit,
     onCropRegionChange: (VideoCropRegion?) -> Unit = {},
+    isVideoZoomed: Boolean = false,
+    supportsVideoZoom: Boolean = false,
+    videoZoomProvider: () -> VideoZoom = { VideoZoom.Reset },
+    onVideoZoomChange: ((VideoZoom) -> Unit)? = null,
     onQualityChange: (String) -> Unit,
     onRetry: () -> Unit,
     onRestartFromBeginning: () -> Unit,
@@ -560,6 +565,12 @@ fun MobilePlayerControls(
                     ui.interacted()
                 },
                 seekTapActive = { ui.doubleTapVisible && ui.tapSeekRound && pointerSource.isTouchLike },
+                supportsVideoZoom = supportsVideoZoom && onVideoZoomChange != null,
+                videoZoomProvider = videoZoomProvider,
+                onVideoZoomChange = onVideoZoomChange,
+                videoAspect = videoAspect,
+                aspectRatio = aspectRatio,
+                cropRegion = cropRegion,
                 modifier = Modifier.pointerInput(ui.isLocked, modalOverlayOpen, speedController) {
                     if (ui.isLocked || modalOverlayOpen) return@pointerInput
                     awaitPointerEventScope {
@@ -597,12 +608,15 @@ fun MobilePlayerControls(
                         errorMessage == null && !modalOverlayOpen && !isSeeking && !speedOverlayActive,
                     onClick = onToggleFullscreen,
                 )
-                RestoreCropPromptButton(
-                    visible = chromeVisible && !isSeeking && !speedOverlayActive &&
-                        aspectRatio == PlayerAspectRatio.RegionCrop && errorMessage == null,
+                RestoreViewPromptButton(
+                    // 放大后控件收起也留着，否则还原入口会跟着底栏一起消失
+                    visible = !ui.isLocked && !modalOverlayOpen && !isSeeking && !speedOverlayActive &&
+                        errorMessage == null &&
+                        (isVideoZoomed || aspectRatio == PlayerAspectRatio.RegionCrop),
                     onClick = {
                         ui.interacted()
-                        onCropRegionChange(null)
+                        if (isVideoZoomed) onVideoZoomChange?.invoke(VideoZoom.Reset)
+                        if (aspectRatio == PlayerAspectRatio.RegionCrop) onCropRegionChange(null)
                     },
                 )
             }
@@ -841,6 +855,15 @@ fun MobilePlayerControls(
                 direction = activeEpisodeSwipe?.direction ?: 0,
                 armed = activeEpisodeSwipe?.armed == true,
                 available = if ((activeEpisodeSwipe?.direction ?: 1) > 0) hasNext else hasPrevious,
+                showBackground = showIndicatorBackground,
+                modifier = Modifier
+                    .align(hudAlignment)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .then(hudVerticalPadding),
+            )
+
+            PlayerZoomHud(
+                zoom = if (modalOverlayOpen) null else (ui.activeGesture as? PlayerGesture.Zoom)?.zoom,
                 showBackground = showIndicatorBackground,
                 modifier = Modifier
                     .align(hudAlignment)
