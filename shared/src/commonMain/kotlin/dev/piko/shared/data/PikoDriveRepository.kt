@@ -14,13 +14,17 @@ import io.github.nihildigit.pikpak.CreatedShare
 import io.github.nihildigit.pikpak.EventPage
 import io.github.nihildigit.pikpak.FileDetail
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.FollowedShareListPage
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.QuotaResponse
 import io.github.nihildigit.pikpak.ResolvedFile
 import io.github.nihildigit.pikpak.SearchHit
+import io.github.nihildigit.pikpak.ShareFollowResult
 import io.github.nihildigit.pikpak.ShareFolderPage
 import io.github.nihildigit.pikpak.ShareInfo
 import io.github.nihildigit.pikpak.ShareListPage
+import io.github.nihildigit.pikpak.ShareNewTag
+import io.github.nihildigit.pikpak.ShareUpdateListPage
 import io.github.nihildigit.pikpak.TransferQuota
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
@@ -189,6 +193,12 @@ interface DriveService {
     suspend fun createShare(fileIds: List<String>, passCode: String?, expirationDays: Int): Result<CreatedShare>
     suspend fun myShares(pageToken: String = ""): Result<ShareListPage>
     suspend fun cancelShares(shareIds: List<String>): Result<Unit>
+    suspend fun followedShares(pageToken: String = "", pageSize: Int = 20): Result<FollowedShareListPage>
+    suspend fun followShare(shareId: String, passCodeToken: String = ""): Result<ShareFollowResult>
+    suspend fun unfollowShare(shareId: String): Result<Unit>
+    suspend fun shareNewTag(shareId: String): Result<ShareNewTag>
+    suspend fun shareUpdates(pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
+    suspend fun shareUpdatesForShare(shareId: String, pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
 
     suspend fun starredFiles(): Result<List<FileStat>>
     fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean)
@@ -472,6 +482,16 @@ open class PikoDriveRepository(
         librarySource.createShare(fileIds, passCode, expirationDays)
     override suspend fun myShares(pageToken: String): Result<ShareListPage> = librarySource.myShares(pageToken)
     override suspend fun cancelShares(shareIds: List<String>): Result<Unit> = librarySource.cancelShares(shareIds)
+    override suspend fun followedShares(pageToken: String, pageSize: Int): Result<FollowedShareListPage> =
+        librarySource.followedShares(pageToken, pageSize)
+    override suspend fun followShare(shareId: String, passCodeToken: String): Result<ShareFollowResult> =
+        librarySource.followShare(shareId, passCodeToken)
+    override suspend fun unfollowShare(shareId: String): Result<Unit> = librarySource.unfollowShare(shareId)
+    override suspend fun shareNewTag(shareId: String): Result<ShareNewTag> = librarySource.shareNewTag(shareId)
+    override suspend fun shareUpdates(pageToken: String, pageSize: Int): Result<ShareUpdateListPage> =
+        librarySource.shareUpdates(pageToken, pageSize)
+    override suspend fun shareUpdatesForShare(shareId: String, pageToken: String, pageSize: Int): Result<ShareUpdateListPage> =
+        librarySource.shareUpdatesForShare(shareId, pageToken, pageSize)
 
     override suspend fun starredFiles(): Result<List<FileStat>> = librarySource.starredFiles()
     override fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean) = mutationExecutor.setVaultStarred(stats, starred)

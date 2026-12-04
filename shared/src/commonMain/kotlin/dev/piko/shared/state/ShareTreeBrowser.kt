@@ -10,6 +10,7 @@ import dev.piko.shared.data.VaultMediaMeta
 import dev.piko.shared.data.runSuspendCatching
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.memory.MemoryPolicy
 import dev.piko.shared.memory.PikoMemoryGovernor
@@ -211,6 +212,12 @@ interface ShareTreeDataSource {
 
     /** Materializes partially-selected (`INDETERMINATE`) folders under destination during restore. */
     suspend fun createFolder(parentId: String, name: String): Result<String>
+
+    suspend fun followShare(shareId: String, passCodeToken: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("followShare not implemented"))
+
+    suspend fun unfollowShare(shareId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("unfollowShare not implemented"))
 }
 
 fun PikoDriveRepository.asShareTreeDataSource(): ShareTreeDataSource = object : ShareTreeDataSource {
@@ -236,6 +243,12 @@ fun PikoDriveRepository.asShareTreeDataSource(): ShareTreeDataSource = object : 
 
     override suspend fun createFolder(parentId: String, name: String): Result<String> =
         this@asShareTreeDataSource.createFolder(parentId, name)
+
+    override suspend fun followShare(shareId: String, passCodeToken: String): Result<Unit> =
+        this@asShareTreeDataSource.followShare(shareId, passCodeToken).map {}
+
+    override suspend fun unfollowShare(shareId: String): Result<Unit> =
+        this@asShareTreeDataSource.unfollowShare(shareId)
 }
 
 enum class ShareNodeCheckState {
@@ -384,6 +397,51 @@ class ShareTreeBrowser(
 
     var vaultProgress by mutableStateOf<ShareVaultProgress?>(null)
         private set
+
+    val forbidFollow: Boolean = info.forbidFollow
+    val newIds: Set<String> = info.newIds.toSet()
+    val lastSaveTime: String = info.lastSaveTime
+
+    var isFollowed by mutableStateOf(info.isFollow)
+        private set
+
+    var isFollowBusy by mutableStateOf(false)
+        private set
+
+    fun toggleFollow(onFeedback: ((String) -> Unit)? = null) {
+        if (forbidFollow || isFollowBusy) return
+        val targetFollow = !isFollowed
+        isFollowBusy = true
+        scope.launch {
+            val result = if (targetFollow) {
+                dataSource.followShare(shareId, passCodeToken)
+            } else {
+                dataSource.unfollowShare(shareId)
+            }
+            result
+                .logFailure(TAG, "Failed to ${if (targetFollow) "follow" else "unfollow"} share ${maskShareId(shareId)}")
+                .onSuccess {
+                    isFollowed = targetFollow
+                    onFeedback?.invoke(
+                        if (targetFollow) {
+                            tr("已关注分享", "Following share", "共有をフォローしました", "공유를 팔로우했습니다", "已關注分享")
+                        } else {
+                            tr("已取消关注", "Unfollowed share", "フォローを解除しました", "팔로우를 취소했습니다", "已取消關注")
+                        },
+                    )
+                }
+                .onFailure {
+                    onFeedback?.invoke(
+                        if (targetFollow) {
+                            tr("关注分享失败", "Failed to follow share", "共有をフォローできませんでした", "공유 팔로우에 실패했습니다", "關注分享失敗")
+                        } else {
+                            tr("取消关注失败", "Failed to unfollow share", "フォローを解除できませんでした", "팔로우 취소에 실패했습니다", "取消關注失敗")
+                        },
+                    )
+                }
+            isFollowBusy = false
+        }
+    }
 
     init {
         val rootNodes = buildChildNodes(ROOT_ID, emptyList(), "", info.files)

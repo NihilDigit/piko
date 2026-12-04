@@ -856,7 +856,13 @@ fun PikoMainScaffold(
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
                                         )
                                     }
-                                    entry<Screen.MyShares> { MySharesScreen(onBackClick = paneBack, onLocate = nav::revealInDrive) }
+                                    entry<Screen.MyShares> {
+                                        MySharesScreen(
+                                            onBackClick = paneBack,
+                                            onLocate = nav::revealInDrive,
+                                            onOpenShare = { url -> workspaceModel.openImport(url) },
+                                        )
+                                    }
                                     entry<Screen.OperationHistory> { OperationHistoryScreen(onBackClick = paneBack) }
                                     entry<Screen.SpaceMap> { screen ->
                                         SpaceMapScreen(

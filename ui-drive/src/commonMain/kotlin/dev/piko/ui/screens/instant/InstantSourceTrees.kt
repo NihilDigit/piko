@@ -288,17 +288,22 @@ internal fun ShareTreeList(
                             ShareNodeCheckState.ON -> ToggleableState.On
                             ShareNodeCheckState.INDETERMINATE -> ToggleableState.Indeterminate
                         }
+                        val isNew = node.id in browser.newIds
+                        val newBadge = tr("新增", "New", "新規", "신규", "新增")
                         val presentation = if (node.isFolder) {
+                            val meta = buildList {
+                                if (isNew) add(newBadge)
+                                if (row.isLoading) add(tr("加载中…", "Loading…", "読み込み中…", "불러오는 중…", "載入中…"))
+                            }
                             FilePresentation(
                                 key = node.id,
                                 name = FileItemName(node.name),
                                 visual = FileVisual(node.name, isFolder = true),
-                                metadata = if (row.isLoading) {
-                                    listOf(tr("加载中…", "Loading…", "読み込み中…", "불러오는 중…", "載入中…"))
-                                } else emptyList(),
+                                metadata = meta,
                             )
                         } else {
-                            ResolvedFile(node.relativePath, node.sizeBytes, node.hash.ifBlank { null }).filePresentation(node.id)
+                            val base = ResolvedFile(node.relativePath, node.sizeBytes, node.hash.ifBlank { null }).filePresentation(node.id)
+                            if (isNew) base.copy(metadata = listOf(newBadge) + base.metadata) else base
                         }
                         val canPreview = state.canPreviewShareNode(node)
                         val canDownload = !node.isFolder && node.hash.isNotBlank()
