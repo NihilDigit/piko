@@ -199,6 +199,7 @@ interface DriveService {
     suspend fun shareNewTag(shareId: String): Result<ShareNewTag>
     suspend fun shareUpdates(pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
     suspend fun shareUpdatesForShare(shareId: String, pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
+    suspend fun findSavedShareItemId(shareId: String, shareName: String = ""): String?
 
     suspend fun starredFiles(): Result<List<FileStat>>
     fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean)
@@ -492,6 +493,8 @@ open class PikoDriveRepository(
         librarySource.shareUpdates(pageToken, pageSize)
     override suspend fun shareUpdatesForShare(shareId: String, pageToken: String, pageSize: Int): Result<ShareUpdateListPage> =
         librarySource.shareUpdatesForShare(shareId, pageToken, pageSize)
+    override suspend fun findSavedShareItemId(shareId: String, shareName: String): String? =
+        librarySource.findSavedShareItemId(shareId, shareName)
 
     override suspend fun starredFiles(): Result<List<FileStat>> = librarySource.starredFiles()
     override fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean) = mutationExecutor.setVaultStarred(stats, starred)

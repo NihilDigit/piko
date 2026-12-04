@@ -510,6 +510,35 @@ internal class DriveLibraryAndSearchSource(
         runSuspendCatching { ctx.requireClient().listShareUpdatesForShare(shareId, pageToken = pageToken, pageSize = pageSize) }
     }
 
+    suspend fun findSavedShareItemId(shareId: String, shareName: String = ""): String? = withContext(Dispatchers.Default) {
+        if (shareId.isBlank()) return@withContext null
+        val treeIndex = ctx.index.driveTreeIndex
+        // 1. Direct lookup in local tree index via original_share_id / sourceUrl
+        treeIndex.findFirstByShareId(shareId)?.let { return@withContext it }
+        // 2. Lookup files recorded by SourceLedger (instant-saved from this share)
+        val ledgerKeys = ctx.overlay.sourceLedger.flow.value.entries
+            .filter { (_, rec) -> io.github.nihildigit.pikpak.shareIdFromUrl(rec.source) == shareId }
+            .mapTo(HashSet()) { it.key }
+        if (ledgerKeys.isNotEmpty()) {
+            val sizes = ledgerKeys.mapNotNull { it.substringAfter(':', "").toLongOrNull() }.filter { it > 0L }
+            val hit = treeIndex.findFilesByByteSizes(sizes).firstOrNull { row ->
+                SourceLedger.keyOf(row.gcid, row.sizeBytes) in ledgerKeys
+            }
+            if (hit != null) return@withContext hit.id
+        }
+        // 3. Fallback to remote search when local tree index is incomplete
+        val query = shareName.trim()
+        if (query.isNotEmpty()) {
+            val remote = runSuspendCatching { ctx.requireClient().searchFiles(query) }.getOrNull().orEmpty()
+            val matched = remote.firstOrNull { file ->
+                file.params["original_share_id"] == shareId ||
+                    io.github.nihildigit.pikpak.shareIdFromUrl(file.sourceUrl.orEmpty()) == shareId
+            }
+            if (matched != null) return@withContext matched.id
+        }
+        null
+    }
+
     suspend fun starredFiles(): Result<List<FileStat>> = withContext(Dispatchers.Default) {
         runSuspendCatching {
             val remote = ctx.overlay.sourceLedger.enrich(ctx.requireClient().listStarred())

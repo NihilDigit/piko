@@ -247,10 +247,29 @@ fun MySharesScreen(
         scope.launch { snackbarHostState.showSnackbar(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結"), withDismissAction = true) }
     }
 
+    fun locateFollowed(share: FollowedShare) {
+        if (locatingShareId != null) return
+        locatingShareId = share.shareId
+        scope.launch {
+            try {
+                val id = followedState.locateSavedItemId(share)
+                if (id == null || !onLocate(id)) {
+                    snackbarHostState.showSnackbar(
+                        tr("网盘中未找到已转存的文件", "No saved files found in drive", "ドライブに保存済みファイルが見つかりません", "드라이브에서 저장된 파일을 찾을 수 없습니다", "雲端硬碟中找不到已轉存的檔案"),
+                        withDismissAction = true,
+                    )
+                }
+            } finally {
+                if (locatingShareId == share.shareId) locatingShareId = null
+            }
+        }
+    }
+
     fun actionsForFollowed(share: FollowedShare): List<SheetAction> = buildList {
         if (share.isOk) {
-            add(SheetAction(Icons.Outlined.FolderOpen, tr("查看内容", "View contents", "内容を見る", "내용 보기", "查看內容"), onClick = { openShareLink(share.shareUrl) }))
-            add(SheetAction(Icons.Outlined.Link, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copyFollowedUrl(share) }))
+            add(SheetAction(Icons.Outlined.Link, tr("查看分享内容", "View share", "共有内容を見る", "공유 내용 보기", "查看分享內容"), onClick = { openShareLink(share.shareUrl) }))
+            add(SheetAction(Icons.Outlined.FolderOpen, tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"), onClick = { locateFollowed(share) }))
+            add(SheetAction(Icons.Outlined.ContentCopy, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copyFollowedUrl(share) }))
             add(SheetAction(Icons.AutoMirrored.Outlined.OpenInNew, tr("在浏览器中打开", "Open in browser", "ブラウザーで開く", "브라우저에서 열기", "在瀏覽器中開啟"), onClick = { platform.openUrl(share.shareUrl) }))
         }
         add(SheetAction(Icons.Outlined.BookmarkRemove, tr("取消关注", "Unfollow", "フォロー解除", "팔로우 취소", "取消關注"), onClick = { followedState.unfollow(share) }, destructive = true))
@@ -403,6 +422,8 @@ fun MySharesScreen(
                                         FollowedShareCard(
                                             share = share,
                                             isSpoilerBlurred = isSpoilerBlurEnabled && share.thumbnail.isNotEmpty(),
+                                            isLocating = locatingShareId == share.shareId,
+                                            onLocate = { locateFollowed(share) },
                                             onOpen = { openShareLink(share.shareUrl) },
                                             onCopy = { copyFollowedUrl(share) },
                                             onUnfollow = { followedState.unfollow(share) },
@@ -845,6 +866,8 @@ private fun ShareListTabRow(
 private fun FollowedShareCard(
     share: FollowedShare,
     isSpoilerBlurred: Boolean,
+    isLocating: Boolean,
+    onLocate: () -> Unit,
     onOpen: () -> Unit,
     onCopy: () -> Unit,
     onUnfollow: () -> Unit,
@@ -908,6 +931,17 @@ private fun FollowedShareCard(
                     Text(tr("取消关注", "Unfollow", "フォロー解除", "팔로우 취소", "取消關注"))
                 }
                 if (share.isOk) {
+                    if (isLocating) {
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            CompactProgressIndicator(size = 18.dp)
+                        }
+                    } else {
+                        TooltipIconButton(
+                            icon = Icons.Outlined.FolderOpen,
+                            label = tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"),
+                            onClick = onLocate,
+                        )
+                    }
                     TooltipIconButton(
                         icon = Icons.Outlined.ContentCopy,
                         label = tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"),
@@ -924,7 +958,7 @@ private fun FollowedShareCard(
                         },
                         border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
                     ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(tr("查看", "Open", "開く", "열기", "查看"))
                     }

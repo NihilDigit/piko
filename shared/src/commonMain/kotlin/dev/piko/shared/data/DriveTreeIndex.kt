@@ -618,6 +618,22 @@ internal class DriveTreeIndex(
         }
     }
 
+    internal fun findFirstByShareId(shareId: String): String? {
+        if (shareId.isBlank()) return null
+        disk?.let { return if (closed) null else it.findFirstByShareId(shareId) }
+        return withPikoLock(lock) {
+            var fileMatch: String? = null
+            for (file in state.value.entries.values) {
+                val matched = file.params["original_share_id"] == shareId ||
+                    io.github.nihildigit.pikpak.shareIdFromUrl(file.sourceUrl.orEmpty()) == shareId
+                if (!matched) continue
+                if (file.isFolder) return@withPikoLock file.id
+                if (fileMatch == null) fileMatch = file.id
+            }
+            fileMatch
+        }
+    }
+
     private fun children(folderId: String, realOnly: Boolean): FolderChildren {
         disk?.let { return if (closed) FolderChildren(emptyList(), FolderCoverage.UNKNOWN) else it.children(folderId, realOnly) }
         val current = flow.value

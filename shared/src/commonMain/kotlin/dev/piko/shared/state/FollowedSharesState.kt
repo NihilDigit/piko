@@ -93,6 +93,9 @@ class FollowedSharesState(
         }
     }
 
+    suspend fun locateSavedItemId(share: FollowedShare): String? =
+        driveRepo.findSavedShareItemId(share.shareId, share.shareName)
+
     fun unfollow(share: FollowedShare) {
         val id = share.shareId
         if (id.isEmpty() || id in unfollowingIds) return

@@ -598,6 +598,33 @@ internal class SqliteTreeStore(
         return out
     }
 
+    fun findFirstByShareId(shareId: String): String? {
+        if (closed || shareId.isBlank()) return null
+        var folderMatch: String? = null
+        var fileMatch: String? = null
+        db.readTransaction {
+            rows(
+                "SELECT id, folder, payload FROM tree_nodes WHERE generation=0 AND payload LIKE ? ORDER BY folder DESC LIMIT 64",
+                listOf("%$shareId%"),
+            ) { c ->
+                if (folderMatch != null) return@rows
+                val id = c.string(0) ?: return@rows
+                val isFolder = (c.long(1) ?: 0L) != 0L
+                val raw = c.string(2) ?: return@rows
+                val stat = decode(raw)
+                val matched = stat.params["original_share_id"] == shareId ||
+                    io.github.nihildigit.pikpak.shareIdFromUrl(stat.sourceUrl.orEmpty()) == shareId
+                if (!matched) return@rows
+                if (isFolder) {
+                    folderMatch = id
+                } else if (fileMatch == null) {
+                    fileMatch = id
+                }
+            }
+        }
+        return folderMatch ?: fileMatch
+    }
+
     private fun ensureFolderProjection(): FolderProjection {
         cachedFolderProjection?.let { return it }
         val folders = HashMap<String, FileStat>()
