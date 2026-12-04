@@ -49,28 +49,43 @@ class FollowedSharesState(
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var pageJob: Job? = null
+    private var pageGeneration = 0L
+    private var unfollowSeq = 0L
     private val unfollowingIds = HashSet<String>()
+    private val unfollowedAt = HashMap<String, Long>()
+
+    private fun isExcludedByUnfollow(shareId: String, requestSeq: Long): Boolean =
+        shareId in unfollowingIds || (unfollowedAt[shareId]?.let { it > requestSeq } == true)
 
     fun load(refresh: Boolean = false) {
         if (refresh) isRefreshing = true else isLoading = true
         pageJob?.cancel()
         isLoadingMore = false
         loadMoreFailed = false
+        val generation = ++pageGeneration
+        val requestSeq = unfollowSeq
         pageJob = scope.launch {
-            driveRepo.followedShares()
-                .logFailure(TAG, "Failed to load followed shares (refresh=$refresh)")
-                .onSuccess { page ->
-                    shares = page.shares.filterNot { it.shareId in unfollowingIds }
-                    totalCount = maxOf(page.followCount, shares.size)
-                    nextPageToken = page.nextPageToken
-                    loadError = null
+            try {
+                driveRepo.followedShares()
+                    .logFailure(TAG, "Failed to load followed shares (refresh=$refresh)")
+                    .onSuccess { page ->
+                        shares = page.shares
+                            .filter { it.shareId.isNotEmpty() && !isExcludedByUnfollow(it.shareId, requestSeq) }
+                            .distinctBy { it.shareId }
+                        totalCount = maxOf(page.followCount, shares.size)
+                        nextPageToken = page.nextPageToken
+                        loadError = null
+                    }
+                    .onFailure {
+                        loadError = tr("读取已关注分享失败", "Failed to load followed shares", "フォロー中の共有を読み込めませんでした", "팔로우한 공유를 불러오지 못했습니다", "讀取已關注分享失敗")
+                        _messages.tryEmit(tr("加载失败", "Failed to load", "読み込みに失敗しました", "불러오지 못했습니다", "載入失敗"))
+                    }
+            } finally {
+                if (pageGeneration == generation) {
+                    isLoading = false
+                    isRefreshing = false
                 }
-                .onFailure {
-                    loadError = tr("读取已关注分享失败", "Failed to load followed shares", "フォロー中の共有を読み込めませんでした", "팔로우한 공유를 불러오지 못했습니다", "讀取已關注分享失敗")
-                    _messages.tryEmit(tr("加载失败", "Failed to load", "読み込みに失敗しました", "불러오지 못했습니다", "載入失敗"))
-                }
-            isLoading = false
-            isRefreshing = false
+            }
         }
     }
 
@@ -79,17 +94,27 @@ class FollowedSharesState(
         isLoadingMore = true
         loadMoreFailed = false
         val token = nextPageToken
+        val generation = ++pageGeneration
+        val requestSeq = unfollowSeq
         pageJob = scope.launch {
-            driveRepo.followedShares(pageToken = token)
-                .logFailure(TAG, "Failed to load next page of followed shares")
-                .onSuccess { page ->
-                    val known = shares.mapTo(HashSet()) { it.shareId }
-                    shares = shares + page.shares.filterNot { it.shareId in known || it.shareId in unfollowingIds }
-                    totalCount = maxOf(page.followCount, shares.size)
-                    nextPageToken = page.nextPageToken
+            try {
+                driveRepo.followedShares(pageToken = token)
+                    .logFailure(TAG, "Failed to load next page of followed shares")
+                    .onSuccess { page ->
+                        val known = shares.mapTo(HashSet()) { it.shareId }
+                        val incoming = page.shares
+                            .filter { it.shareId.isNotEmpty() && it.shareId !in known && !isExcludedByUnfollow(it.shareId, requestSeq) }
+                            .distinctBy { it.shareId }
+                        shares = shares + incoming
+                        totalCount = maxOf(page.followCount, shares.size)
+                        nextPageToken = page.nextPageToken
+                    }
+                    .onFailure { loadMoreFailed = true }
+            } finally {
+                if (pageGeneration == generation) {
+                    isLoadingMore = false
                 }
-                .onFailure { loadMoreFailed = true }
-            isLoadingMore = false
+            }
         }
     }
 
@@ -100,24 +125,29 @@ class FollowedSharesState(
         val id = share.shareId
         if (id.isEmpty() || id in unfollowingIds) return
         val before = shares
-        val countBefore = totalCount
+        val seq = ++unfollowSeq
         unfollowingIds += id
+        unfollowedAt[id] = seq
         shares = shares.filterNot { it.shareId == id }
         totalCount = (totalCount - 1).coerceAtLeast(shares.size)
         scope.launch {
             val masked = maskShareId(id)
-            val result = driveRepo.unfollowShare(id).logFailure(TAG, "Failed to unfollow share [$masked]")
-            unfollowingIds -= id
-            result
-                .onSuccess {
-                    PikoLog.i(TAG, "Unfollowed share [$masked]")
-                    _messages.tryEmit(tr("已取消关注", "Unfollowed share", "フォローを解除しました", "팔로우를 취소했습니다", "已取消關注"))
-                }
-                .onFailure {
-                    shares = reinsertRemoved(shares, before, setOf(id)) { it.shareId }
-                    totalCount = maxOf(countBefore, shares.size)
-                    _messages.tryEmit(tr("取消关注失败", "Failed to unfollow share", "フォローを解除できませんでした", "팔로우를 취소하지 못했습니다", "取消關注失敗"))
-                }
+            try {
+                driveRepo.unfollowShare(id)
+                    .logFailure(TAG, "Failed to unfollow share [$masked]")
+                    .onSuccess {
+                        PikoLog.i(TAG, "Unfollowed share [$masked]")
+                        _messages.tryEmit(tr("已取消关注", "Unfollowed share", "フォローを解除しました", "팔로우를 취소했습니다", "已取消關注"))
+                    }
+                    .onFailure {
+                        if (unfollowedAt[id] == seq) unfollowedAt.remove(id)
+                        shares = reinsertRemoved(shares, before, setOf(id)) { it.shareId }
+                        totalCount = (totalCount + 1).coerceAtLeast(shares.size)
+                        _messages.tryEmit(tr("取消关注失败", "Failed to unfollow share", "フォローを解除できませんでした", "팔로우를 취소하지 못했습니다", "取消關注失敗"))
+                    }
+            } finally {
+                unfollowingIds -= id
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileTag
+import io.github.nihildigit.pikpak.shareIdFromUrl
 import kotlinx.serialization.json.Json
 
 /** Disk owns file identities. Heap projections contain folders and caller-requested rows only. */
@@ -600,30 +601,31 @@ internal class SqliteTreeStore(
 
     fun findFirstByShareId(shareId: String): String? {
         if (closed || shareId.isBlank()) return null
-        var folderMatch: String? = null
-        var fileMatch: String? = null
-        db.readTransaction {
-            rows(
-                "SELECT id, folder, payload FROM tree_nodes WHERE generation=0 AND payload LIKE ? ORDER BY folder DESC LIMIT 64",
-                listOf("%$shareId%"),
-            ) { c ->
-                if (folderMatch != null) return@rows
-                val id = c.string(0) ?: return@rows
-                val isFolder = (c.long(1) ?: 0L) != 0L
-                val raw = c.string(2) ?: return@rows
+        return db.readTransaction {
+            findFirstVerifiedShareMatch(
+                "SELECT id, payload FROM tree_nodes WHERE generation=0 AND excluded=0 AND folder=1 AND instr(payload, ?) > 0",
+                shareId,
+            ) ?: findFirstVerifiedShareMatch(
+                "SELECT id, payload FROM tree_nodes WHERE generation=0 AND excluded=0 AND folder=0 AND instr(payload, ?) > 0",
+                shareId,
+            )
+        }
+    }
+
+    private fun findFirstVerifiedShareMatch(sql: String, shareId: String): String? =
+        useQuery(sql, listOf(shareId)) { c ->
+            while (c.next()) {
+                val id = c.string(0) ?: continue
+                val raw = c.string(1) ?: continue
                 val stat = decode(raw)
-                val matched = stat.params["original_share_id"] == shareId ||
-                    io.github.nihildigit.pikpak.shareIdFromUrl(stat.sourceUrl.orEmpty()) == shareId
-                if (!matched) return@rows
-                if (isFolder) {
-                    folderMatch = id
-                } else if (fileMatch == null) {
-                    fileMatch = id
+                if (stat.params["original_share_id"] == shareId ||
+                    shareIdFromUrl(stat.sourceUrl.orEmpty()) == shareId
+                ) {
+                    return@useQuery id
                 }
             }
+            null
         }
-        return folderMatch ?: fileMatch
-    }
 
     private fun ensureFolderProjection(): FolderProjection {
         cachedFolderProjection?.let { return it }

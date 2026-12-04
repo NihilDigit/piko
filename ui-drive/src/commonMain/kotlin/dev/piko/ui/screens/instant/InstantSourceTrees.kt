@@ -195,6 +195,9 @@ internal fun FileTreeList(state: InstantSheetState, onDownloaded: () -> Unit, mo
     val hasBranches = visible.any { it.isFolder }
     val editable = state.canEdit
     val selection = state.sourceSelection
+    val shareNewIds = state.shareTree?.newIds.orEmpty()
+    val shareFiles = state.shareTree?.info?.files
+    val newBadge = tr("新增", "New", "新規", "신규", "新增")
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -226,7 +229,11 @@ internal fun FileTreeList(state: InstantSheetState, onDownloaded: () -> Unit, mo
                 val item = if (index == null) FilePresentation(
                     node.key, FileItemName(node.name), FileVisual(node.name, isFolder = true),
                     metadata = listOf(tr("${node.indices.size} 个文件", "${enCount(node.indices.size, "file", "files")}", "${node.indices.size} ファイル", "파일 ${node.indices.size}개", "${node.indices.size} 個檔案")),
-                ) else state.items[index].file.filePresentation(node.key)
+                ) else {
+                    val base = state.items[index].file.filePresentation(node.key)
+                    val isNew = shareNewIds.isNotEmpty() && shareFiles?.getOrNull(index)?.id in shareNewIds
+                    if (isNew) base.copy(metadata = listOf(newBadge) + base.metadata) else base
+                }
                 val open = { if (node.isFolder) toggle() else if (editable) state.setSourceSelected(node.indices, selected == 0) }
                 WorkspaceTreeRow(
                     name = node.name,
@@ -267,6 +274,7 @@ internal fun ShareTreeList(
     val editable = state.canEdit
     val rows = remember(browser, browser.revision) { browser.visibleRows() }
     val hasBranches = remember(rows) { rows.any { it is ShareTreeRow.NodeRow && it.node.isFolder } }
+    val newBadge = tr("新增", "New", "新規", "신규", "新增")
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -289,7 +297,6 @@ internal fun ShareTreeList(
                             ShareNodeCheckState.INDETERMINATE -> ToggleableState.Indeterminate
                         }
                         val isNew = node.id in browser.newIds
-                        val newBadge = tr("新增", "New", "新規", "신규", "新增")
                         val presentation = if (node.isFolder) {
                             val meta = buildList {
                                 if (isNew) add(newBadge)

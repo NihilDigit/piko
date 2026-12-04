@@ -1,5 +1,6 @@
 package dev.piko.ui.screens.instant
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,8 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.outlined.BookmarkAdd
-import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Info
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -80,6 +83,8 @@ import dev.piko.ui.i18n.stringResource
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.resources.*
 import dev.piko.ui.screens.drive.VaultRiskWarningDialog
+import dev.piko.ui.theme.LocalAppearance
+import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.tabular
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.merge
@@ -601,6 +606,7 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
     if (browser.forbidFollow && newCount == 0) return
     val snackbarHostState = LocalRootSnackbar.current
     val scope = rememberCoroutineScope()
+    val isEInk = LocalAppearance.current.isEInk
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -609,8 +615,9 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
         if (newCount > 0) {
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = if (isEInk) Color.White else MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = if (isEInk) Color.Black else MaterialTheme.colorScheme.onTertiaryContainer,
+                border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
             ) {
                 Text(
                     text = tr(
@@ -635,12 +642,23 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
                     }
                 },
                 enabled = !browser.isFollowBusy,
+                colors = if (isEInk) {
+                    FilledTonalToggleButtonDefaults.colors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black,
+                        checkedContainerColor = Color.Black,
+                        checkedContentColor = Color.White,
+                    )
+                } else {
+                    FilledTonalToggleButtonDefaults.colors()
+                },
+                border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
             ) {
                 if (browser.isFollowBusy) {
                     CompactProgressIndicator(size = 16.dp)
                 } else {
                     Icon(
-                        imageVector = if (browser.isFollowed) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                        imageVector = if (browser.isFollowed) Icons.Filled.BookmarkAdded else Icons.Outlined.BookmarkAdd,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

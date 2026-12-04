@@ -24,13 +24,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.outlined.BookmarkAdded
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButtonDefaults
 import dev.piko.ui.components.connectedToggleShapes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -151,10 +152,10 @@ fun MySharesScreen(
     val snackbarHostState = LocalRootSnackbar.current
     val services = LocalPikoServices.current
     val platform = LocalPikoPlatform.current
-    val state = remember { MySharesState(services.driveRepository, scope) }
-    val followedState = remember { FollowedSharesState(services.driveRepository, scope) }
+    val state = remember(services.driveRepository) { MySharesState(services.driveRepository, scope) }
+    val followedState = remember(services.driveRepository) { FollowedSharesState(services.driveRepository, scope) }
     var activeTab by remember { mutableStateOf(ShareListTab.Created) }
-    var followedLoadedOnce by remember { mutableStateOf(false) }
+    var followedLoadedOnce by remember(followedState) { mutableStateOf(false) }
     val isSpoilerBlurEnabled by services.preferences.spoilerBlurFlow.collectAsStateWithLifecycle(
         initialValue = services.preferences.currentSnapshot.spoilerBlurEnabled,
     )
@@ -165,7 +166,7 @@ fun MySharesScreen(
     LaunchedEffect(state) {
         state.load()
     }
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(activeTab, followedState) {
         if (activeTab == ShareListTab.Followed && !followedLoadedOnce) {
             followedLoadedOnce = true
             followedState.load()
@@ -213,17 +214,18 @@ fun MySharesScreen(
         scope.launch { snackbarHostState.showSnackbar(tr("已复制提取码", "Access code copied", "アクセスコードをコピーしました", "접근 코드를 복사했습니다", "已複製提取碼"), withDismissAction = true) }
     }
 
-    var locatingShareId by remember { mutableStateOf<String?>(null) }
+    var locatingCreatedShareId by remember { mutableStateOf<String?>(null) }
+    var locatingFollowedShareId by remember { mutableStateOf<String?>(null) }
 
     fun locate(share: ShareSummary) {
-        if (locatingShareId != null) return
+        if (locatingCreatedShareId != null) return
         val id = state.sourceId(share)
-        locatingShareId = share.shareId
+        locatingCreatedShareId = share.shareId
         scope.launch {
             try {
                 if (id == null || !onLocate(id)) snackbarHostState.showSnackbar(tr("找不到源文件，可能已被移动或删除", "Source file not found; it may have moved or been deleted", "元のファイルが見つかりません。移動または削除された可能性があります", "원본 파일을 찾을 수 없습니다. 이동되거나 삭제되었을 수 있습니다", "找不到來源檔案，可能已被移動或刪除"), withDismissAction = true)
             } finally {
-                if (locatingShareId == share.shareId) locatingShareId = null
+                if (locatingCreatedShareId == share.shareId) locatingCreatedShareId = null
             }
         }
     }
@@ -248,8 +250,8 @@ fun MySharesScreen(
     }
 
     fun locateFollowed(share: FollowedShare) {
-        if (locatingShareId != null) return
-        locatingShareId = share.shareId
+        if (locatingFollowedShareId != null) return
+        locatingFollowedShareId = share.shareId
         scope.launch {
             try {
                 val id = followedState.locateSavedItemId(share)
@@ -260,7 +262,7 @@ fun MySharesScreen(
                     )
                 }
             } finally {
-                if (locatingShareId == share.shareId) locatingShareId = null
+                if (locatingFollowedShareId == share.shareId) locatingFollowedShareId = null
             }
         }
     }
@@ -300,7 +302,7 @@ fun MySharesScreen(
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        // 有外框时：没有分类，不放标签，页名写在岛的页眉开头；有选中项时退出多选在最左端避免贴近窗口关闭键
+        // 有外框时：页名写在岛的页眉开头；有选中项时退出多选在最左端避免贴近窗口关闭键
         island = IslandPage(
             header = {
                 if (selecting) {
@@ -404,8 +406,8 @@ fun MySharesScreen(
                         if (followedState.shares.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 PikoEmptyState(
-                                    title = tr("暂无已关注的分享", "No followed shares", "フォロー中の共有はありません", "팔로우한 공유가 없습니다", "暫無已關注的分享"),
-                                    description = tr("打开他人分享链接并点「关注」后会显示在这里", "Open a share link and select Follow to track it here", "共有リンクを開いてフォローすると、ここに表示されます", "공유 링크를 열고 팔로우하면 여기에 표시됩니다", "開啟他人分享連結並點選「關注」後會顯示於此"),
+                                    title = tr("还没有关注的分享", "No followed shares", "フォロー中の共有はありません", "팔로우한 공유가 없습니다", "還沒有關注的分享"),
+                                    description = tr("打开分享链接并关注后，会显示在这里", "Open a share link and follow it to see it here", "共有リンクを開いてフォローすると、ここに表示されます", "공유 링크를 열고 팔로우하면 여기에 표시됩니다", "開啟分享連結並關注後，會顯示在這裡"),
                                 )
                             }
                         } else {
@@ -422,7 +424,7 @@ fun MySharesScreen(
                                         FollowedShareCard(
                                             share = share,
                                             isSpoilerBlurred = isSpoilerBlurEnabled && share.thumbnail.isNotEmpty(),
-                                            isLocating = locatingShareId == share.shareId,
+                                            isLocating = locatingFollowedShareId == share.shareId,
                                             onLocate = { locateFollowed(share) },
                                             onOpen = { openShareLink(share.shareUrl) },
                                             onCopy = { copyFollowedUrl(share) },
@@ -505,7 +507,7 @@ fun MySharesScreen(
                                         onClick = if (selecting) ({ state.toggleSelected(share.shareId) }) else null,
                                         preview = preview,
                                         isSpoilerBlurred = isSpoilerBlurEnabled && preview?.thumbnailLink?.isNotEmpty() == true,
-                                        isLocating = locatingShareId == share.shareId,
+                                        isLocating = locatingCreatedShareId == share.shareId,
                                         onLocate = { locate(share) },
                                         onCopy = { copy(share) },
                                         onCopyUrlOnly = { copyUrlOnly(share) },
@@ -823,8 +825,11 @@ private fun ShareSummary.expirationLabel(): String? {
 }
 
 private fun FollowedShare.expirationLabel(): String? {
-    if (expirationAt == "-1" || shareExpireTime == "-1") return tr("永久", "Never expires", "無期限", "영구", "永久")
-    return formatOffsetDate(expirationAt)?.let { tr("至 $it", "Until $it", "${it}まで", "${it}까지", "至 $it") }
+    formatOffsetDate(expirationAt)?.let { return tr("至 $it", "Until $it", "${it}まで", "${it}까지", "至 $it") }
+    if (expirationAt == "-1" || (expirationAt.isEmpty() && shareExpireTime == "-1")) {
+        return tr("永久", "Never expires", "無期限", "영구", "永久")
+    }
+    return null
 }
 
 private fun FollowedShare.leadingFile(): FileStat = FileStat(
@@ -833,6 +838,13 @@ private fun FollowedShare.leadingFile(): FileStat = FileStat(
     thumbnailLink = thumbnail,
 )
 
+private val SHARE_LIST_TABS = ShareListTab.entries
+
+private fun ShareListTab.label(): String = when (this) {
+    ShareListTab.Created -> tr("已创建", "Created", "作成済み", "만든 공유", "已建立")
+    ShareListTab.Followed -> tr("已关注", "Followed", "フォロー中", "팔로우 중", "已關注")
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ShareListTabRow(
@@ -840,22 +852,31 @@ private fun ShareListTabRow(
     onSelectTab: (ShareListTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tabs = listOf(
-        ShareListTab.Created to tr("已创建", "Created", "作成済み", "만든 공유", "已建立"),
-        ShareListTab.Followed to tr("已关注", "Followed", "フォロー中", "팔로우 중", "已關注"),
-    )
+    val isEInk = LocalAppearance.current.isEInk
+    val toggleColors = if (isEInk) {
+        FilledTonalToggleButtonDefaults.colors(
+            containerColor = Color.White,
+            contentColor = Color.Black,
+            checkedContainerColor = Color.Black,
+            checkedContentColor = Color.White,
+        )
+    } else {
+        FilledTonalToggleButtonDefaults.colors()
+    }
     Row(
-        modifier = modifier,
+        modifier = modifier.selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        tabs.forEachIndexed { index, (tab, label) ->
+        SHARE_LIST_TABS.forEachIndexed { index, tab ->
             FilledTonalToggleButton(
                 checked = activeTab == tab,
                 onCheckedChange = { if (it) onSelectTab(tab) },
-                shapes = connectedToggleShapes(index, tabs.size),
+                shapes = connectedToggleShapes(index, SHARE_LIST_TABS.size),
+                colors = toggleColors,
+                border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
             ) {
-                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(tab.label(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -931,17 +952,6 @@ private fun FollowedShareCard(
                     Text(tr("取消关注", "Unfollow", "フォロー解除", "팔로우 취소", "取消關注"))
                 }
                 if (share.isOk) {
-                    if (isLocating) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            CompactProgressIndicator(size = 18.dp)
-                        }
-                    } else {
-                        TooltipIconButton(
-                            icon = Icons.Outlined.FolderOpen,
-                            label = tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"),
-                            onClick = onLocate,
-                        )
-                    }
                     TooltipIconButton(
                         icon = Icons.Outlined.ContentCopy,
                         label = tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"),
@@ -949,7 +959,8 @@ private fun FollowedShareCard(
                     )
                     Spacer(Modifier.width(4.dp))
                     FilledTonalButton(
-                        onClick = onOpen,
+                        onClick = onLocate,
+                        enabled = !isLocating,
                         shapes = ButtonDefaults.shapes(),
                         colors = if (isEInk) {
                             ButtonDefaults.filledTonalButtonColors(containerColor = Color.White, contentColor = Color.Black)
@@ -958,9 +969,13 @@ private fun FollowedShareCard(
                         },
                         border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
                     ) {
-                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                        if (isLocating) {
+                            CompactProgressIndicator(size = 16.dp)
+                        } else {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.width(6.dp))
-                        Text(tr("查看", "Open", "開く", "열기", "查看"))
+                        Text(tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"))
                     }
                 }
             }
