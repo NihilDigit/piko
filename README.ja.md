@@ -23,7 +23,7 @@
 <p align="center">Telegram 更新チャンネル <a href="https://t.me/piko_dev">@piko_dev</a> ｜ <a href="https://t.me/+mTkqVFyYnjszMjA1">チャットグループ</a></p>
 
 <p align="center">
-<a href="https://trendshift.io/repositories/263280?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/263280/daily?language=Kotlin" alt="NihilDigit/piko | Trendshift" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/263280?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/263280" alt="NihilDigit%2Fpiko | Trendshift" width="250" height="55"/></a>
 </p>
 
 ## ワークスペース
