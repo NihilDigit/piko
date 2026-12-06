@@ -46,6 +46,7 @@ import dev.piko.shared.upload.PikoUploadSources
 import dev.piko.shared.net.PikPakDomainSelector
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
+import dev.piko.shared.media.subtitle.OnlineSubtitleService
 import dev.piko.shared.scrape.MetaTubeService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +84,8 @@ class PikoServices(
     syncCipher: SyncCipher? = null,
     /** 用户自己部署的 MetaTube，两端传入；为 null 时设置里没有刮削一组（截图环境）。 */
     val metaTube: MetaTubeService? = null,
+    /** 播放器在线字幕检索服务（迅雷 / SubtitleCat），两端传入；为 null 时隐藏在线字幕入口（iOS / 截图环境）。 */
+    val onlineSubtitles: OnlineSubtitleService? = null,
     localFileAccess: (((String) -> Unit) -> dev.piko.shared.data.LocalFileAccess)? = null,
     treeDatabaseFactory: PikoTreeDatabaseFactory? = null,
     durableDatabaseFactory: PikoTreeDatabaseFactory? = null,

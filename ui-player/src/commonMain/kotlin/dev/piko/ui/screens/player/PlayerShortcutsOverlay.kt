@@ -81,6 +81,7 @@ internal fun PlayerShortcutsOverlay(
                 "[ / ]" to tr("减速或加速", "Slower / faster", "再生速度を変更", "재생 속도 조절", "減速或加速"),
                 "Backspace" to tr("恢复 1× 原速", "Reset speed to 1×", "1倍速に戻す", "1배속 복원", "還原 1× 原速"),
                 "C / A" to tr("字幕开关 / 切换音轨", "Subtitles / audio track", "字幕 / 音声切替", "자막 / 오디오 트랙", "字幕開關 / 切換音軌"),
+                "Z / X" to tr("字幕提前或延后 0.5s（Shift 微调 0.1s）", "Subtitle timing ±0.5s (Shift ±0.1s)", "字幕タイミング ±0.5秒（Shift ±0.1秒）", "자막 싱크 ±0.5초 (Shift ±0.1초)", "字幕提前或延後 0.5s（Shift 微調 0.1s）"),
                 "PgUp / PgDn" to tr("上一集或下一集", "Previous / next episode", "前 / 次のエピソード", "이전 / 다음 에피소드", "上一集或下一集"),
                 "F / F11" to tr("全屏切换", "Toggle fullscreen", "全画面切替", "전체 화면 전환", "全螢幕切換"),
                 "R" to tr("顺时针旋转 90°", "Rotate 90° clockwise", "右に90度回転", "시계 방향 90° 회전", "順時針旋轉 90°"),
