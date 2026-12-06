@@ -17,6 +17,7 @@ import dev.piko.shared.media.player.PlayerLayoutPrefs
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.decodePlayerLayoutPrefs
 import dev.piko.shared.media.player.encodePlayerLayoutPrefs
+import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.shared.net.ProxySetting
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -84,6 +85,14 @@ class StoredPikoPreferences(
         val sanitized = prefs.sanitize()
         settings.set(KEY_SUBTITLE_STYLE, sanitized.encodeJson())
         subtitleStyle.value = sanitized
+    }
+
+    private val onlineSubtitlePrefs = MutableStateFlow(OnlineSubtitlePrefs.decode(settings.get(KEY_ONLINE_SUBTITLE_PREFS)))
+    override val onlineSubtitlePrefsFlow: Flow<OnlineSubtitlePrefs> = onlineSubtitlePrefs.asStateFlow()
+    override suspend fun setOnlineSubtitlePrefs(prefs: OnlineSubtitlePrefs) {
+        val sanitized = prefs.sanitize()
+        settings.set(KEY_ONLINE_SUBTITLE_PREFS, sanitized.encode())
+        onlineSubtitlePrefs.value = sanitized
     }
 
     private val driveAppearance = MutableStateFlow(DriveAppearancePrefs.decodeJson(settings.get(KEY_DRIVE_APPEARANCE)))
@@ -489,6 +498,7 @@ class StoredPikoPreferences(
             tileSizes = tileSizes.value.mapValues { it.value.value },
             playerLayout = playerLayout.value,
             subtitleStyle = subtitleStyle.value,
+            onlineSubtitlePrefs = onlineSubtitlePrefs.value,
             driveAppearance = driveAppearance.value,
             skipFeedExitConfirm = skipFeedExitConfirm.value,
             cacheMaxBytes = cacheMaxBytes.value,
@@ -806,6 +816,7 @@ class StoredPikoPreferences(
         const val KEY_CLIP_MUTED = "player.clipMuted"
         const val KEY_PLAYER_LAYOUT = "player.layout"
         const val KEY_SUBTITLE_STYLE = "player.subtitleStyle"
+        const val KEY_ONLINE_SUBTITLE_PREFS = "player.onlineSubtitlePrefs"
         const val KEY_DRIVE_APPEARANCE = "drive.appearance"
         const val KEY_SKIP_FEED_EXIT_CONFIRM = "ui.skipFeedExitConfirm"
         const val KEY_CACHE_MAX_BYTES = "cache.maxBytes"

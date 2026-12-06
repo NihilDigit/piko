@@ -96,6 +96,11 @@ internal fun PlayerSheetsOverlay(
     onSelectSubtitleTrack: (MediaTrack?) -> Unit,
     onPickLocalSubtitle: (() -> Unit)?,
     onPickDriveSubtitle: ((FileStat) -> Unit)?,
+    subtitleDelayMillis: Long = 0L,
+    onSubtitleDelayChange: ((Long) -> Unit)? = null,
+    videoGcid: String? = null,
+    videoDurationMillis: Long = 0L,
+    onMountOnlineSubtitle: ((name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
@@ -174,6 +179,9 @@ internal fun PlayerSheetsOverlay(
                 onSelectSubtitle = onSelectSubtitleTrack,
                 onPickLocalSubtitle = onPickLocalSubtitle,
                 onPickDriveSubtitle = onPickDriveSubtitle?.let { { onOpenSheet(PlayerSheet.DriveSubtitles) } },
+                subtitleDelayMillis = subtitleDelayMillis,
+                onSubtitleDelayChange = onSubtitleDelayChange,
+                onOpenOnlineSubtitles = onMountOnlineSubtitle?.let { { onOpenSheet(PlayerSheet.OnlineSubtitles) } },
                 onOpenSubtitleStyle = onSubtitleStyleChange?.let { { onOpenSheet(PlayerSheet.SubtitleStyle) } },
                 originalSubtitleHints = originalSubtitleHints,
                 onSwitchToOriginalQuality = if (originalSubtitleHints.isNotEmpty() && ORIGINAL_QUALITY in qualityOptions) {
@@ -198,6 +206,17 @@ internal fun PlayerSheetsOverlay(
                 videoFileId = currentFileId,
                 onPick = { file ->
                     onPickDriveSubtitle?.invoke(file)
+                    onOpenSheet(PlayerSheet.Tracks)
+                },
+                modifier = Modifier.weight(1f),
+            )
+            PlayerSheet.OnlineSubtitles -> OnlineSubtitlePanel(
+                videoFileId = currentFileId,
+                rawFileName = title,
+                gcid = videoGcid,
+                durationMillis = videoDurationMillis,
+                onMountSubtitle = { name, utf8Bytes, language ->
+                    onMountOnlineSubtitle?.invoke(name, utf8Bytes, language)
                     onOpenSheet(PlayerSheet.Tracks)
                 },
                 modifier = Modifier.weight(1f),

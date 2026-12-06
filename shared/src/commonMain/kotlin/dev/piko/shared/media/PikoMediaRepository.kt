@@ -106,6 +106,7 @@ interface MediaVariantProber {
 interface SubtitleSourceService {
     suspend fun prepareSubtitle(fileId: String): ProxyStream?
     suspend fun prepareExternalSubtitle(fileId: String, knownLanguage: String? = null): PreparedSubtitle?
+    suspend fun prepareInlineSubtitle(fileName: String, utf8Bytes: ByteArray, knownLanguage: String? = null): PreparedSubtitle? = null
     suspend fun prepareOriginalEmbeddedSubtitles(fileId: String): PreparedOriginalSubtitles
 }
 
@@ -311,6 +312,9 @@ class PikoMediaRepository(
 
     override suspend fun prepareExternalSubtitle(fileId: String, knownLanguage: String?): PreparedSubtitle? =
         subtitleService.prepareExternalSubtitle(fileId, knownLanguage)
+
+    override suspend fun prepareInlineSubtitle(fileName: String, utf8Bytes: ByteArray, knownLanguage: String?): PreparedSubtitle? =
+        subtitleService.prepareInlineSubtitle(fileName, utf8Bytes, knownLanguage)
 
     override suspend fun prepareOriginalEmbeddedSubtitles(fileId: String): PreparedOriginalSubtitles =
         subtitleService.prepareOriginalEmbeddedSubtitles(fileId)

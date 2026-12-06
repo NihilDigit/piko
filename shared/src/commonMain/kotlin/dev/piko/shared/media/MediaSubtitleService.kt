@@ -72,6 +72,29 @@ internal class MediaSubtitleService(
     suspend fun prepareSubtitle(fileId: String): ProxyStream? =
         prepareExternalSubtitle(fileId)?.stream
 
+    suspend fun prepareInlineSubtitle(
+        fileName: String,
+        utf8Bytes: ByteArray,
+        knownLanguage: String? = null,
+    ): PreparedSubtitle? {
+        if (utf8Bytes.isEmpty()) return null
+        return withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val sniffedLang = knownLanguage ?: detectSubtitleLanguageFromUtf8Bytes(utf8Bytes, fileName)
+                val ext = fileName.substringAfterLast('.', "").lowercase().ifBlank { "srt" }
+                val stream = sessionPreparer.registerProxy(
+                    source = InMemoryProxyByteSource(utf8Bytes),
+                    fileName = fileName,
+                    fileLabel = "online:ext=$ext",
+                ) ?: return@runSuspendCatching null
+                PreparedSubtitle(
+                    stream = stream,
+                    detectedLanguage = sniffedLang,
+                )
+            }.logFailure(MEDIA_LOG_TAG, "Failed to prepare inline subtitle stream").getOrNull()
+        }
+    }
+
     suspend fun prepareExternalSubtitle(
         fileId: String,
         knownLanguage: String? = null,
