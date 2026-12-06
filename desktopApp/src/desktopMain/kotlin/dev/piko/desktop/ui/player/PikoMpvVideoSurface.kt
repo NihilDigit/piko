@@ -445,6 +445,7 @@ private data class SkikoRenderEnvironment(
     val hasRenderer: Boolean,
     val kind: SkikoBackendKind,
     val renderer: Any? = null,
+    val rendererDrawLock: Any? = null,
     val nativeDevicePtr: Long = 0L,
     val directContext: DirectContext? = null,
     val glComponent: Component? = null,
@@ -501,6 +502,12 @@ private object SkikoAccess {
         }.onFailure { PikoLog.w(TAG, "Failed to reflect Direct3DRenderer.context", it) }.getOrNull()
     }
 
+    private val d3dDrawLockField: Field? by lazy {
+        runCatching {
+            Class.forName(D3D_RENDERER_CLASS).getDeclaredField("drawLock").apply { isAccessible = true }
+        }.onFailure { PikoLog.w(TAG, "Failed to reflect Direct3DRenderer.drawLock", it) }.getOrNull()
+    }
+
     private val metalAdapterField: Field? by lazy {
         runCatching {
             Class.forName(METAL_RENDERER_CLASS).getDeclaredField("adapter").apply { isAccessible = true }
@@ -517,6 +524,12 @@ private object SkikoAccess {
         runCatching {
             Class.forName(METAL_RENDERER_CLASS).getDeclaredField("context").apply { isAccessible = true }
         }.onFailure { PikoLog.w(TAG, "Failed to reflect MetalRenderer.context", it) }.getOrNull()
+    }
+
+    private val metalDrawLockField: Field? by lazy {
+        runCatching {
+            Class.forName(METAL_RENDERER_CLASS).getDeclaredField("drawLock").apply { isAccessible = true }
+        }.onFailure { PikoLog.w(TAG, "Failed to reflect MetalRenderer.drawLock", it) }.getOrNull()
     }
 
     private val linuxGlShareContextField: Field? by lazy {
@@ -625,10 +638,12 @@ private object SkikoAccess {
             D3D_RENDERER_CLASS -> {
                 val devicePtr = runCatching { d3dDeviceField?.getLong(renderer) ?: 0L }.getOrDefault(0L)
                 val directContext = runCatching { d3dContextField?.get(renderer) as? DirectContext }.getOrNull()
+                val drawLock = runCatching { d3dDrawLockField?.get(renderer) }.getOrNull()
                 SkikoRenderEnvironment(
                     hasRenderer = true,
                     kind = SkikoBackendKind.DIRECT3D,
                     renderer = renderer,
+                    rendererDrawLock = drawLock,
                     nativeDevicePtr = devicePtr,
                     directContext = directContext,
                 )
@@ -639,10 +654,12 @@ private object SkikoAccess {
                     adapter?.let { metalAdapterGetPtr?.invoke(it) as? Long } ?: 0L
                 }.getOrDefault(0L)
                 val directContext = runCatching { metalContextField?.get(renderer) as? DirectContext }.getOrNull()
+                val drawLock = runCatching { metalDrawLockField?.get(renderer) }.getOrNull()
                 SkikoRenderEnvironment(
                     hasRenderer = true,
                     kind = SkikoBackendKind.METAL,
                     renderer = renderer,
+                    rendererDrawLock = drawLock,
                     nativeDevicePtr = mtlDevicePtr,
                     directContext = directContext,
                 )
@@ -689,6 +706,22 @@ private object SkikoAccess {
                     glWindow = window,
                 )
             }
+        }
+    }
+
+    /**
+     * 在 Skiko 渲染器（`MetalRenderer` / `Direct3DRenderer`）自身的 `drawLock` 保护下访问其 `DirectContext`。
+     *
+     * Skiko 0.156.1 将常规帧渲染派发到后台线程 `skiko-dispatcher-to-block-on`，并在 `drawLock` 内操作
+     * `DirectContext`；而 Compose `Canvas` 录制与 macOS live-resize 的 `producer.update()` 运行在 EDT 且不持该锁。
+     * 统一在 `drawLock` 内创建、刷新与销毁 Ganesh `Surface`/`Image`，防止双线程并发破坏 `GrResourceCache`（issue #76）。
+     */
+    fun withRendererDrawLock(env: SkikoRenderEnvironment?, block: () -> Unit) {
+        val lock = env?.rendererDrawLock
+        if (lock != null) {
+            synchronized(lock) { block() }
+        } else {
+            block()
         }
     }
 
@@ -884,6 +917,7 @@ private class PikoSurfaceController(private val mediamp: MpvMediampPlayer) {
     private var attachedOpenGlShareContext = 0L
     private var attachedOpenGlDrawable = 0L
     private var attachedOpenGlWindow = 0L
+    private var lastGpuEnv: SkikoRenderEnvironment? = null
     private var lastLinuxEnv: SkikoRenderEnvironment? = null
     private var fallbackLinuxComponent: Component? = null
     private var fallbackLinuxGlxContext = 0L
@@ -1028,14 +1062,30 @@ private class PikoSurfaceController(private val mediamp: MpvMediampPlayer) {
         val mode = activeMode ?: return@synchronized
         probe?.activeMode = mode.name
         val image: Image? = when (mode) {
-            SurfaceMode.D3D11_RING -> d3d11Ring.currentFrameImage(env.directContext)?.also { img ->
-                probe?.onFrameReady(d3d11Ring.lastState, img, env.directContext)
+            SurfaceMode.D3D11_RING -> {
+                lastGpuEnv = env
+                var resolved: Image? = null
+                SkikoAccess.withRendererDrawLock(env) {
+                    resolved = d3d11Ring.currentFrameImage(env.directContext)
+                    resolved?.let { img ->
+                        probe?.onFrameReady(d3d11Ring.lastState, img, env.directContext)
+                    }
+                }
+                resolved
             }
             SurfaceMode.D3D11_READBACK -> d3d11Readback.currentFrameImage()?.also { img ->
                 probe?.onFrameReady(d3d11Readback.lastState, img, null)
             }
-            SurfaceMode.MACOS_RING -> macosRing.currentFrameImage(env.directContext)?.also { img ->
-                probe?.onFrameReady(macosRing.lastState, img, env.directContext)
+            SurfaceMode.MACOS_RING -> {
+                lastGpuEnv = env
+                var resolved: Image? = null
+                SkikoAccess.withRendererDrawLock(env) {
+                    resolved = macosRing.currentFrameImage(env.directContext)
+                    resolved?.let { img ->
+                        probe?.onFrameReady(macosRing.lastState, img, env.directContext)
+                    }
+                }
+                resolved
             }
             SurfaceMode.MACOS_READBACK -> macosReadback.currentFrameImage()?.also { img ->
                 probe?.onFrameReady(macosReadback.lastState, img, null)
@@ -1067,9 +1117,19 @@ private class PikoSurfaceController(private val mediamp: MpvMediampPlayer) {
 
     private fun releaseActiveMode() {
         when (activeMode) {
-            SurfaceMode.D3D11_RING -> d3d11Ring.release()
+            SurfaceMode.D3D11_RING -> {
+                SkikoAccess.withRendererDrawLock(lastGpuEnv) {
+                    d3d11Ring.release()
+                }
+                lastGpuEnv = null
+            }
             SurfaceMode.D3D11_READBACK -> d3d11Readback.release()
-            SurfaceMode.MACOS_RING -> macosRing.release()
+            SurfaceMode.MACOS_RING -> {
+                SkikoAccess.withRendererDrawLock(lastGpuEnv) {
+                    macosRing.release()
+                }
+                lastGpuEnv = null
+            }
             SurfaceMode.MACOS_READBACK -> macosReadback.release()
             SurfaceMode.OPENGL_RING -> {
                 val env = lastLinuxEnv
@@ -1108,6 +1168,7 @@ private class PikoSurfaceController(private val mediamp: MpvMediampPlayer) {
             releaseActiveMode()
             activeMode = null
             destroyFallbackLinuxGlxContext()
+            lastGpuEnv = null
             lastLinuxEnv = null
             if (WinRTSupport.isWindows && hintedShimPtr != 0L && handlePtr != 0L) {
                 runCatching { nSetConsumerDeviceHintD3D11(handlePtr, 0L) }
@@ -1235,6 +1296,7 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
     private var wrappedGeneration = -1
     private var surfaceContext: DirectContext? = null
     private var cachedFrame: Image? = null
+    private val retiredFrames = ArrayDeque<Image>()
     private var cachedState = 0L
 
     val lastState: Long get() = cachedState
@@ -1290,10 +1352,33 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
         val blit = blitSurface ?: return cachedFrame
         source.notifyContentWillChange(ContentChangeMode.DISCARD)
         source.draw(blit.canvas, 0, 0, null)
-        cachedFrame?.close()
-        cachedFrame = blit.makeImageSnapshot()
+        val nextFrame = blit.makeImageSnapshot()
+        retireCachedFrame()
+        cachedFrame = nextFrame
         cachedState = state
-        return cachedFrame
+        return nextFrame
+    }
+
+    private fun isSurfaceContextAlive(): Boolean =
+        surfaceContext?.let { !it.isClosed } ?: false
+
+    private fun retireCachedFrame() {
+        val old = cachedFrame ?: return
+        cachedFrame = null
+        if (isSurfaceContextAlive()) {
+            retiredFrames.addLast(old)
+            drainRetiredFrames(keepAtMost = RETIRED_FRAME_DELAY)
+        }
+    }
+
+    private fun drainRetiredFrames(keepAtMost: Int) {
+        val contextAlive = isSurfaceContextAlive()
+        while (retiredFrames.size > keepAtMost) {
+            val frame = retiredFrames.removeFirst()
+            if (contextAlive) {
+                frame.close()
+            }
+        }
     }
 
     private fun rewrapBuffers(
@@ -1302,9 +1387,15 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
         height: Int,
         directContext: DirectContext,
     ): Boolean {
+        if (surfaceContext === directContext && !directContext.isClosed) {
+            directContext.flush()
+        }
         if (surfaceContext !== null && surfaceContext !== directContext) {
-            cachedFrame?.close()
+            if (isSurfaceContextAlive()) {
+                cachedFrame?.close()
+            }
             cachedFrame = null
+            drainRetiredFrames(keepAtMost = 0)
             cachedState = 0L
         }
         closeWraps(canDeleteGlObjects = true)
@@ -1314,13 +1405,13 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
             val texture = getBufferTexture(i)
             if (texture == 0L) {
                 logOnce("buffer $i has no shared texture")
-                closeWraps(canDeleteGlObjects = true)
+                closeWraps(canDeleteGlObjects = true, contextAlive = !directContext.isClosed)
                 return false
             }
             val created = makeRenderTarget(width, height, texture)
             if (created == null) {
                 logOnce("failed to create backend render target for buffer $i")
-                closeWraps(canDeleteGlObjects = true)
+                closeWraps(canDeleteGlObjects = true, contextAlive = !directContext.isClosed)
                 return false
             }
             val (target, cleanup) = created
@@ -1339,7 +1430,7 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
                 target.close()
                 cleanup?.invoke(true)
                 if (resetsGlStateOnWrap) directContext.resetGLAll()
-                closeWraps(canDeleteGlObjects = true)
+                closeWraps(canDeleteGlObjects = true, contextAlive = !directContext.isClosed)
                 return false
             }
             renderTargets[i] = target
@@ -1351,13 +1442,13 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
             Surface.makeRenderTarget(directContext, false, ImageInfo.makeN32Premul(width, height))
         }.onFailure { logOnce("creating blit surface failed", it) }.getOrNull()
         if (blitSurface == null) {
-            closeWraps(canDeleteGlObjects = true)
+            closeWraps(canDeleteGlObjects = true, contextAlive = !directContext.isClosed)
             return false
         }
 
         val currentGeneration = ((getFrameState() ushr 48) and 0xFFFF).toInt()
         if (currentGeneration != generation) {
-            closeWraps(canDeleteGlObjects = true)
+            closeWraps(canDeleteGlObjects = true, contextAlive = !directContext.isClosed)
             return false
         }
 
@@ -1366,10 +1457,15 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
         return true
     }
 
-    private fun closeWraps(canDeleteGlObjects: Boolean) {
+    private fun closeWraps(
+        canDeleteGlObjects: Boolean,
+        contextAlive: Boolean = isSurfaceContextAlive(),
+    ) {
         var hadCleanup = false
         for (i in 0 until RING_BUFFER_COUNT) {
-            wrappedSurfaces[i]?.close()
+            if (contextAlive) {
+                wrappedSurfaces[i]?.close()
+            }
             wrappedSurfaces[i] = null
             renderTargets[i]?.close()
             renderTargets[i] = null
@@ -1379,10 +1475,12 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
             }
             extraCleanups[i] = null
         }
-        blitSurface?.close()
+        if (contextAlive) {
+            blitSurface?.close()
+        }
         blitSurface = null
-        if (hadCleanup && canDeleteGlObjects && resetsGlStateOnWrap) {
-            surfaceContext?.takeUnless { it.isClosed }?.resetGLAll()
+        if (hadCleanup && canDeleteGlObjects && resetsGlStateOnWrap && contextAlive) {
+            surfaceContext?.resetGLAll()
         }
         wrappedGeneration = -1
     }
@@ -1395,11 +1493,17 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
     }
 
     fun release(canDeleteGlObjects: Boolean = true) {
-        cachedFrame?.close()
+        val contextAlive = isSurfaceContextAlive()
+        if (contextAlive) {
+            surfaceContext?.flush()
+            cachedFrame?.close()
+        }
         cachedFrame = null
+        drainRetiredFrames(keepAtMost = 0)
         cachedState = 0L
-        closeWraps(canDeleteGlObjects)
+        closeWraps(canDeleteGlObjects, contextAlive)
         surfaceContext = null
+        ackRetiredBuffers()
         setSurfaceConfig(0, 0, 0L)
         requestedWidth = 0
         requestedHeight = 0
@@ -1408,6 +1512,8 @@ private abstract class BaseRingConsumer(protected val handlePtr: Long) {
 
     private companion object {
         const val RING_BUFFER_COUNT = 3
+        // 延迟 2 帧关闭旧 GPU Image，确保 SkiaLayer.update() 替换 SkPicture 不会在 drawLock 外触发最终析构
+        const val RETIRED_FRAME_DELAY = 2
     }
 }
 

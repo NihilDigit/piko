@@ -90,10 +90,12 @@
 -keepclassmembers class org.jetbrains.skiko.renderer.Direct3DRenderer {
     *** device;
     *** context;
+    *** drawLock;
 }
 -keepclassmembers class org.jetbrains.skiko.renderer.MetalRenderer {
     *** adapter;
     *** context;
+    *** drawLock;
 }
 -keepclassmembers class org.jetbrains.skiko.MetalAdapter {
     *** getPtr();
