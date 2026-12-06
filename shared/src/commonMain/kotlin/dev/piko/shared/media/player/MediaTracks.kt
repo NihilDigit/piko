@@ -29,7 +29,7 @@ val MediaTrack.chineseVariant: ChineseSubtitleVariant?
  * 综合轨道语言码、轨道标题与外挂文件名识别中文简繁变体。
  *
  * 优先级：显式简繁语言码 > 标题中的简繁标识 > 外挂文件名中的简繁标识 > 通用中文标识（chi/zho/zh 等）。
- * 兼容 Android ICU 正则：仅使用 `[0-9]` 与 `\p{script=Han}`。
+ * 兼容 Android ICU 与 Kotlin/Native（iOS）正则：仅使用 ASCII 字符类，独立汉字边界判断走纯代码点扫描。
  */
 fun detectChineseSubtitleVariant(
     language: String?,
@@ -359,8 +359,8 @@ private fun classifyChineseSource(raw: String): ChineseSubtitleVariant? {
         return ChineseSubtitleVariant.Generic
     }
 
-    val hasChsCjk = CHS_CJK_HINTS.any { it in text } || STANDALONE_CHS_HAN_REGEX.containsMatchIn(text)
-    val hasChtCjk = CHT_CJK_HINTS.any { it in text } || STANDALONE_CHT_HAN_REGEX.containsMatchIn(text)
+    val hasChsCjk = CHS_CJK_HINTS.any { it in text } || hasStandaloneHanMarker(text, '简', '簡')
+    val hasChtCjk = CHT_CJK_HINTS.any { it in text } || hasStandaloneHanMarker(text, '繁')
     if (hasChsCjk && !hasChtCjk) return ChineseSubtitleVariant.Simplified
     if (hasChtCjk && !hasChsCjk) return ChineseSubtitleVariant.Traditional
     if (hasChsCjk && hasChtCjk) return ChineseSubtitleVariant.Generic
@@ -462,9 +462,53 @@ private val CHS_CJK_HINTS = listOf("简体", "簡體", "简中", "簡中", "简�
 private val CHT_CJK_HINTS = listOf("繁体", "繁體", "正体", "正體", "繁中", "繁日", "繁英", "繁双", "繁雙", "繁字")
 private val GENERIC_CJK_HINTS = listOf("中文", "中字", "国语", "國語", "汉语", "漢語")
 
-// 仅当「简」「簡」「繁」前后不是其他汉字时才算独立简繁标（避免命中人名/片名中的「简单」「繁荣」等词）
-private val STANDALONE_CHS_HAN_REGEX = Regex("""(?<!\p{script=Han})[简簡](?!\p{script=Han})""")
-private val STANDALONE_CHT_HAN_REGEX = Regex("""(?<!\p{script=Han})繁(?!\p{script=Han})""")
+/**
+ * 判断 [text] 中是否存在前后均非汉字的独立标识字符（避免命中人名、片名中的「简单」「繁荣」等词）。
+ * 不使用 `\p{script=Han}`：Kotlin/Native 正则引擎不支持 Unicode script 属性，文件初始化时会抛出 PatternSyntaxException。
+ */
+private fun hasStandaloneHanMarker(text: String, vararg markers: Char): Boolean {
+    val len = text.length
+    for (i in 0 until len) {
+        if (text[i] !in markers) continue
+        val prevIsHan = if (i > 0) {
+            val prev = text[i - 1]
+            if (prev.isLowSurrogate() && i >= 2 && text[i - 2].isHighSurrogate()) {
+                isHanCodePoint(surrogateCodePoint(text[i - 2], prev))
+            } else {
+                isHanCodePoint(prev.code)
+            }
+        } else {
+            false
+        }
+        if (prevIsHan) continue
+        val nextIsHan = if (i + 1 < len) {
+            val next = text[i + 1]
+            if (next.isHighSurrogate() && i + 2 < len && text[i + 2].isLowSurrogate()) {
+                isHanCodePoint(surrogateCodePoint(next, text[i + 2]))
+            } else {
+                isHanCodePoint(next.code)
+            }
+        } else {
+            false
+        }
+        if (!nextIsHan) return true
+    }
+    return false
+}
+
+private fun surrogateCodePoint(high: Char, low: Char): Int =
+    0x10000 + ((high.code - 0xD800) shl 10) + (low.code - 0xDC00)
+
+private fun isHanCodePoint(cp: Int): Boolean =
+    cp in 0x4E00..0x9FFF ||
+        cp in 0x3400..0x4DBF ||
+        cp in 0xF900..0xFAFF ||
+        cp in 0x20000..0x2A6DF ||
+        cp in 0x2A700..0x2CEAF ||
+        cp in 0x2CEB0..0x2EBE0 ||
+        cp in 0x2EBF0..0x2EE5D ||
+        cp in 0x2F800..0x2FA1F ||
+        cp in 0x30000..0x323AF
 
 private val CHS_COMPOUND_REGEX = Regex("""(?<![a-z0-9])(zh-hans|zh-cn|zh-sg|gb-cn|chs-jp|chs-jpn|gb-jp|sc-jp|jp-sc|chs&jp|chs&jpn)(?![a-z0-9])""")
 private val CHT_COMPOUND_REGEX = Regex("""(?<![a-z0-9])(zh-hant|zh-tw|zh-hk|zh-mo|cht-jp|cht-jpn|big5-jp|tc-jp|jp-tc|cht&jp|cht&jpn)(?![a-z0-9])""")
