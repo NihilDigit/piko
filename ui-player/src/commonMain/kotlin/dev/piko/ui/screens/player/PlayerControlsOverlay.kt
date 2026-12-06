@@ -156,6 +156,10 @@ fun MobilePlayerControls(
     onRotationChange: (Int) -> Unit = {},
     onPickLocalSubtitle: (() -> Unit)? = null,
     onPickDriveSubtitle: ((FileStat) -> Unit)? = null,
+    subtitleDelayMillis: Long = 0L,
+    onSubtitleDelayChange: ((Long) -> Unit)? = null,
+    videoGcid: String? = null,
+    onMountOnlineSubtitle: ((name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
@@ -281,6 +285,7 @@ fun MobilePlayerControls(
         ui.currentSelectedAudioId = selectedAudioTrackId
         ui.currentSubtitleTracks = subtitleTracks
         ui.currentSelectedSubtitleId = selectedSubtitleTrackId
+        ui.currentSubtitleDelayMillis = subtitleDelayMillis
         ui.currentHasPrevious = hasPrevious
         ui.currentHasNext = hasNext
         ui.currentHasStats = playbackStats != null
@@ -295,6 +300,7 @@ fun MobilePlayerControls(
     val latestOnRotationChange by rememberUpdatedState(onRotationChange)
     val latestOnSelectAudioTrack by rememberUpdatedState(onSelectAudioTrack)
     val latestOnSelectSubtitleTrack by rememberUpdatedState(onSelectSubtitleTrack)
+    val latestOnSubtitleDelayChange by rememberUpdatedState(onSubtitleDelayChange)
     val latestOnPrevious by rememberUpdatedState(onPrevious)
     val latestOnNext by rememberUpdatedState(onNext)
     val latestFramelessWindow by rememberUpdatedState(framelessWindow)
@@ -315,6 +321,7 @@ fun MobilePlayerControls(
                 onPrevious = latestOnPrevious,
                 onNext = latestOnNext,
                 onSelectAudioTrack = latestOnSelectAudioTrack,
+                onSubtitleDelayChange = latestOnSubtitleDelayChange,
                 onToggleAlwaysOnTop = latestWindowActions?.onToggleAlwaysOnTop
                     ?: latestFramelessWindow?.let { fw -> { fw.setAlwaysOnTop(!fw.isAlwaysOnTop) } },
                 letFocusedControlHandleSpace = letFocusedControlHandleSpace,
@@ -419,7 +426,7 @@ fun MobilePlayerControls(
     val hasTracksEntry = subtitleTracks.isNotEmpty() || audioTracks.size > 1 ||
         originalSubtitleHints.isNotEmpty() ||
         aiSubtitleState.available ||
-        onPickLocalSubtitle != null || onPickDriveSubtitle != null
+        onPickLocalSubtitle != null || onPickDriveSubtitle != null || onMountOnlineSubtitle != null
     val hasSettingsEntry = hasTracksEntry || fileActions.isNotEmpty() || playbackSpeed != null ||
         qualityOptions.isNotEmpty() || aspectRatio != null || onSeekStepChange != null ||
         onSubtitleStyleChange != null
@@ -1107,6 +1114,11 @@ fun MobilePlayerControls(
                 onSelectSubtitleTrack = onSelectSubtitleTrack,
                 onPickLocalSubtitle = onPickLocalSubtitle,
                 onPickDriveSubtitle = onPickDriveSubtitle,
+                subtitleDelayMillis = subtitleDelayMillis,
+                onSubtitleDelayChange = onSubtitleDelayChange,
+                videoGcid = videoGcid,
+                videoDurationMillis = durationMillis,
+                onMountOnlineSubtitle = onMountOnlineSubtitle,
                 subtitleStyle = subtitleStyle,
                 onSubtitleStylePreview = { preview ->
                     previewSubtitleStyle = preview

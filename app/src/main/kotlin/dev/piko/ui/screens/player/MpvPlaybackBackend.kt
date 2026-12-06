@@ -31,6 +31,7 @@ import dev.piko.shared.media.player.VideoContentRect
 import dev.piko.shared.media.player.VideoCropRegion
 import dev.piko.shared.media.player.VideoZoom
 import dev.piko.shared.media.player.videoContentRect
+import dev.piko.shared.media.player.clampSubtitleDelayMillis
 import dev.piko.shared.media.player.mpvSubtitleAddCommands
 import dev.piko.shared.media.player.mpvSubtitleCodepage
 import dev.piko.shared.media.player.mpvSubtitleLanguages
@@ -130,6 +131,7 @@ internal class MpvPlaybackBackend(
 
     // 当前文件的外挂字幕，等 FILE_LOADED 再挂：loadfile 之前 sub-add 会挂到上一个文件上
     @Volatile private var pendingSubtitles: List<ExternalSubtitle> = emptyList()
+    @Volatile private var currentSubtitleDelayMillis: Long = 0L
 
     // 最近一次 loadfile 已到 FILE_LOADED。手动挂的字幕据此决定立即 sub-add 还是排进上面那一批
     @Volatile var fileLoaded = false
@@ -325,11 +327,13 @@ internal class MpvPlaybackBackend(
         val isMpegTsTranscode = target is PlaybackTarget.Url && target.isMpegTsTranscode
         val slang = mpvSubtitleLanguages()
         val subCodepage = mpvSubtitleCodepage()
+        val subDelaySec = currentSubtitleDelayMillis / 1000.0
         onMpv {
             mpv.setPropertyString("hwdec", targetHwdec)
             if (!preview) {
                 mpv.setPropertyString("slang", slang)
                 mpv.setPropertyString("sub-codepage", subCodepage)
+                mpv.setPropertyDouble("sub-delay", subDelaySec)
                 if (isMpegTsTranscode) {
                     mpv.setPropertyString("demuxer-lavf-probesize", "$MPEGTS_TRANSCODE_PROBE_BYTES")
                     mpv.setPropertyString("demuxer-lavf-analyzeduration", "$MPEGTS_TRANSCODE_ANALYZE_SECONDS")
@@ -723,6 +727,15 @@ internal class MpvPlaybackBackend(
                 runCatching { mpv.setPropertyString(key, value) }
             }
         }
+    }
+
+    override val supportsSubtitleDelay: Boolean get() = !preview
+
+    override fun setSubtitleDelay(delayMillis: Long) {
+        if (released || preview) return
+        val clamped = clampSubtitleDelayMillis(delayMillis)
+        currentSubtitleDelayMillis = clamped
+        onMpv { mpv.setPropertyDouble("sub-delay", clamped / 1000.0) }
     }
 
     private fun resolveAndroidSubtitleFont(style: SubtitleStylePrefs, allowDiskScan: Boolean): String = when (style.fontPreset) {

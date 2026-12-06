@@ -737,6 +737,9 @@ private fun VideoPlayerContent(
             val pickDriveSubtitle: (FileStat) -> Unit = remember(state) {
                 { file -> state.addDriveSubtitle(file.id, file.name) }
             }
+            val mountOnlineSubtitle: (String, ByteArray, String?) -> Unit = remember(state) {
+                { name, utf8Bytes, language -> state.addOnlineSubtitle(state.fileId, name, utf8Bytes, language) }
+            }
             val handleSubtitleStylePreview: (SubtitleStylePrefs) -> Unit = remember(backend) {
                 { backend.setSubtitleStyle(it) }
             }
@@ -824,6 +827,10 @@ private fun VideoPlayerContent(
                 onRotationChange = handleRotationChange,
                 onPickLocalSubtitle = pickLocalSubtitle.takeIf { state.canAddSubtitle },
                 onPickDriveSubtitle = pickDriveSubtitle.takeIf { state.canAddSubtitle },
+                subtitleDelayMillis = state.subtitleDelayMillis,
+                onSubtitleDelayChange = if (state.supportsSubtitleDelay) state::setSubtitleDelay else null,
+                videoGcid = state.currentGcid,
+                onMountOnlineSubtitle = mountOnlineSubtitle.takeIf { state.canAddSubtitle && services.onlineSubtitles != null },
                 subtitleStyle = subtitleStyle,
                 onSubtitleStylePreview = handleSubtitleStylePreview,
                 onSubtitleStyleChange = handleSubtitleStyleChange,

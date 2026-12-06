@@ -77,10 +77,11 @@ import dev.piko.ui.screens.drive.withoutSavedState
 import dev.piko.ui.theme.LocalFixedColors
 import dev.piko.ui.theme.tabular
 
-internal enum class PlayerSheet { Episodes, Settings, Tracks, DriveSubtitles, AiSubtitleLanguages, SubtitleStyle, Stats, Speed, Quality }
+internal enum class PlayerSheet { Episodes, Settings, Tracks, DriveSubtitles, OnlineSubtitles, AiSubtitleLanguages, SubtitleStyle, Stats, Speed, Quality }
 
 internal fun PlayerSheet.parentSheet(): PlayerSheet? = when (this) {
     PlayerSheet.DriveSubtitles -> PlayerSheet.Tracks
+    PlayerSheet.OnlineSubtitles -> PlayerSheet.Tracks
     PlayerSheet.AiSubtitleLanguages -> PlayerSheet.Tracks
     PlayerSheet.SubtitleStyle -> PlayerSheet.Tracks
     else -> null
@@ -125,6 +126,7 @@ internal fun PlayerSheetHost(
             // 字幕目录里进出一层面板还会跟着跳。其余面板内容少，按内容定高
             val fixedHeight = sheet == PlayerSheet.Episodes ||
                 sheet == PlayerSheet.DriveSubtitles ||
+                sheet == PlayerSheet.OnlineSubtitles ||
                 sheet == PlayerSheet.AiSubtitleLanguages
             val height = if (fixedHeight) Modifier.fillMaxHeight(EPISODE_SHEET_HEIGHT_FRACTION) else Modifier
             Column(height.wheelStaysInSheet()) {
@@ -167,6 +169,7 @@ private fun PlayerSheet.tabLabel(): String = when (this) {
     PlayerSheet.Settings -> stringResource(Res.string.player_tab_settings)
     PlayerSheet.Stats -> stringResource(Res.string.player_tab_stats)
     PlayerSheet.DriveSubtitles -> sheetTitle()
+    PlayerSheet.OnlineSubtitles -> sheetTitle()
     PlayerSheet.AiSubtitleLanguages -> sheetTitle()
     PlayerSheet.SubtitleStyle -> stringResource(Res.string.subtitle_style_title)
     PlayerSheet.Speed -> sheetTitle()
@@ -210,6 +213,7 @@ private fun PlayerSheet.sheetTitle(): String = when (this) {
     PlayerSheet.Settings -> tr("播放设置", "Playback settings", "再生設定", "재생 설정", "播放設定")
     PlayerSheet.Tracks -> tr("音轨与字幕", "Audio and subtitles", "音声と字幕", "오디오 및 자막", "音軌與字幕")
     PlayerSheet.DriveSubtitles -> tr("从网盘选择字幕", "Choose subtitles from drive", "ドライブから字幕を選択", "드라이브에서 자막 선택", "從雲端硬碟選擇字幕")
+    PlayerSheet.OnlineSubtitles -> tr("在线搜索字幕", "Search subtitles online", "オンライン字幕検索", "온라인 자막 검색", "線上搜尋字幕")
     PlayerSheet.AiSubtitleLanguages -> tr("AI 字幕语言", "AI subtitle language", "AI 字幕の言語", "AI 자막 언어", "AI 字幕語言")
     PlayerSheet.SubtitleStyle -> stringResource(Res.string.subtitle_style_title)
     PlayerSheet.Stats -> tr("详细信息", "Details", "詳細情報", "세부 정보", "詳細資訊")

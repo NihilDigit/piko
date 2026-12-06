@@ -22,6 +22,8 @@ import dev.piko.shared.data.FilePikoCacheStore
 import dev.piko.shared.data.streamingCodec
 import kotlinx.serialization.json.Json
 import dev.piko.shared.sync.JvmSyncCipher
+import dev.piko.shared.media.subtitle.OnlineSubtitleService
+import dev.piko.shared.network.createPikoAuxiliaryHttpClient
 import dev.piko.shared.scrape.MetaTubeService
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -216,6 +218,18 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
                             dispatcher(okhttp3.Dispatcher().apply {
                                 maxRequests = 64
                                 maxRequestsPerHost = 16
+                            })
+                        }
+                    }
+                }
+            },
+            onlineSubtitles = OnlineSubtitleService(preferences = sessionManager) {
+                createPikoAuxiliaryHttpClient(OkHttp) {
+                    engine {
+                        config {
+                            dispatcher(okhttp3.Dispatcher().apply {
+                                maxRequests = 32
+                                maxRequestsPerHost = 8
                             })
                         }
                     }
