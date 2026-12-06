@@ -134,9 +134,8 @@ jobs:
           restore-keys: |
             konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-
 
-      # Apple Silicon xcode-27 runner 物理内存充裕：关闭 Android 目标免去 AGP 开销，同时配置
-      # Gradle 与 Kotlin/Native 堆为 6 GiB（不禁用 K/N 守护进程，避免 KGP fork 默认 3 GiB 子进程 OOM）；
-      # 开启 2 worker 并行编译 5 个叶 UI 模块的 klib。
+      # Apple Silicon xcode-27 runner 物理内存充裕：关闭 Android 目标免去 AGP 开销，将 Gradle 与
+      # Kotlin/Native 堆设为 8 GiB 以覆盖 PikoKit 全量 Release 静态链接峰值；开 2 worker 并行编译叶模块 klib。
       - name: Configure native linker memory
         shell: bash
         run: |
@@ -145,9 +144,9 @@ jobs:
           path = Path("gradle.properties")
           text = path.read_text()
           overrides = {
-              "org.gradle.jvmargs": "-Xmx6144m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8",
+              "org.gradle.jvmargs": "-Xmx8192m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8",
               "kotlin.daemon.jvmargs": "-Xmx3072m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC",
-              "kotlin.native.jvmargs": "-Xmx6144m -XX:+UseParallelGC",
+              "kotlin.native.jvmargs": "-Xmx8192m -XX:+UseParallelGC",
               "piko.enableAndroid": "false",
               "piko.enableIos": "true",
               "org.gradle.workers.max": "2",
