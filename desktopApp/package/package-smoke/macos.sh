@@ -86,7 +86,7 @@ hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$(dmg_of "$
 ditto "$mount/$package.app" "$bundle"
 hdiutil detach "$mount" -force > /dev/null
 [ "$(bundle_version)" = "$base_version" ] || fail "fresh install has version $(bundle_version)"
-codesign --verify --deep --strict "$bundle" || fail 'fresh install fails codesign --verify'
+codesign --verify --deep --strict -vv "$bundle" || fail 'fresh install fails codesign --verify'
 start_app auto
 sleep 25
 app_running || fail 'app exited within 25 s after launch'
@@ -142,7 +142,7 @@ until [ "$(bundle_version)" = "$next_version" ] && app_running; do
 done
 echo "updated to $next_version and reopened"
 sleep 5
-codesign --verify --deep --strict "$bundle" || fail 'updated bundle fails codesign --verify'
+codesign --verify --deep --strict -vv "$bundle" || fail 'updated bundle fails codesign --verify'
 leftover="$(find "$apps" -maxdepth 1 -name "$package.app.piko-update-*" | head -n 1)"
 [ -n "$leftover" ] && fail "temporary bundle left at $leftover"
 [ -d "$apps/$package.app.old" ] || fail 'the user backup next to the app was removed'
