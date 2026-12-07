@@ -116,6 +116,31 @@ class VideoZoomTest {
     }
 
     @Test
+    fun croppedSurfaceClampsContentToViewport() {
+        // SurfaceControl 变换的是裁切后的 1x1 画面：Crop 在原画路径可平移到裁掉的部分，
+        // 到了 Surface 路径必须按视口收敛，否则会把画面拖出屏幕露黑底
+        val crop = videoContentRect(
+            aspectRatio = PlayerAspectRatio.Crop,
+            videoAspect = 16f / 9f,
+            viewportWidth = 1080f,
+            viewportHeight = 2400f,
+        )!!
+        assertTrue(crop.widthFraction > 1f)
+        val bounded = VideoZoom(scale = 1.2f).pannedBy(dx = 1f, dy = 0f, content = crop.clampedToViewport())
+        assertEquals(0.1f, bounded.panX, 0.0001f)
+
+        val region = videoContentRect(
+            aspectRatio = PlayerAspectRatio.RegionCrop,
+            videoAspect = 16f / 9f,
+            viewportWidth = 1000f,
+            viewportHeight = 500f,
+            cropRegion = VideoCropRegion(left = 0.25f, top = 0.25f, right = 0.75f, bottom = 0.75f),
+        )!!
+        assertEquals(1f, region.clampedToViewport().widthFraction, 0.0001f)
+        assertEquals(1f, region.clampedToViewport().heightFraction, 0.0001f)
+    }
+
+    @Test
     fun resetZoomCannotPan() {
         val zoom = VideoZoom(scale = 1f).pannedBy(dx = 0.4f, dy = -0.4f, content = VideoContentRect(1f, 1f))
         assertTrue(!zoom.isZoomed)

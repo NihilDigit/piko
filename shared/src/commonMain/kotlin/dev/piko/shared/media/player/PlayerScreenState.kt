@@ -881,6 +881,8 @@ class PlayerScreenState(
 
     val isVideoZoomed: Boolean get() = backend.isVideoZoomed
 
+    val videoZoomUsesCroppedSurface: Boolean get() = backend.videoZoomUsesCroppedSurface
+
     fun setVideoZoom(zoom: VideoZoom) = backend.setVideoZoom(zoom)
 
 

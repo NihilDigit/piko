@@ -87,7 +87,16 @@ data class VideoZoom(
 data class VideoContentRect(
     val widthFraction: Float,
     val heightFraction: Float,
-)
+) {
+    /**
+     * 收敛到视口本身。SurfaceControl 变换的对象是已经裁切过的 1×1 画面，
+     * Crop / RegionCrop 被裁掉的部分不在缓冲区里，平移边界不能再按大于 1 的内容尺寸计算。
+     */
+    fun clampedToViewport(): VideoContentRect = VideoContentRect(
+        widthFraction = widthFraction.coerceAtMost(1f),
+        heightFraction = heightFraction.coerceAtMost(1f),
+    )
+}
 
 /**
  * 计算当前画面比例模式下画面相对视口的尺寸。

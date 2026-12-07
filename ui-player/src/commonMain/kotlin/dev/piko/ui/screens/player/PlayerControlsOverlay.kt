@@ -121,6 +121,7 @@ fun MobilePlayerControls(
     onCropRegionChange: (VideoCropRegion?) -> Unit = {},
     isVideoZoomed: Boolean = false,
     supportsVideoZoom: Boolean = false,
+    videoZoomUsesCroppedSurface: Boolean = false,
     videoZoomProvider: () -> VideoZoom = { VideoZoom.Reset },
     onVideoZoomChange: ((VideoZoom) -> Unit)? = null,
     onQualityChange: (String) -> Unit,
@@ -566,6 +567,7 @@ fun MobilePlayerControls(
                 },
                 seekTapActive = { ui.doubleTapVisible && ui.tapSeekRound && pointerSource.isTouchLike },
                 supportsVideoZoom = supportsVideoZoom && onVideoZoomChange != null,
+                videoZoomUsesCroppedSurface = videoZoomUsesCroppedSurface,
                 videoZoomProvider = videoZoomProvider,
                 onVideoZoomChange = onVideoZoomChange,
                 videoAspect = videoAspect,
@@ -609,8 +611,8 @@ fun MobilePlayerControls(
                     onClick = onToggleFullscreen,
                 )
                 RestoreViewPromptButton(
-                    // 放大后控件收起也留着，否则还原入口会跟着底栏一起消失
-                    visible = !ui.isLocked && !modalOverlayOpen && !isSeeking && !speedOverlayActive &&
+                    // 与其它底栏控件同一套显隐门控，避免常驻底部遮挡字幕
+                    visible = chromeVisible && !isSeeking && !speedOverlayActive &&
                         errorMessage == null &&
                         (isVideoZoomed || aspectRatio == PlayerAspectRatio.RegionCrop),
                     onClick = {

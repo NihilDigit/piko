@@ -140,6 +140,7 @@ internal fun PlayerGestureLayer(
     // 为 true 时两侧的单点也交给 onDoubleTap，不等第二下：双击进退之后，读数还在就接着点
     seekTapActive: () -> Boolean = { false },
     supportsVideoZoom: Boolean = false,
+    videoZoomUsesCroppedSurface: Boolean = false,
     // 读取当前缩放状态而不是经组合参数传入：逐帧手势不应该让整个控件层重组
     videoZoomProvider: () -> VideoZoom = { VideoZoom.Reset },
     onVideoZoomChange: ((VideoZoom) -> Unit)? = null,
@@ -170,6 +171,7 @@ internal fun PlayerGestureLayer(
     val currentCanPrevious by rememberUpdatedState(canPrevious)
     val currentCanNext by rememberUpdatedState(canNext)
     val currentSupportsZoom by rememberUpdatedState(supportsVideoZoom)
+    val currentVideoZoomUsesCroppedSurface by rememberUpdatedState(videoZoomUsesCroppedSurface)
     val currentVideoZoomProvider by rememberUpdatedState(videoZoomProvider)
     val zoomChanged by rememberUpdatedState(onVideoZoomChange)
     val currentVideoAspect by rememberUpdatedState(videoAspect)
@@ -330,7 +332,10 @@ internal fun PlayerGestureLayer(
                                 viewportWidth = viewportWidth,
                                 viewportHeight = viewportHeight,
                                 cropRegion = currentCropRegion,
-                            )
+                            )?.let { rect ->
+                                // SurfaceControl 变换的是裁切后的画面，Crop / RegionCrop 的平移上限按视口 1x1 算
+                                if (currentVideoZoomUsesCroppedSurface) rect.clampedToViewport() else rect
+                            }
                         } else {
                             null
                         }
@@ -545,15 +550,7 @@ internal fun PlayerGestureLayer(
                         }
 
                         fun updateDrag(position: Offset, w: Float, h: Float) {
-                            if (seekCancelArmed != null) {
-                                val inZone = inSeekCancelZone(position, w, h)
-                                if (inZone && seekCancelArmed == false) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                }
-                                seekCancelArmed = inZone
-                            }
-                            // 始终从手势起点 + 累计位移算平移。若拿上一帧状态再加累计位移，位移会被反复叠加，
-                            // 几下就冲到边界，看起来像只有左右两个刻度。
+                            // 平移优先于进退取消区：否则放大后拖动经过左上/右上角会误触发取消震动
                             if (panStartZoom != null && zoomContent != null) {
                                 val next = PlayerGesture.Zoom(
                                     panStartZoom.pannedBy(
@@ -564,6 +561,13 @@ internal fun PlayerGestureLayer(
                                 )
                                 zoomChanged?.invoke(next.zoom)
                                 return
+                            }
+                            if (seekCancelArmed != null) {
+                                val inZone = inSeekCancelZone(position, w, h)
+                                if (inZone && seekCancelArmed == false) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                }
+                                seekCancelArmed = inZone
                             }
                             when (val current = activeGesture) {
                                 is PlayerGesture.Seek -> {

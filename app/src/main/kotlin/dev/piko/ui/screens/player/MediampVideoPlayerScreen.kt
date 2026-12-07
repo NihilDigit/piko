@@ -601,6 +601,7 @@ fun MediampVideoPlayerScreen(
                     videoZoomProvider = state::videoZoom,
                     isVideoZoomed = state.isVideoZoomed,
                     supportsVideoZoom = state.supportsVideoZoom,
+                    videoZoomUsesCroppedSurface = state.videoZoomUsesCroppedSurface,
                     onVideoZoomChange = state::setVideoZoom,
                     onQualityChange = state::selectQuality,
                     onRetry = state::retry,

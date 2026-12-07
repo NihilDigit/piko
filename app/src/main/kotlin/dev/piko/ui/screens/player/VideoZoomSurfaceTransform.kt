@@ -25,13 +25,27 @@ internal class VideoZoomSurfaceTransform {
     @Volatile private var lastZoom: VideoZoom = VideoZoom.Reset
 
     private val handler = Handler(Looper.getMainLooper())
-    private var pendingZoom: VideoZoom? = null
+    private val lock = Any()
+    private var pendingZoom: PendingZoom? = null
     private var drainScheduled = false
+    // 手势在主线程、画面宽高比变化在 mpv 事件线程；用序号保证后到的旧值不会覆盖新值
+    private var sequence = 0L
+    private var appliedSequence = 0L
+
+    private data class PendingZoom(val sequence: Long, val zoom: VideoZoom)
 
     private val drain = Runnable {
-        drainScheduled = false
-        val next = pendingZoom
-        pendingZoom = null
+        val next = synchronized(lock) {
+            drainScheduled = false
+            val pending = pendingZoom
+            pendingZoom = null
+            if (pending != null && pending.sequence > appliedSequence) {
+                appliedSequence = pending.sequence
+                pending.zoom
+            } else {
+                null
+            }
+        }
         if (next != null) applyNow(next)
     }
 
@@ -45,9 +59,6 @@ internal class VideoZoomSurfaceTransform {
         override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
     }
 
-    val isReady: Boolean
-        get() = surfaceView != null
-
     fun attach(view: SurfaceView) {
         if (surfaceView === view) return
         detach()
@@ -59,13 +70,17 @@ internal class VideoZoomSurfaceTransform {
 
     fun detach() {
         val view = surfaceView ?: return
+        synchronized(lock) {
+            sequence += 1
+            appliedSequence = sequence
+            pendingZoom = null
+            handler.removeCallbacks(drain)
+            drainScheduled = false
+        }
         applyNow(VideoZoom.Reset)
         view.removeOnLayoutChangeListener(layoutListener)
         runCatching { view.holder.removeCallback(surfaceCallback) }
         surfaceView = null
-        pendingZoom = null
-        handler.removeCallbacks(drain)
-        drainScheduled = false
         transaction?.close()
         transaction = null
     }
@@ -73,12 +88,24 @@ internal class VideoZoomSurfaceTransform {
     fun apply(zoom: VideoZoom) {
         lastZoom = zoom
         if (Looper.myLooper() == Looper.getMainLooper()) {
+            // 主线程直接应用：先清掉后台线程排队的旧值，避免它稍后覆盖这一帧
+            synchronized(lock) {
+                sequence += 1
+                pendingZoom = null
+                handler.removeCallbacks(drain)
+                drainScheduled = false
+                appliedSequence = sequence
+            }
             applyNow(zoom)
         } else {
-            pendingZoom = zoom
-            if (!drainScheduled) {
-                drainScheduled = true
-                handler.post(drain)
+            synchronized(lock) {
+                sequence += 1
+                if (sequence <= appliedSequence) return
+                pendingZoom = PendingZoom(sequence, zoom)
+                if (!drainScheduled) {
+                    drainScheduled = true
+                    handler.post(drain)
+                }
             }
         }
     }

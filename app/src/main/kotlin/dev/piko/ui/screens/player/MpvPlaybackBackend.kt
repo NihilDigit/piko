@@ -103,6 +103,8 @@ internal class MpvPlaybackBackend(
     // Android 13+ 把双指缩放交给 SurfaceControl 合成，脱离视频帧率；旧系统仍由 mpv 属性实现
     private val surfaceZoomTransform: VideoZoomSurfaceTransform? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) VideoZoomSurfaceTransform() else null
+    private var surfaceZoomReady by mutableStateOf(false)
+    override val videoZoomUsesCroppedSurface: Boolean get() = surfaceZoomReady
     // 逐帧双指手势只更新普通字段与待写几何，不写 Compose 状态，避免每帧重组整块播放控件
     private val geometryLock = Any()
     private var pendingGeometry: VideoGeometry? = null
@@ -293,6 +295,8 @@ internal class MpvPlaybackBackend(
         // 新文件从原始画面开始；mpv 的 video-zoom / video-pan-* 是运行时设置，不随 loadfile 复位
         currentVideoZoom = VideoZoom.Reset
         updateVideoZoomed(false)
+        // 上一部片可能还排着几何写入，先丢掉；open 末尾的复位会清掉 mpv 侧的实际值
+        synchronized(geometryLock) { pendingGeometry = null }
         surfaceZoomTransform?.apply(VideoZoom.Reset)
         // 段落预览与信息流片段仅关闭字幕轨（sid=no，音轨仍保留），无需挂载外挂字幕
         pendingSubtitles = if (preview) emptyList() else subtitles
@@ -515,6 +519,8 @@ internal class MpvPlaybackBackend(
         currentCropRegion = region
         if (region != null) {
             setAspectRatio(PlayerAspectRatio.RegionCrop)
+            // 重新框选后内容矩形变了，旧的放大/平移可能已经越界
+            reclampVideoZoom()
         } else if (currentAspectRatio == PlayerAspectRatio.RegionCrop) {
             setAspectRatio(PlayerAspectRatio.Fit)
         }
@@ -534,24 +540,39 @@ internal class MpvPlaybackBackend(
     }
 
     fun attachZoomSurface(view: SurfaceView) {
-        if (surfaceZoomTransform == null) return
-        surfaceZoomTransform.attach(view)
+        val transform = surfaceZoomTransform ?: return
+        transform.attach(view)
+        surfaceZoomReady = true
         applyVideoGeometry()
     }
 
     fun detachZoomSurface() {
         val transform = surfaceZoomTransform ?: return
         transform.detach()
+        surfaceZoomReady = false
         applyVideoGeometry()
     }
 
-    private fun currentContentRect(): VideoContentRect? = videoContentRect(
-        aspectRatio = currentAspectRatio,
-        videoAspect = videoAspect,
-        viewportWidth = surfaceWidth.toFloat(),
-        viewportHeight = surfaceHeight.toFloat(),
-        cropRegion = currentCropRegion,
-    )
+    private fun currentContentRect(): VideoContentRect? {
+        val rect = videoContentRect(
+            aspectRatio = currentAspectRatio,
+            videoAspect = videoAspect,
+            viewportWidth = surfaceWidth.toFloat(),
+            viewportHeight = surfaceHeight.toFloat(),
+            cropRegion = currentCropRegion,
+        ) ?: return null
+        // SurfaceControl 变换的是裁切后的画面，Crop / RegionCrop 超出视口的部分已经不在缓冲区里
+        return if (surfaceZoomReady) rect.clampedToViewport() else rect
+    }
+
+    /** 画面比例、旋转或裁剪区变化后，把旧的缩放与平移按新边界重新收敛。 */
+    private fun reclampVideoZoom() {
+        val clamped = currentVideoZoom.clampedTo(currentContentRect())
+        if (clamped == currentVideoZoom) return
+        currentVideoZoom = clamped
+        updateVideoZoomed(clamped.isZoomed)
+        applyVideoGeometry()
+    }
 
     /**
      * 把画面比例模式与双指缩放一起换算成 mpv 的 `keepaspect` / `panscan` / `video-zoom` / `video-pan-*`。
@@ -573,7 +594,7 @@ internal class MpvPlaybackBackend(
         val basePanY = region?.let { (0.5f - it.centerY).toDouble() } ?: 0.0
         val userScale = if (mode == PlayerAspectRatio.Stretch) VideoZoom.MIN_SCALE else zoom.scale
         // 有 SurfaceControl 时用户缩放交给系统合成器，mpv 只负责画面比例与区域裁剪，避免两层缩放叠加
-        val surfaceTransform = surfaceZoomTransform?.takeIf { it.isReady }
+        val surfaceTransform = surfaceZoomTransform?.takeIf { surfaceZoomReady }
         val scale = if (surfaceTransform != null) VideoZoom.MIN_SCALE else userScale
         val scaledZoom = baseZoom + ln(scale.toDouble()) / ln(2.0)
         val panX = if (surfaceTransform == null && content != null && content.widthFraction > 0f) {
@@ -882,6 +903,8 @@ internal class MpvPlaybackBackend(
         redrawGate.releaseAll()
         if (released) return
         released = true
+        surfaceZoomTransform?.detach()
+        surfaceZoomReady = false
         mpv.removeObserver(this)
         mpv.removeLogObserver(this)
         // 排在已投递的调用之后：它们还要用这个句柄
@@ -1117,7 +1140,12 @@ internal class MpvPlaybackBackend(
     private fun updateVideoAspect() {
         val aspect = rawAspect?.takeIf { it > 0.0 } ?: return
         videoAspect = if (rotateDegrees % 180L == 0L) aspect.toFloat() else (1.0 / aspect).toFloat()
-        // 画面宽高比变了，裁切基准与平移换算都要跟着重算；区域裁剪的缩放也在这里重新叠加
+        // 画面宽高比变了，裁切基准与平移换算都要跟着重算；旧的放大/平移按新边界重新收敛
+        val clamped = currentVideoZoom.clampedTo(currentContentRect())
+        if (clamped != currentVideoZoom) {
+            currentVideoZoom = clamped
+            updateVideoZoomed(clamped.isZoomed)
+        }
         applyVideoGeometry()
     }
 
