@@ -31,6 +31,14 @@ on:
         description: 可选：用源码构建 pikpak-kotlin（仅手动调试用，留空用正式发布版）
         type: string
         default: ''
+      prelinked-run-id:
+        description: 可选：复用指定运行已编好的 PikoKit 产物直接测试归档（仅手动调试用）
+        type: string
+        default: ''
+      prelinked-artifact-name:
+        description: 可选：配合 prelinked-run-id 指定产物名（留空按默认规则推导）
+        type: string
+        default: ''
   workflow_call:
     inputs:
       version:
@@ -56,6 +64,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-ios-ipa-${{ github.ref }}-${{ github.event_name }}
@@ -64,9 +73,10 @@ concurrency:
 jobs:
   link:
     # PikoKit Release 全量静态链接存活老年代峰值约 6.5 GiB：使用 14 GiB 内存的 macos-15-intel，
-    # 配合 JDK 21 默认 G1GC 为 K/N 分配 10.5 GiB 堆（Gradle 调度进程仅保留 1.5 GiB）。
+    # 配合 JDK 21 默认 G1GC 为进程内 Gradle/K2Native 分配 11 GiB 堆。
+    if: github.event_name != 'workflow_dispatch' || inputs.prelinked-run-id == ''
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CONFIGURATION_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.configuration || 'Release' }}
       PIKPAK_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.pikpak-ref || '' }}
@@ -217,7 +227,6 @@ jobs:
         with:
           name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pikokit-prelinked.tar.gz
-          archive: false
           if-no-files-found: error
           retention-days: 1
 
@@ -225,6 +234,11 @@ jobs:
     # 使用 Apple Silicon `xcode-27` runner（Xcode 27.1 / iOS 27.1 SDK，适配 iPhone Duo 展开全屏，见 #79），
     # 直接消费上一阶段编好的 PikoKit.framework 与 compose-resources，在数分钟内完成宿主编译与 IPA 归档。
     needs: [link]
+    if: >-
+      !cancelled() && (
+        needs.link.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && inputs.prelinked-run-id != '')
+      )
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -250,10 +264,20 @@ jobs:
           echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: Download prelinked PikoKit bundle
+        if: github.event_name != 'workflow_dispatch' || inputs.prelinked-run-id == ''
         uses: actions/download-artifact@v7
         with:
           name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}
+
+      - name: Download prelinked PikoKit bundle from specified run
+        if: github.event_name == 'workflow_dispatch' && inputs.prelinked-run-id != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.prelinked-artifact-name || format('pikokit-prelinked-{0}-1', inputs.prelinked-run-id) }}
+          path: ${{ runner.temp }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.prelinked-run-id }}
 
       - name: Install XcodeGen, generate project and stage PikoKit
         shell: bash
