@@ -265,14 +265,14 @@ jobs:
 
       - name: Download prelinked PikoKit bundle
         if: github.event_name != 'workflow_dispatch' || inputs.prelinked-run-id == ''
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}
 
       - name: Download prelinked PikoKit bundle from specified run
         if: github.event_name == 'workflow_dispatch' && inputs.prelinked-run-id != ''
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.prelinked-artifact-name || format('pikokit-prelinked-{0}-1', inputs.prelinked-run-id) }}
           path: ${{ runner.temp }}
