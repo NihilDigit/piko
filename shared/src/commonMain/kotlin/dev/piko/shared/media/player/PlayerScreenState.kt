@@ -875,6 +875,17 @@ class PlayerScreenState(
 
     fun setCropRegion(region: VideoCropRegion?) = backend.setCropRegion(region)
 
+    val supportsVideoZoom: Boolean get() = backend.supportsVideoZoom
+
+    val videoZoom: VideoZoom get() = backend.videoZoom
+
+    val isVideoZoomed: Boolean get() = backend.isVideoZoomed
+
+    val videoZoomUsesCroppedSurface: Boolean get() = backend.videoZoomUsesCroppedSurface
+
+    fun setVideoZoom(zoom: VideoZoom) = backend.setVideoZoom(zoom)
+
+
     /** 播放详细信息面板的内容：从哪里读、哪一档，再加 mpv 读得到的编码与缓冲。面板开着时每秒取一次。 */
     fun stats(): List<PlaybackStatsSection> {
         // 走不走本机代理是实现细节，看的人只关心是不是在用流量

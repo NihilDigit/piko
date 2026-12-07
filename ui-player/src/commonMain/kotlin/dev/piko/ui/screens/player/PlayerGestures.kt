@@ -39,9 +39,15 @@ import dev.piko.shared.media.player.MAX_DOUBLE_TAP_ZONE_FRACTION
 import dev.piko.shared.media.player.MAX_VERTICAL_ZONE_FRACTION
 import dev.piko.shared.media.player.MIN_DOUBLE_TAP_ZONE_FRACTION
 import dev.piko.shared.media.player.MIN_VERTICAL_ZONE_FRACTION
+import dev.piko.shared.media.player.PlayerAspectRatio
 import dev.piko.shared.media.player.PlayerGestureConfig
 import dev.piko.shared.media.player.VerticalSwipeAction
+import dev.piko.shared.media.player.VideoContentRect
+import dev.piko.shared.media.player.VideoCropRegion
+import dev.piko.shared.media.player.VideoZoom
+import dev.piko.shared.media.player.videoContentRect
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 竖滑手势与上下方向键调节的一路电平，取值 0 到 1。由平台实现：Android 的亮度是窗口属性、
@@ -87,11 +93,18 @@ internal sealed interface PlayerGesture {
         val direction: Int,
         val armed: Boolean,
     ) : PlayerGesture
+
+    /**
+     * 双指缩放与平移。放大后单指拖动也走这一路，避免横划进退把放大后的查看打断。
+     * [zoom] 每次变化都是完整状态，调用方直接下发给播放后端。
+     */
+    data class Zoom(val zoom: VideoZoom) : PlayerGesture
 }
 
 private sealed interface SurfaceGestureRace {
     data object Ended : SurfaceGestureRace
     data class DragStarted(val change: PointerInputChange) : SurfaceGestureRace
+    data class SecondPointer(val changes: List<PointerInputChange>) : SurfaceGestureRace
 }
 
 /**
@@ -126,6 +139,14 @@ internal fun PlayerGestureLayer(
     modifier: Modifier = Modifier,
     // 为 true 时两侧的单点也交给 onDoubleTap，不等第二下：双击进退之后，读数还在就接着点
     seekTapActive: () -> Boolean = { false },
+    supportsVideoZoom: Boolean = false,
+    videoZoomUsesCroppedSurface: Boolean = false,
+    // 读取当前缩放状态而不是经组合参数传入：逐帧手势不应该让整个控件层重组
+    videoZoomProvider: () -> VideoZoom = { VideoZoom.Reset },
+    onVideoZoomChange: ((VideoZoom) -> Unit)? = null,
+    videoAspect: Float? = null,
+    aspectRatio: PlayerAspectRatio? = null,
+    cropRegion: VideoCropRegion? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -149,6 +170,13 @@ internal fun PlayerGestureLayer(
     val currentSpeedSupported by rememberUpdatedState(speedSupported)
     val currentCanPrevious by rememberUpdatedState(canPrevious)
     val currentCanNext by rememberUpdatedState(canNext)
+    val currentSupportsZoom by rememberUpdatedState(supportsVideoZoom)
+    val currentVideoZoomUsesCroppedSurface by rememberUpdatedState(videoZoomUsesCroppedSurface)
+    val currentVideoZoomProvider by rememberUpdatedState(videoZoomProvider)
+    val zoomChanged by rememberUpdatedState(onVideoZoomChange)
+    val currentVideoAspect by rememberUpdatedState(videoAspect)
+    val currentAspectRatio by rememberUpdatedState(aspectRatio)
+    val currentCropRegion by rememberUpdatedState(cropRegion)
 
     val gestureInsets = WindowInsets.systemGestures
     val edgeLeft by rememberUpdatedState(gestureInsets.getLeft(density, layoutDirection))
@@ -220,6 +248,67 @@ internal fun PlayerGestureLayer(
                 if (isLocked) return@pointerInput
                 var speedOwned = false
                 var dragActive = false
+
+                /**
+                 * 双指变换期间吞掉全部指针事件：单指状态机与点按/双击状态机都收不到干净事件，
+                 * 松手后只留下缩放结果，不会误触发进退、亮度或暂停。
+                 */
+                suspend fun AwaitPointerEventScope.awaitZoomTransform(
+                    initial: List<PointerInputChange>,
+                    width: Float,
+                    height: Float,
+                    content: VideoContentRect,
+                ) {
+                    if (initial.size < 2) return
+                    var previousCentroid = initial.centroid()
+                    var previousRadius = initial.averageRadius(previousCentroid)
+                    var current = currentVideoZoomProvider().clampedTo(content)
+                    var lastHudTenths = -1
+
+                    // 后端每帧都要拿到最新倍率；HUD 只在整十倍率变化时更新，避免每帧重组整块控件
+                    fun publishZoom(zoom: VideoZoom) {
+                        zoomChanged?.invoke(zoom)
+                        val tenths = (zoom.scale * 10f).roundToInt()
+                        if (tenths == lastHudTenths) return
+                        lastHudTenths = tenths
+                        publish(PlayerGesture.Zoom(zoom))
+                    }
+
+                    publishZoom(current)
+                    haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                    initial.forEach { it.consume() }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val pressed = event.changes.filter { it.pressed }
+                            // 少于两指即结束：抬起的那一下也消费掉，避免外层把它当成单击
+                            if (pressed.size < 2) {
+                                event.changes.forEach { it.consume() }
+                                return
+                            }
+                            val centroid = pressed.centroid()
+                            val radius = pressed.averageRadius(centroid)
+                            if (previousRadius > 0.5f && radius > 0.5f) {
+                                current = current.transformedBy(
+                                    previousCentroidX = previousCentroid.x / width - 0.5f,
+                                    previousCentroidY = previousCentroid.y / height - 0.5f,
+                                    centroidX = centroid.x / width - 0.5f,
+                                    centroidY = centroid.y / height - 0.5f,
+                                    scaleRatio = radius / previousRadius,
+                                    content = content,
+                                )
+                                publishZoom(current)
+                            }
+                            previousCentroid = centroid
+                            previousRadius = radius
+                            event.changes.forEach { it.consume() }
+                        }
+                    } finally {
+                        // 正常抬指或指针被系统取消都收口，HUD 与手势状态不残留
+                        publish(null)
+                    }
+                }
+
                 try {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
@@ -233,6 +322,23 @@ internal fun PlayerGestureLayer(
                         val canSpeedDial = currentGestures.longPressSpeedEnabled &&
                             currentSpeedSupported &&
                             speedController != null
+                        val viewportWidth = size.width.toFloat().coerceAtLeast(1f)
+                        val viewportHeight = size.height.toFloat().coerceAtLeast(1f)
+                        // 画面比例模式不支持（Stretch）或视频宽高比还没读到时不参与双指缩放
+                        val zoomContent = if (currentSupportsZoom) {
+                            videoContentRect(
+                                aspectRatio = currentAspectRatio,
+                                videoAspect = currentVideoAspect,
+                                viewportWidth = viewportWidth,
+                                viewportHeight = viewportHeight,
+                                cropRegion = currentCropRegion,
+                            )?.let { rect ->
+                                // SurfaceControl 变换的是裁切后的画面，Crop / RegionCrop 的平移上限按视口 1x1 算
+                                if (currentVideoZoomUsesCroppedSurface) rect.clampedToViewport() else rect
+                            }
+                        } else {
+                            null
+                        }
 
                         var dragStartChange: PointerInputChange? = null
                         var enterSpeedDial = false
@@ -242,6 +348,10 @@ internal fun PlayerGestureLayer(
                                 var result: SurfaceGestureRace = SurfaceGestureRace.Ended
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Main)
+                                    if (zoomContent != null && event.changes.count { it.pressed } > 1) {
+                                        result = SurfaceGestureRace.SecondPointer(event.changes.filter { it.pressed })
+                                        break
+                                    }
                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                     if (change.isConsumed || !change.pressed) break
                                     lastPosition = change.position
@@ -256,10 +366,23 @@ internal fun PlayerGestureLayer(
                                 null -> enterSpeedDial = true
                                 SurfaceGestureRace.Ended -> return@awaitEachGesture
                                 is SurfaceGestureRace.DragStarted -> dragStartChange = outcome.change
+                                is SurfaceGestureRace.SecondPointer -> {
+                                    awaitZoomTransform(outcome.changes, viewportWidth, viewportHeight, zoomContent!!)
+                                    return@awaitEachGesture
+                                }
                             }
                         } else {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Main)
+                                if (zoomContent != null && event.changes.count { it.pressed } > 1) {
+                                    awaitZoomTransform(
+                                        event.changes.filter { it.pressed },
+                                        viewportWidth,
+                                        viewportHeight,
+                                        zoomContent,
+                                    )
+                                    return@awaitEachGesture
+                                }
                                 val change = event.changes.firstOrNull { it.id == pointerId }
                                     ?: return@awaitEachGesture
                                 if (change.isConsumed || !change.pressed) {
@@ -373,8 +496,18 @@ internal fun PlayerGestureLayer(
                         dragActive = true
                         firstChange.consume()
 
+                        // 已经放大时，单指拖动改为平移画面；缩放回原始大小后横划进退照旧。
+                        // 平移不写 ui.activeGesture：它只改播放后端，不应为每一帧重组控件层，也不显示倍率 HUD。
+                        val panStartZoom = zoomContent
+                            ?.takeIf { currentVideoZoomProvider().scale > VideoZoom.MIN_SCALE + 0.001f }
+                            ?.let { currentVideoZoomProvider().clampedTo(it) }
+                        if (panStartZoom != null) {
+                            zoomChanged?.invoke(panStartZoom)
+                        }
                         val horizontal = abs(accumulated.x) >= abs(accumulated.y)
-                        val started: PlayerGesture? = if (horizontal) {
+                        val started: PlayerGesture? = if (panStartZoom != null) {
+                            null
+                        } else if (horizontal) {
                             if (currentGestures.swipeSeekEnabled && duration > 0L) {
                                 PlayerGesture.Seek(readPosition(), 0L, cancelled = false)
                             } else {
@@ -417,6 +550,18 @@ internal fun PlayerGestureLayer(
                         }
 
                         fun updateDrag(position: Offset, w: Float, h: Float) {
+                            // 平移优先于进退取消区：否则放大后拖动经过左上/右上角会误触发取消震动
+                            if (panStartZoom != null && zoomContent != null) {
+                                val next = PlayerGesture.Zoom(
+                                    panStartZoom.pannedBy(
+                                        dx = accumulated.x / w,
+                                        dy = accumulated.y / h,
+                                        content = zoomContent,
+                                    ),
+                                )
+                                zoomChanged?.invoke(next.zoom)
+                                return
+                            }
                             if (seekCancelArmed != null) {
                                 val inZone = inSeekCancelZone(position, w, h)
                                 if (inZone && seekCancelArmed == false) {
@@ -470,6 +615,10 @@ internal fun PlayerGestureLayer(
                                         haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                                     }
                                     publish(PlayerGesture.EpisodeSwipe(direction = dir, armed = armed))
+                                }
+
+                                is PlayerGesture.Zoom -> {
+                                    // 双指变换不走这里；单指平移在上面提前返回
                                 }
 
                                 null -> Unit
@@ -557,6 +706,20 @@ private fun inSeekCancelZone(point: Offset, width: Float, height: Float): Boolea
     val nearSide = point.x <= width * SEEK_CANCEL_ZONE_FRACTION ||
         point.x >= width * (1f - SEEK_CANCEL_ZONE_FRACTION)
     return inTop && nearSide
+}
+
+/** 多个按下指针的中点。 */
+private fun List<PointerInputChange>.centroid(): Offset {
+    var sum = Offset.Zero
+    forEach { sum += it.position }
+    return sum / size.toFloat()
+}
+
+/** 各指针到中点的平均距离，双指捏合时作为缩放基准。 */
+private fun List<PointerInputChange>.averageRadius(centroid: Offset): Float {
+    var sum = 0f
+    forEach { sum += (it.position - centroid).getDistance() }
+    return sum / size.toFloat()
 }
 
 private const val SEEK_CANCEL_ZONE_FRACTION = 0.15f

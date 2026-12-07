@@ -4,7 +4,9 @@ import dev.piko.shared.i18n.tr
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.view.Surface
+import android.view.SurfaceView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -25,7 +27,10 @@ import dev.piko.shared.media.player.PlaybackTarget
 import dev.piko.shared.media.player.PlayerAspectRatio
 import dev.piko.shared.media.player.SubtitleFontPreset
 import dev.piko.shared.media.player.SubtitleStylePrefs
+import dev.piko.shared.media.player.VideoContentRect
 import dev.piko.shared.media.player.VideoCropRegion
+import dev.piko.shared.media.player.VideoZoom
+import dev.piko.shared.media.player.videoContentRect
 import dev.piko.shared.media.player.mpvSubtitleAddCommands
 import dev.piko.shared.media.player.mpvSubtitleCodepage
 import dev.piko.shared.media.player.mpvSubtitleLanguages
@@ -90,6 +95,25 @@ internal class MpvPlaybackBackend(
     override val aspectRatio: PlayerAspectRatio get() = currentAspectRatio
     private var currentCropRegion by mutableStateOf<VideoCropRegion?>(null)
     override val cropRegion: VideoCropRegion? get() = currentCropRegion
+    private var currentVideoZoom = VideoZoom.Reset
+    override val videoZoom: VideoZoom get() = currentVideoZoom
+    private var videoZoomed by mutableStateOf(false)
+    override val isVideoZoomed: Boolean get() = videoZoomed
+    override val supportsVideoZoom: Boolean = true
+    // Android 13+ 把双指缩放交给 SurfaceControl 合成，脱离视频帧率；旧系统仍由 mpv 属性实现
+    private val surfaceZoomTransform: VideoZoomSurfaceTransform? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) VideoZoomSurfaceTransform() else null
+    private var surfaceZoomReady by mutableStateOf(false)
+    override val videoZoomUsesCroppedSurface: Boolean get() = surfaceZoomReady
+    // 逐帧双指手势只更新普通字段与待写几何，不写 Compose 状态，避免每帧重组整块播放控件
+    private val geometryLock = Any()
+    private var pendingGeometry: VideoGeometry? = null
+    private var geometryQueued = false
+    // 只在 mpv 线程读写：与上一次真正写进 mpv 的值比较，未变的属性不重复下发
+    private var lastWrittenGeometry: VideoGeometry? = null
+    // 画面表面尺寸，双指缩放用它换算平移边界；在 Surface 回调与布局回调里更新
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
     override var videoAspect by mutableStateOf<Float?>(null)
         private set
     private var currentVolume by mutableFloatStateOf(1f)
@@ -268,6 +292,12 @@ internal class MpvPlaybackBackend(
         if (released) return
         feedback.invalidate()
         fileLoaded = false
+        // 新文件从原始画面开始；mpv 的 video-zoom / video-pan-* 是运行时设置，不随 loadfile 复位
+        currentVideoZoom = VideoZoom.Reset
+        updateVideoZoomed(false)
+        // 上一部片可能还排着几何写入，先丢掉；open 末尾的复位会清掉 mpv 侧的实际值
+        synchronized(geometryLock) { pendingGeometry = null }
+        surfaceZoomTransform?.apply(VideoZoom.Reset)
         // 段落预览与信息流片段仅关闭字幕轨（sid=no，音轨仍保留），无需挂载外挂字幕
         pendingSubtitles = if (preview) emptyList() else subtitles
         val rawTargetLocator = when (target) {
@@ -311,6 +341,12 @@ internal class MpvPlaybackBackend(
                 }
             }
             mpv.setPropertyBoolean("pause", !playWhenReady)
+            // 直接复位而不是走 applyVideoGeometry：换片时可能还排着上一部片的几何写入，
+            // 这里同时清掉比较基线，保证新文件第一帧就是原始画面
+            lastWrittenGeometry = null
+            mpv.setPropertyDouble("video-zoom", 0.0)
+            mpv.setPropertyDouble("video-pan-x", 0.0)
+            mpv.setPropertyDouble("video-pan-y", 0.0)
         }
         positionMillis = startMillis.coerceAtLeast(0L)
         durationMillis = 0L
@@ -466,51 +502,16 @@ internal class MpvPlaybackBackend(
 
     override fun setAspectRatio(mode: PlayerAspectRatio) {
         if (released) return
-        val region = currentCropRegion ?: VideoCropRegion().also { if (mode == PlayerAspectRatio.RegionCrop) currentCropRegion = it }
-        onMpv {
-            when (mode) {
-                PlayerAspectRatio.Fit -> {
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyDouble("video-zoom", 0.0)
-                    mpv.setPropertyDouble("video-pan-x", 0.0)
-                    mpv.setPropertyDouble("video-pan-y", 0.0)
-                }
-
-                PlayerAspectRatio.Crop -> {
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyDouble("panscan", 1.0)
-                    mpv.setPropertyDouble("video-zoom", 0.0)
-                    mpv.setPropertyDouble("video-pan-x", 0.0)
-                    mpv.setPropertyDouble("video-pan-y", 0.0)
-                }
-
-                PlayerAspectRatio.Stretch -> {
-                    mpv.setPropertyString("keepaspect", "no")
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyDouble("video-zoom", 0.0)
-                    mpv.setPropertyDouble("video-pan-x", 0.0)
-                    mpv.setPropertyDouble("video-pan-y", 0.0)
-                }
-
-                PlayerAspectRatio.RegionCrop -> {
-                    val vAspect = videoAspect?.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
-                    val cAspect = region.safeContainerAspect.takeIf { it > 0f } ?: vAspect
-                    val fitW = if (cAspect > vAspect) vAspect / cAspect else 1f
-                    val fitH = if (cAspect > vAspect) 1f else cAspect / vAspect
-                    val scale = maxOf(1f / (fitW * region.width), 1f / (fitH * region.height))
-                    val zoom = ln(scale.toDouble()) / ln(2.0)
-                    val panX = (0.5f - region.centerX).toDouble()
-                    val panY = (0.5f - region.centerY).toDouble()
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyDouble("video-zoom", zoom)
-                    mpv.setPropertyDouble("video-pan-x", panX)
-                    mpv.setPropertyDouble("video-pan-y", panY)
-                }
+        if (mode != currentAspectRatio) {
+            if (mode == PlayerAspectRatio.RegionCrop && currentCropRegion == null) {
+                currentCropRegion = VideoCropRegion()
             }
+            // 换画面比例时回到原始画面：不同比例的裁切基准不同，沿用旧缩放会看起来像凭空放大
+            currentVideoZoom = VideoZoom.Reset
+            updateVideoZoomed(false)
         }
         currentAspectRatio = mode
+        applyVideoGeometry()
     }
 
     override fun setCropRegion(region: VideoCropRegion?) {
@@ -518,9 +519,164 @@ internal class MpvPlaybackBackend(
         currentCropRegion = region
         if (region != null) {
             setAspectRatio(PlayerAspectRatio.RegionCrop)
+            // 重新框选后内容矩形变了，旧的放大/平移可能已经越界
+            reclampVideoZoom()
         } else if (currentAspectRatio == PlayerAspectRatio.RegionCrop) {
             setAspectRatio(PlayerAspectRatio.Fit)
         }
+    }
+
+    override fun setVideoZoom(zoom: VideoZoom) {
+        if (released) return
+        val clamped = zoom.clampedTo(currentContentRect())
+        if (currentVideoZoom == clamped) return
+        currentVideoZoom = clamped
+        updateVideoZoomed(clamped.isZoomed)
+        applyVideoGeometry()
+    }
+
+    private fun updateVideoZoomed(zoomed: Boolean) {
+        if (videoZoomed != zoomed) videoZoomed = zoomed
+    }
+
+    fun attachZoomSurface(view: SurfaceView) {
+        val transform = surfaceZoomTransform ?: return
+        transform.attach(view)
+        surfaceZoomReady = true
+        applyVideoGeometry()
+    }
+
+    fun detachZoomSurface() {
+        val transform = surfaceZoomTransform ?: return
+        transform.detach()
+        surfaceZoomReady = false
+        applyVideoGeometry()
+    }
+
+    private fun currentContentRect(): VideoContentRect? {
+        val rect = videoContentRect(
+            aspectRatio = currentAspectRatio,
+            videoAspect = videoAspect,
+            viewportWidth = surfaceWidth.toFloat(),
+            viewportHeight = surfaceHeight.toFloat(),
+            cropRegion = currentCropRegion,
+        ) ?: return null
+        // SurfaceControl 变换的是裁切后的画面，Crop / RegionCrop 超出视口的部分已经不在缓冲区里
+        return if (surfaceZoomReady) rect.clampedToViewport() else rect
+    }
+
+    /** 画面比例、旋转或裁剪区变化后，把旧的缩放与平移按新边界重新收敛。 */
+    private fun reclampVideoZoom() {
+        val clamped = currentVideoZoom.clampedTo(currentContentRect())
+        if (clamped == currentVideoZoom) return
+        currentVideoZoom = clamped
+        updateVideoZoomed(clamped.isZoomed)
+        applyVideoGeometry()
+    }
+
+    /**
+     * 把画面比例模式与双指缩放一起换算成 mpv 的 `keepaspect` / `panscan` / `video-zoom` / `video-pan-*`。
+     *
+     * mpv 的 `video-pan-*` 以缩放后的画面尺寸为 1，而 [VideoZoom] 的平移量以视口为 1，
+     * 因此按「画面基础比例 × 缩放倍数」换算。`Stretch` 下 mpv 不做缩放平移，直接回到原始画面。
+     *
+     * 手势每帧都会调用这里：只把最新几何留在待写槽位，mpv 线程来不及消费的中间帧直接覆盖，
+     * 不会在调用队列里堆出几十帧延迟。
+     */
+    private fun applyVideoGeometry() {
+        if (released) return
+        val mode = currentAspectRatio
+        val region = if (mode == PlayerAspectRatio.RegionCrop) currentCropRegion else null
+        val zoom = currentVideoZoom
+        val content = currentContentRect()
+        val baseZoom = region?.let(::regionZoom) ?: 0.0
+        val basePanX = region?.let { (0.5f - it.centerX).toDouble() } ?: 0.0
+        val basePanY = region?.let { (0.5f - it.centerY).toDouble() } ?: 0.0
+        val userScale = if (mode == PlayerAspectRatio.Stretch) VideoZoom.MIN_SCALE else zoom.scale
+        // 有 SurfaceControl 时用户缩放交给系统合成器，mpv 只负责画面比例与区域裁剪，避免两层缩放叠加
+        val surfaceTransform = surfaceZoomTransform?.takeIf { surfaceZoomReady }
+        val scale = if (surfaceTransform != null) VideoZoom.MIN_SCALE else userScale
+        val scaledZoom = baseZoom + ln(scale.toDouble()) / ln(2.0)
+        val panX = if (surfaceTransform == null && content != null && content.widthFraction > 0f) {
+            basePanX + zoom.panX / (content.widthFraction * scale)
+        } else {
+            basePanX
+        }
+        val panY = if (surfaceTransform == null && content != null && content.heightFraction > 0f) {
+            basePanY + zoom.panY / (content.heightFraction * scale)
+        } else {
+            basePanY
+        }
+        queueVideoGeometry(
+            VideoGeometry(
+                keepAspect = mode != PlayerAspectRatio.Stretch,
+                panscan = if (mode == PlayerAspectRatio.Crop) 1.0 else 0.0,
+                zoom = scaledZoom,
+                panX = panX,
+                panY = panY,
+            ),
+        )
+        surfaceZoomTransform?.apply(
+            if (surfaceTransform != null && mode != PlayerAspectRatio.Stretch) {
+                VideoZoom(scale = userScale, panX = zoom.panX, panY = zoom.panY)
+            } else {
+                VideoZoom.Reset
+            },
+        )
+    }
+
+    private fun queueVideoGeometry(geometry: VideoGeometry) {
+        synchronized(geometryLock) {
+            pendingGeometry = geometry
+            if (geometryQueued) return
+            geometryQueued = true
+        }
+        onMpv {
+            val latest = synchronized(geometryLock) {
+                val next = pendingGeometry
+                pendingGeometry = null
+                geometryQueued = false
+                next
+            } ?: return@onMpv
+            writeVideoGeometry(latest)
+        }
+    }
+
+    private fun writeVideoGeometry(geometry: VideoGeometry) {
+        val previous = lastWrittenGeometry
+        lastWrittenGeometry = geometry
+        if (previous == null || previous.keepAspect != geometry.keepAspect) {
+            mpv.setPropertyString("keepaspect", if (geometry.keepAspect) "yes" else "no")
+        }
+        if (previous == null || previous.panscan != geometry.panscan) {
+            mpv.setPropertyDouble("panscan", geometry.panscan)
+        }
+        if (previous == null || previous.zoom != geometry.zoom) {
+            mpv.setPropertyDouble("video-zoom", geometry.zoom)
+        }
+        if (previous == null || previous.panX != geometry.panX) {
+            mpv.setPropertyDouble("video-pan-x", geometry.panX)
+        }
+        if (previous == null || previous.panY != geometry.panY) {
+            mpv.setPropertyDouble("video-pan-y", geometry.panY)
+        }
+    }
+
+    private data class VideoGeometry(
+        val keepAspect: Boolean,
+        val panscan: Double,
+        val zoom: Double,
+        val panX: Double,
+        val panY: Double,
+    )
+
+    private fun regionZoom(region: VideoCropRegion): Double {
+        val vAspect = videoAspect?.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+        val cAspect = region.safeContainerAspect.takeIf { it > 0f } ?: vAspect
+        val fitW = if (cAspect > vAspect) vAspect / cAspect else 1f
+        val fitH = if (cAspect > vAspect) 1f else cAspect / vAspect
+        val scale = maxOf(1f / (fitW * region.width), 1f / (fitH * region.height))
+        return ln(scale.toDouble()) / ln(2.0)
     }
 
     override fun setVolume(volume: Float) {
@@ -605,6 +761,10 @@ internal class MpvPlaybackBackend(
     fun attachSurface(surface: Surface, initialWidth: Int = 0, initialHeight: Int = 0) {
         if (released) return
         attachedSurface = surface
+        if (initialWidth > 0 && initialHeight > 0) {
+            surfaceWidth = initialWidth
+            surfaceHeight = initialHeight
+        }
         val restoreVideoOutput = videoOutputDisabled
         surfaceAttached = true
         videoOutputDisabled = false
@@ -631,6 +791,9 @@ internal class MpvPlaybackBackend(
 
     fun setSurfaceSize(width: Int, height: Int) {
         if (released || !surfaceAttached) return
+        val resized = width != surfaceWidth || height != surfaceHeight
+        surfaceWidth = width
+        surfaceHeight = height
         onMpv {
             mpv.setPropertyString("android-surface-size", "${width}x$height")
             if (needsPausedRedrawOnResize) {
@@ -640,6 +803,11 @@ internal class MpvPlaybackBackend(
                     mpv.command(arrayOf("seek", "0", "relative+exact"))
                 }
             }
+        }
+        // 视口比例变了，平移上限与 mpv 的平移单位一起变，按新尺寸重新钳制并下发
+        if (resized && currentVideoZoom.isZoomed) {
+            currentVideoZoom = currentVideoZoom.clampedTo(currentContentRect())
+            applyVideoGeometry()
         }
     }
 
@@ -735,6 +903,8 @@ internal class MpvPlaybackBackend(
         redrawGate.releaseAll()
         if (released) return
         released = true
+        surfaceZoomTransform?.detach()
+        surfaceZoomReady = false
         mpv.removeObserver(this)
         mpv.removeLogObserver(this)
         // 排在已投递的调用之后：它们还要用这个句柄
@@ -970,9 +1140,13 @@ internal class MpvPlaybackBackend(
     private fun updateVideoAspect() {
         val aspect = rawAspect?.takeIf { it > 0.0 } ?: return
         videoAspect = if (rotateDegrees % 180L == 0L) aspect.toFloat() else (1.0 / aspect).toFloat()
-        if (currentAspectRatio == PlayerAspectRatio.RegionCrop) {
-            setAspectRatio(PlayerAspectRatio.RegionCrop)
+        // 画面宽高比变了，裁切基准与平移换算都要跟着重算；旧的放大/平移按新边界重新收敛
+        val clamped = currentVideoZoom.clampedTo(currentContentRect())
+        if (clamped != currentVideoZoom) {
+            currentVideoZoom = clamped
+            updateVideoZoomed(clamped.isZoomed)
         }
+        applyVideoGeometry()
     }
 
     private companion object {

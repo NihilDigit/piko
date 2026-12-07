@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -31,6 +32,10 @@ internal fun MpvVideoSurface(
             modifier = modifier,
         )
     } else {
+        // 双指缩放用 SurfaceControl 合成，控件销毁时解绑，避免把已销毁的视图留在事务里
+        DisposableEffect(backend) {
+            onDispose { backend.detachZoomSurface() }
+        }
         AndroidView(
             factory = { context ->
                 val cover = View(context).apply {
@@ -38,6 +43,7 @@ internal fun MpvVideoSurface(
                     visibility = View.INVISIBLE
                 }
                 val surfaceView = SurfaceView(context).apply { holder.addCallback(SurfaceBridge(backend, cover)) }
+                backend.attachZoomSurface(surfaceView)
                 FrameLayout(context).apply {
                     addView(surfaceView, MATCH_PARENT, MATCH_PARENT)
                     addView(cover, MATCH_PARENT, MATCH_PARENT)
