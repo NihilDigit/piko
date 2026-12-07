@@ -51,6 +51,14 @@ targets:
         script: |
           if [ "YES" = "$PIKO_SKIP_KOTLIN_BUILD" ]; then
             echo "跳过 Kotlin 框架构建（PIKO_SKIP_KOTLIN_BUILD=YES）"
+            PRELINKED_RES="$SRCROOT/../ui/build/prelinked-compose-resources/compose-resources"
+            if [ -d "$PRELINKED_RES" ] && [ -n "$BUILT_PRODUCTS_DIR" ] && [ -n "$UNLOCALIZED_RESOURCES_FOLDER_PATH" ]; then
+              DEST="$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/compose-resources"
+              mkdir -p "$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+              rm -rf "$DEST"
+              cp -R "$PRELINKED_RES" "$DEST"
+              echo "已同步预构建 compose-resources -> $DEST"
+            fi
             exit 0
           fi
           cd "$SRCROOT/.."

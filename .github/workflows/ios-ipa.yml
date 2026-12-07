@@ -1,10 +1,11 @@
 name: ios-ipa
 
 # 可复用 iOS 打包工作流：由 release.yml 在发版与演练中调用，也保留面板手动独立构建入口。
+# - 两阶段接力：先在 14 GiB 物理内存的 macos-15-intel 上使用 G1GC 大堆完成 PikoKit 静态框架链接与
+#   Compose 多模块资源聚合（规避 7 GiB Apple Silicon 标准 runner 内存不足及 ParallelGC 老年代缩水导致的
+#   Full GC 假死），再交由 xcode-27（Xcode 27.1 / iOS 27.1 SDK，适配 iPhone Duo，见 #79）归档打包 IPA。
 # - 未配置签名密钥时走无签名 archive 并打包 Payload/ 为 .ipa（侧载工具自签后安装）；
 # - 已配置签名密钥时走正式签名与 exportArchive，签名失败直接报错，绝不静默回退为无签名包。
-# - 先单独执行 :ui:link<Config>FrameworkIosArm64 直接输出无缓冲日志与内存心跳，随后 xcodebuild
-#   内嵌的 embedAndSignAppleFrameworkForXcode 直接命中 UP-TO-DATE 并完成资源同步与宿主链接。
 on:
   workflow_dispatch:
     inputs:
@@ -61,21 +62,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  ipa:
-    # 使用 GitHub Actions Apple Silicon `xcode-27` runner（含 Xcode 27.1 / iOS 27.1 SDK，适配 iPhone Duo，见 #79）。
-    # 通过关闭 Android 目标（piko.enableAndroid=false）与单进程 Native 链接控内存，在 7 GiB ARM runner 上高速完成 Release 链接。
-    runs-on: xcode-27
-    timeout-minutes: 120
+  link:
+    # PikoKit Release 全量静态链接存活老年代峰值约 6.5 GiB：使用 14 GiB 内存的 macos-15-intel，
+    # 配合 JDK 21 默认 G1GC 为 K/N 分配 10.5 GiB 堆（Gradle 调度进程仅保留 1.5 GiB）。
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     env:
-      VERSION: ${{ inputs.version || '9.9.9' }}
-      VERSION_CODE: ${{ inputs.version-code || '9009009' }}
       CONFIGURATION_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.configuration || 'Release' }}
-      EXPORT_METHOD: ${{ github.event_name == 'workflow_dispatch' && inputs.export-method || 'ad-hoc' }}
       PIKPAK_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.pikpak-ref || '' }}
-      PIKO_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      PIKO_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
-      HAS_SIGNING: ${{ secrets.APPLE_TEAM_ID != '' && secrets.APPLE_CERT_P12_BASE64 != '' }}
-      PIKO_SKIP_KOTLIN_BUILD: 'NO'
       GRADLE_OPTS: '-Dorg.gradle.daemon=false'
     steps:
       - uses: actions/checkout@v5
@@ -84,10 +78,11 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Xcode and Kotlin version
+      - name: Host memory, Xcode and Kotlin version
         id: xcode-ver
         shell: bash
         run: |
+          echo "Physical RAM (MB): $(( $(sysctl -n hw.memsize) / 1024 / 1024 )), CPUs: $(sysctl -n hw.ncpu)"
           xcodebuild -version
           echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
           echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
@@ -98,7 +93,6 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # 启用 piko.enableAndroid=false 后不注册 Android 目标，不强依赖 Android SDK；若 runner 自带则顺带写入 sdk.dir 供源码联调兜底。
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -134,22 +128,28 @@ jobs:
           restore-keys: |
             konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-
 
-      # Apple Silicon xcode-27 runner 物理内存充裕：关闭 Android 目标免去 AGP 开销，将 Gradle 与
-      # Kotlin/Native 堆设为 8 GiB 以覆盖 PikoKit 全量 Release 静态链接峰值；开 2 worker 并行编译叶模块 klib。
+      # 严禁为 K/N 链接启用 -XX:+UseParallelGC：ParallelGC 默认 NewRatio=2 会锁死 1/3 堆给年轻代，
+      # 导致大体积静态链接老年代耗尽陷入连续 Full GC 空转；使用 JDK 21 默认 G1GC 动态弹性分配老年代。
       - name: Configure native linker memory
         shell: bash
         run: |
           python3 - <<'PYCODE'
+          import subprocess
           from pathlib import Path
+
+          mem_mb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip()) // (1024 * 1024)
+          kn_heap_mb = max(6144, min(11264, mem_mb - 3584))
+          print(f"Detected {mem_mb} MiB RAM -> assigning -Xmx{kn_heap_mb}m (G1GC) to Kotlin/Native linker")
+
           path = Path("gradle.properties")
           text = path.read_text()
           overrides = {
-              "org.gradle.jvmargs": "-Xmx8192m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8",
-              "kotlin.daemon.jvmargs": "-Xmx3072m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC",
-              "kotlin.native.jvmargs": "-Xmx8192m -XX:+UseParallelGC",
+              "org.gradle.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -Dfile.encoding=UTF-8",
+              "kotlin.daemon.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC",
+              "kotlin.native.jvmargs": f"-Xmx{kn_heap_mb}m -XX:+UseG1GC",
               "piko.enableAndroid": "false",
               "piko.enableIos": "true",
-              "org.gradle.workers.max": "2",
+              "org.gradle.workers.max": "1",
               "org.gradle.caching": "true",
               "org.gradle.configuration-cache": "false",
           }
@@ -160,13 +160,15 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
-      # 提前单独跑完整 Framework 链接：直接输出实时任务进度与内存/Swap 采样，避免被 Xcode Run Script 吞日志；
-      # 后续 xcodebuild 内的 embedAndSignAppleFrameworkForXcode 直接命中 UP-TO-DATE 并完成资源同步。
-      - name: Link PikoKit framework
+      - name: Link PikoKit framework and sync Compose resources
         shell: bash
         run: |
           set -euo pipefail
           chmod +x gradlew
+          CONFIG_LOWER="$(printf '%s' "$CONFIGURATION_NAME" | tr '[:upper:]' '[:lower:]')"
+          STAGE_DIR="$RUNNER_TEMP/prelinked-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR/app"
           (
             while true; do
               sleep 60
@@ -175,17 +177,107 @@ jobs:
           ) &
           HEARTBEAT_PID=$!
           trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true' EXIT
-          ./gradlew ":ui:link${CONFIGURATION_NAME}FrameworkIosArm64" \
-            --no-daemon --max-workers=2 --console=plain --stacktrace 2>&1 | tee "$RUNNER_TEMP/kotlin-link.log"
 
-      - name: Install XcodeGen and generate project
+          PLATFORM_NAME=iphoneos \
+          ARCHS=arm64 \
+          BUILT_PRODUCTS_DIR="$STAGE_DIR" \
+          UNLOCALIZED_RESOURCES_FOLDER_PATH="app" \
+          ./gradlew ":ui:link${CONFIGURATION_NAME}FrameworkIosArm64" :ui:syncComposeResourcesForIos \
+            --no-daemon --max-workers=1 --console=plain --stacktrace 2>&1 | tee "$RUNNER_TEMP/kotlin-link.log"
+
+          FRAMEWORK_DIR="ui/build/bin/iosArm64/${CONFIG_LOWER}Framework/PikoKit.framework"
+          test -f "$FRAMEWORK_DIR/PikoKit"
+          test -d "$STAGE_DIR/app/compose-resources"
+          file "$FRAMEWORK_DIR/PikoKit"
+
+          BUNDLE_DIR="$RUNNER_TEMP/pikokit-bundle"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          cp -R "$FRAMEWORK_DIR" "$BUNDLE_DIR/PikoKit.framework"
+          cp -R "$STAGE_DIR/app/compose-resources" "$BUNDLE_DIR/compose-resources"
+          tar -C "$BUNDLE_DIR" -czf "$RUNNER_TEMP/pikokit-prelinked.tar.gz" PikoKit.framework compose-resources
+          ls -lh "$RUNNER_TEMP/pikokit-prelinked.tar.gz"
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-link-logs-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/*.log
+            shared/build/reports/**
+            ui-core/build/reports/**
+            ui-*/build/reports/**
+            ui/build/reports/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload prelinked PikoKit bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pikokit-prelinked.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  ipa:
+    # 使用 Apple Silicon `xcode-27` runner（Xcode 27.1 / iOS 27.1 SDK，适配 iPhone Duo 展开全屏，见 #79），
+    # 直接消费上一阶段编好的 PikoKit.framework 与 compose-resources，在数分钟内完成宿主编译与 IPA 归档。
+    needs: [link]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version || '9.9.9' }}
+      VERSION_CODE: ${{ inputs.version-code || '9009009' }}
+      CONFIGURATION_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.configuration || 'Release' }}
+      EXPORT_METHOD: ${{ github.event_name == 'workflow_dispatch' && inputs.export-method || 'ad-hoc' }}
+      PIKO_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      PIKO_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+      HAS_SIGNING: ${{ secrets.APPLE_TEAM_ID != '' && secrets.APPLE_CERT_P12_BASE64 != '' }}
+      PIKO_SKIP_KOTLIN_BUILD: 'YES'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Xcode version
+        shell: bash
+        run: |
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Download prelinked PikoKit bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Install XcodeGen, generate project and stage PikoKit
         shell: bash
         run: |
           set -euo pipefail
           command -v xcodegen >/dev/null || brew install xcodegen
-          cd iosApp
-          xcodegen generate
-          ls -d Piko.xcodeproj
+          (cd iosApp && xcodegen generate && ls -d Piko.xcodeproj)
+
+          SDK_NAME="$(cd iosApp && xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {print $2; exit}')"
+          test -n "$SDK_NAME"
+          echo "Resolved Xcode SDK_NAME=$SDK_NAME"
+
+          BUNDLE_EXTRACT="$RUNNER_TEMP/pikokit-extracted"
+          rm -rf "$BUNDLE_EXTRACT"
+          mkdir -p "$BUNDLE_EXTRACT"
+          tar -C "$BUNDLE_EXTRACT" -xzf "$RUNNER_TEMP/pikokit-prelinked.tar.gz"
+
+          XCODE_FW_DIR="ui/build/xcode-frameworks/$CONFIGURATION_NAME/$SDK_NAME"
+          rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          cp -R "$BUNDLE_EXTRACT/PikoKit.framework" "$XCODE_FW_DIR/PikoKit.framework"
+          cp -R "$BUNDLE_EXTRACT/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+          test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
+          test -d "ui/build/prelinked-compose-resources/compose-resources"
 
       - name: Import signing identity
         if: env.HAS_SIGNING == 'true'
@@ -356,7 +448,12 @@ jobs:
           unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
           unzip -l "$OUT" "Payload/Piko.app/silero_vad_v5_16k.fp16" > /dev/null
           unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$RUNNER_TEMP/ipa-Info.plist"
-          echo "DTSDKName=$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
+          DT_SDK="$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
+          echo "DTSDKName=$DT_SDK"
+          case "$DT_SDK" in
+            iphoneos27*) ;;
+            *) echo "Expected DTSDKName=iphoneos27*, got $DT_SDK" >&2; exit 1 ;;
+          esac
           test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
           test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
           ls -lh dist
@@ -368,10 +465,6 @@ jobs:
           name: ios-build-logs-${{ github.run_number }}
           path: |
             ${{ runner.temp }}/*.log
-            shared/build/reports/**
-            ui-core/build/reports/**
-            ui-*/build/reports/**
-            ui/build/reports/**
           if-no-files-found: ignore
           retention-days: 7
 
