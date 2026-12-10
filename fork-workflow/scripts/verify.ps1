@@ -31,7 +31,19 @@ param(
 $ErrorActionPreference = 'Continue'  # git 等外部命令的进度/提示写 stderr，Stop 会误判为异常；失败一律按退出码显式判定
 Set-StrictMode -Version Latest
 
-$Root = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
+# 先确认 git 可用：脚本后面全靠它定位仓库根，缺 git 时直接给出可读提示，避免变量未定义导致的连环报错。
+$git = (Get-Command git -ErrorAction SilentlyContinue).Source
+if (-not $git) {
+    Write-Host '未找到 git，请把 Git 的 cmd 目录加入 PATH 后重试。' -ForegroundColor Red
+    exit 1
+}
+
+$Root = (& $git -C $PSScriptRoot rev-parse --show-toplevel | Select-Object -First 1)
+if (-not $Root) {
+    Write-Host 'git rev-parse 未能定位仓库根目录，请确认脚本位于仓库内。' -ForegroundColor Red
+    exit 1
+}
+$Root = $Root.Trim()
 $Scripts = Join-Path $Root 'fork-workflow/scripts'
 
 # 子脚本用当前宿主执行（Windows PowerShell 5.1 与 PowerShell 7 均可），避免依赖 pwsh
@@ -52,9 +64,9 @@ $results = @()
 
 $results += Invoke-Step -Name '0. 环境检查' -Action {
     Write-Host "仓库：$Root"
-    Write-Host "分支：$((& git -C $Root rev-parse --abbrev-ref HEAD).Trim())"
-    Write-Host "HEAD：$((& git -C $Root rev-parse --short HEAD).Trim())"
-    $remotes = @(& git -C $Root remote)
+    Write-Host "分支：$((& $git -C $Root rev-parse --abbrev-ref HEAD | Select-Object -First 1).Trim())"
+    Write-Host "HEAD：$((& $git -C $Root rev-parse --short HEAD | Select-Object -First 1).Trim())"
+    $remotes = @(& $git -C $Root remote)
     Write-Host "remote：$($remotes -join ', ')"
     if ($remotes -notcontains 'upstream') {
         Write-Host '未配置 upstream remote，可用 sync-upstream.ps1 自动添加。' -ForegroundColor Yellow

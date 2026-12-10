@@ -203,7 +203,11 @@ class AndroidPikoPlatform(
                 }
             }
         }
-        return { launcher.launch(null) }
+        // fork:挂载入口先让用户选来源；「设备文件夹」沿用上面的 SAF 选择器，Telegram 频道由 fork 代码自行处理
+        return dev.piko.fork.telegram.rememberForkMountEntry(
+            onPicked = onPicked,
+            onDeviceFolder = { launcher.launch(null) },
+        )
     }
 
     override val videoPreview: VideoPreviewSupport = MpvPreviewSupport()

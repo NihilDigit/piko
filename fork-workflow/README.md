@@ -30,6 +30,7 @@
 | `03-编码规范与中文注释.md` | Kotlin 结构、中文注释、日志与错误处理约定 |
 | `04-评分卡与合并门禁.md` | 10 分制评分卡、硬否决项、评审记录流程 |
 | `05-自检与冲突处理.md` | 提交前自检、编译验证、冲突处置与回滚 |
+| `06-telegram-gateway-contract.md` | Android 端 Telegram 挂载与网关之间的最小接口契约 |
 | `allowlist.txt` | 允许改动的上游文件及行数上限（唯一权威） |
 | `scripts/check-diff.ps1` | 改动守卫：白名单、预算、冲突标记、命名空间 |
 | `scripts/score-kotlin.ps1` | 机械评分：嵌套、函数长度、中文注释、硬否决 |

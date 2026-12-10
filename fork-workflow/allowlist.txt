@@ -7,14 +7,15 @@
 #   3. 行数按 `<文件> 增删行数之和` 计算，空白与纯注释行同样计数。
 #   4. dev/piko/fork/** 下的文件是本 Fork 自己的代码，不需要登记。
 
-# 唯一必要注入点：仓库构造后把 localMounts.access 指向复合访问器。
-# 无法避免的原因：access 是 LocalMounts 的单槽属性，只能由持有 repository 的一方赋值。
-ui-core/src/commonMain/kotlin/dev/piko/ui/PikoServices.kt|6|构造 DriveRepository 后注入 ForkMountAccess，并按能力开关包装
+# 挂载访问器的注入点：把平台原本直接 new 的 AndroidLocalFileAccess 换成按挂载根分流的实现。
+# 无法避免的原因：localFileAccess 是 PikoServices 的构造参数，只有组装 Application 的一方持有工厂。
+app/src/main/kotlin/dev/piko/PikoApplication.kt|14|把 SAF 实现包进 TelegramMountAccess，并复用同一个网关客户端
 
-# 菜单接线：在「挂载本地文件夹」旁并列增加「挂载 Telegram 频道」。
-# 无法避免的原因：菜单项由 DriveScreen 内联构造，没有外部注册表。
-ui-drive/src/commonMain/kotlin/dev/piko/ui/screens/drive/DriveScreen.kt|8|并列增加一个 SheetAction，并用 ForkCapabilities 门控 Android
+# 挂载入口的接线点：菜单点击后先选来源，再分派给 SAF 选择器或 Telegram 对话框。
+# 无法避免的原因：rememberLocalFolderLauncher 是平台实现，来源选择必须在数据流起点决定。
+app/src/main/kotlin/dev/piko/platform/AndroidPikoPlatform.kt|6|用 rememberForkMountEntry 替换固定的 SAF 启动逻辑
 
-# 文案与展示：挂载来源为 tg:// 时，属性面板显示“Telegram 频道”而非“本机文件夹”。
-# 无法避免的原因：展示逻辑与 LocalMount 字段耦合在同一 composable 内。
-ui-drive/src/commonMain/kotlin/dev/piko/ui/screens/drive/DriveScreen.kt|0|预留：仅在确有文案硬编码时才启用，默认预算为 0
+# 播放器的本地路径判定：Telegram 挂载的播放路径是网关 http(s) 直链，需要跳过“本机文件存在”检查。
+# 无法避免的原因：该判定写死在 Android 播放器创建 PlayerScreenState 的闭包里，没有可替换的注入点。
+app/src/main/kotlin/dev/piko/ui/screens/player/MediampVideoPlayerScreen.kt|4|让网关直链进入本地播放分支，交给 mpv 打开
+

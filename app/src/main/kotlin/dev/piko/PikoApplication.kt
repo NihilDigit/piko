@@ -90,6 +90,18 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
     /** 首次用到时才建：开屏检查要等界面第一次组合，不必在 onCreate 里就先建一个 HTTP 客户端。 */
     val appUpdater by lazy { AppUpdater(this) }
 
+    /** fork:Telegram 网关客户端；挂载管道按需取用，应用退出前一直复用同一个连接池。 */
+    private val forkTelegramGateway by lazy {
+        dev.piko.fork.telegram.TelegramGatewayClient(dev.piko.fork.telegram.TelegramGatewaySettings(this))
+    }
+
+    /** fork:本机挂载的路由实现：Telegram 频道走网关，其余仍交给 SAF。 */
+    private fun forkLocalFileAccess(changed: (String) -> Unit) =
+        dev.piko.fork.telegram.TelegramMountAccess(
+            device = dev.piko.platform.AndroidLocalFileAccess(this, appScope, changed),
+            telegram = dev.piko.fork.telegram.TelegramFileAccess(forkTelegramGateway),
+        )
+
     private val baseTransportBudgetBytes: Long by lazy {
         (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(48L * 1024 * 1024)
     }
@@ -202,7 +214,7 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
             mediaRepository = mediaRepository,
             downloadManager = downloadManager,
             uploadSources = AndroidPikoUploadSources(this),
-            localFileAccess = { changed -> dev.piko.platform.AndroidLocalFileAccess(this, appScope, changed) },
+            localFileAccess = { changed -> forkLocalFileAccess(changed) },
             cacheStore = cacheStore,
             treeDatabaseFactory = dev.piko.shared.data.AndroidPikoTreeDatabaseFactory(File(cacheDir, "piko/trees")),
             durableDatabaseFactory = dev.piko.shared.data.AndroidPikoTreeDatabaseFactory(File(noBackupFilesDir, "piko/work")),

@@ -117,7 +117,7 @@ fun MediampVideoPlayerScreen(
             initialLocalPath = initialLocalPath,
             initialStartMillis = initialStartMillis,
             resolveLocalPath = { fileId, hint ->
-                hint?.takeIf { isAndroidLocalPathPresent(context, it) }
+                hint?.takeIf { isAndroidLocalPathPresent(context, it) || dev.piko.fork.telegram.TelegramStreamUrl.isStreamUrl(it) }
                     ?: completedDownloadPath(context, fileId)
                     ?: siblingVideos.find { it.id == fileId }?.let { app.downloadManager.findCompletedLocalPath(it) }
             },
