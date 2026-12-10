@@ -1,0 +1,81 @@
+name: Run Gradle with transient network retry
+description: Runs a Gradle command and retries with backoff only on transient HTTP or network failures (such as Maven Central HTTP 429).
+
+inputs:
+  command:
+    description: Full command to execute (e.g. ./gradlew ... or xvfb-run -a ./gradlew ...)
+    required: true
+  max-attempts:
+    description: Maximum number of attempts on transient network errors
+    required: false
+    default: '3'
+  initial-delay-seconds:
+    description: Initial backoff delay in seconds before the first retry
+    required: false
+    default: '20'
+
+runs:
+  using: composite
+  steps:
+    - name: Run Gradle (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        GRADLE_CMD: ${{ inputs.command }}
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        DELAY_SECONDS: ${{ inputs.initial-delay-seconds }}
+      run: |
+        set -uo pipefail
+        log_file="$(mktemp)"
+        trap 'rm -f "$log_file"' EXIT
+        delay="$DELAY_SECONDS"
+        for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+          : > "$log_file"
+          set +e
+          bash -eo pipefail -c "$GRADLE_CMD" 2>&1 | tee "$log_file"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$status" -eq 0 ]]; then
+            exit 0
+          fi
+          if [[ "$attempt" -lt "$MAX_ATTEMPTS" ]] && grep -Eiq 'status code 429|Too Many Requests|status code 50[234]|Could not (GET|HEAD)|Connection reset|Read timed out|Connect timed out|Temporary failure in name resolution' "$log_file"; then
+            echo "::warning::Gradle failed with a transient network error on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${delay}s..."
+            sleep "$delay"
+            delay=$((delay * 2))
+            continue
+          fi
+          exit "$status"
+        done
+
+    - name: Run Gradle (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        GRADLE_CMD: ${{ inputs.command }}
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        DELAY_SECONDS: ${{ inputs.initial-delay-seconds }}
+      run: |
+        $maxAttempts = [int]$env:MAX_ATTEMPTS
+        $delay = [int]$env:DELAY_SECONDS
+        $transientPattern = 'status code 429|Too Many Requests|status code 50[234]|Could not (GET|HEAD)|Connection reset|Read timed out|Connect timed out'
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+          $logFile = [System.IO.Path]::GetTempFileName()
+          try {
+            $global:LASTEXITCODE = 0
+            & pwsh -NoProfile -Command $env:GRADLE_CMD 2>&1 | Tee-Object -FilePath $logFile
+            $status = $LASTEXITCODE
+            if ($status -eq 0) {
+              exit 0
+            }
+            $isTransient = Select-String -Path $logFile -Pattern $transientPattern -Quiet
+            if ($attempt -lt $maxAttempts -and $isTransient) {
+              Write-Output "::warning::Gradle failed with a transient network error on attempt $attempt/$maxAttempts; retrying in ${delay}s..."
+              Start-Sleep -Seconds $delay
+              $delay = $delay * 2
+              continue
+            }
+            exit $status
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $logFile
+          }
+        }

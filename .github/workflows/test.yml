@@ -180,11 +180,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Shared smoke tests
-        run: >-
-          ./gradlew :shared:desktopTest
-          :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest
-          :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest
-          --no-daemon --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: >-
+            ./gradlew :shared:desktopTest
+            :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest
+            :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest
+            --no-daemon --stacktrace
 
       - name: Upload test reports
         if: failure()
@@ -325,7 +327,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Keychain tests
-        run: ./gradlew :shared:desktopTest --tests '*MacKeychainVaultTest*' --no-daemon --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew :shared:desktopTest --tests '*MacKeychainVaultTest*' --no-daemon --stacktrace
 
       # 锁着的钥匙串报什么退出码与错误要记下来，成败都打出测试的标准输出
       - name: Print test output
@@ -367,7 +371,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Test
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Upload test report
         if: failure()
@@ -405,7 +411,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Build test APKs
-        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Ppiko.enableAbiSplits=false --no-daemon --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Ppiko.enableAbiSplits=false --no-daemon --stacktrace
 
       - name: Upload test APKs
         uses: actions/upload-artifact@v7
