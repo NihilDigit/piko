@@ -104,6 +104,8 @@ class EInkAndCacheUiTest {
                 assertZeroMiddleDots("formatCacheClearableSubtitle[$lang]", formatCacheClearableSubtitle(capped.clearableBytes))
                 assertZeroMiddleDots("replacePlayerWindowTitle[$lang]", replacePlayerWindowTitle())
                 assertZeroMiddleDots("replacePlayerWindowSupporting[$lang]", replacePlayerWindowSupporting())
+                assertZeroMiddleDots("videoRenderCompatModeTitle[$lang]", videoRenderCompatModeTitle())
+                assertZeroMiddleDots("videoRenderCompatModeSupporting[$lang]", videoRenderCompatModeSupporting())
                 for (category in CacheCategory.entries) {
                     assertZeroMiddleDots("cacheCategoryLabel($category)[$lang]", cacheCategoryLabel(category))
                     val populated = CacheCategoryStats(category = category, bytes = 64L * 1024L * 1024L, fileCount = 12)
@@ -147,5 +149,19 @@ class EInkAndCacheUiTest {
         assertTrue(matchesReplacePlayerWindowQuery("플레이어 창"))
         assertTrue(matchesReplacePlayerWindowQuery("播放視窗"))
         assertFalse(matchesReplacePlayerWindowQuery("WebDAV"))
+    }
+
+    @Test
+    fun videoRenderCompatModeSearchMatchesKeywordsAcrossLocales() {
+        assertTrue(matchesVideoRenderCompatModeQuery(""))
+        assertTrue(matchesVideoRenderCompatModeQuery("渲染兼容"))
+        assertTrue(matchesVideoRenderCompatModeQuery("黑屏"))
+        assertTrue(matchesVideoRenderCompatModeQuery("Mali"))
+        assertTrue(matchesVideoRenderCompatModeQuery("black screen"))
+        assertTrue(matchesVideoRenderCompatModeQuery("gpu-dumb-mode"))
+        assertTrue(matchesVideoRenderCompatModeQuery("真っ黒"))
+        assertTrue(matchesVideoRenderCompatModeQuery("렌더링 호환"))
+        assertTrue(matchesVideoRenderCompatModeQuery("算繪相容"))
+        assertFalse(matchesVideoRenderCompatModeQuery("WebDAV"))
     }
 }

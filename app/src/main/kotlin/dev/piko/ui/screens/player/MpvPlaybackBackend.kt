@@ -47,6 +47,7 @@ import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -69,6 +70,8 @@ internal class MpvPlaybackBackend(
     private val headless: Boolean = false,
     /** 设置里的「硬件解码」，见 PikoUserPreferences.hardwareDecodingFlow。 */
     private val hardwareDecoding: Boolean = true,
+    /** 设置里的「视频渲染兼容模式」，开启时下发 gpu-dumb-mode=yes。 */
+    private val gpuCompatMode: Boolean = false,
     initialSubtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
 ) : PlaybackBackend, MPVLib.EventObserver, MPVLib.LogObserver {
 
@@ -193,6 +196,20 @@ internal class MpvPlaybackBackend(
         mpv.setOptionString("vo", if (headless) "null" else VIDEO_OUTPUT)
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
+        // Android OpenGL ES 软解默认开启 Direct Rendering 会在 Mali/Exynos 驱动上导致零报错黑屏（mpv-android #508），
+        // 关闭后改走常规纹理上传；硬解路径不受此项影响
+        mpv.setOptionString("vd-lavc-dr", "no")
+        if (gpuCompatMode && !headless) {
+            // 跳过 FBO 与复杂着色器直接绘至默认帧缓冲，规避 Android 10 及以下 Mali 驱动黑屏（mpv-android #292）
+            mpv.setOptionString("gpu-dumb-mode", "yes")
+        }
+        if (loggedDeviceRenderConfig.compareAndSet(false, true)) {
+            PikoLog.d(
+                "Player",
+                "mpv render config (sdk=${Build.VERSION.SDK_INT}, hw=${Build.HARDWARE}, board=${Build.BOARD}, " +
+                    "vd-lavc-dr=no, gpu-dumb-mode=${if (gpuCompatMode && !headless) "yes" else "no"})",
+            )
+        }
         // 零拷贝的 mediacodec 走 AImageReader 与 vo=gpu 互通；老旧 AVI/MPEG-4 等编码自动走软解，
         // H.264/HEVC/VP8/VP9/AV1 保持硬件解码，运行期 MediaCodec 异常时亦会自动回退软解
         mpv.setOptionString("hwdec", if (hardwareDecoding) ANDROID_HWDEC_VALUE else "no")
@@ -1033,7 +1050,7 @@ internal class MpvPlaybackBackend(
             PikoLog.d("Player", "mpv audio output: ${mpv.getPropertyString("current-ao").orEmpty().ifEmpty { "none" }}, hwdec: $hwdec")
         }
         val summary = "mpv decoder state (preview=$preview, load=#$issuedLoads, surface=#$surfaceGeneration, trigger=$trigger): " +
-            "codec=${codec.ifEmpty { "unknown" }}, ${w}x$h, vo=${vo.ifEmpty { "none" }}, hwdec=$hwdec"
+            "codec=${codec.ifEmpty { "unknown" }}, ${w}x$h, vo=${vo.ifEmpty { "none" }}, hwdec=$hwdec, dumb=${if (gpuCompatMode) "yes" else "no"}"
         if (hardwareDecoding && !hwdecFallback.forcedSoftwareForCurrentFile && !headless && (hwdec == "no" || hwdec == "none") && codec.isNotEmpty()) {
             PikoLog.w("Player", summary)
         } else {
@@ -1177,6 +1194,7 @@ internal class MpvPlaybackBackend(
         // 够盖住一组交替刷的句子，又不至于把隔了很久再出现的同一个问题也吞掉
         const val RECENT_MPV_LINES = 16
         const val SPEED_SETTLE_NANOS = 400_000_000L
+        val loggedDeviceRenderConfig = AtomicBoolean(false)
     }
 }
 

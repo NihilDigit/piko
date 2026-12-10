@@ -98,12 +98,14 @@ fun MediampVideoPlayerScreen(
     var siblingVideos by remember(initialFileId) { mutableStateOf<List<FileStat>>(emptyList()) }
 
     val preferences = LocalPikoServices.current.preferences
+    val platform = LocalPikoPlatform.current
     val backend = remember(initialFileId) {
         // 启动时已预热内存偏好快照，无锁直取，不在组合首帧阻塞主线程
         val snapshot = preferences.currentSnapshot
         MpvPlaybackBackend(
             context.applicationContext,
             hardwareDecoding = snapshot.hardwareDecoding,
+            gpuCompatMode = platform.videoRenderCompatMode?.enabled?.value == true,
             initialSubtitleStyle = snapshot.subtitleStyle,
         )
     }

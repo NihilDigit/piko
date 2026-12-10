@@ -57,6 +57,9 @@ import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.BackgroundTransferAccess
 import dev.piko.ui.platform.DownloadLocationPicker
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -65,6 +68,7 @@ import dev.piko.ui.platform.LandscapeLock
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LocalFileActions
 import dev.piko.ui.platform.PikoPlatform
+import dev.piko.ui.platform.PlatformToggle
 import dev.piko.ui.platform.PlayerNetworkType
 import dev.piko.ui.platform.PlayerSystemStatusInfo
 import dev.piko.ui.platform.PreviewBackend
@@ -73,6 +77,7 @@ import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
 import dev.piko.ui.theme.PikoMotionScale
+import dev.piko.ui.screens.player.AndroidGpuCompat
 import dev.piko.ui.screens.player.MpvPlaybackBackend
 import dev.piko.ui.screens.player.MpvVideoSurface
 import dev.piko.ui.screens.player.findActivity
@@ -134,6 +139,25 @@ class AndroidPikoPlatform(
     }
 
     override val supportsBlur: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    override val videoRenderCompatMode: PlatformToggle by lazy {
+        object : PlatformToggle {
+            private val prefs = context.getSharedPreferences(PLAYER_COMPAT_PREFS, Context.MODE_PRIVATE)
+            private val state = MutableStateFlow(
+                if (prefs.contains(KEY_VIDEO_RENDER_COMPAT_MODE)) {
+                    prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, false)
+                } else {
+                    AndroidGpuCompat.shouldDefaultEnableRenderCompat()
+                },
+            )
+            override val enabled: StateFlow<Boolean> = state.asStateFlow()
+
+            override fun set(enabled: Boolean) {
+                state.value = enabled
+                prefs.edit().putBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, enabled).apply()
+            }
+        }
+    }
 
     override val appSecurity: AndroidAppSecurity = AndroidAppSecurity(context)
 
@@ -926,7 +950,15 @@ class AndroidPikoPlatform(
                 // 启动时已预加载主偏好内存快照，优先零阻塞直取，仅非标准实现时回退协程首帧读取
                 val hardwareDecoding = (preferences as? SessionManager)?.currentHardwareDecoding()
                     ?: runBlocking { preferences.hardwareDecodingFlow.first() }
-                MpvPreviewBackend(MpvPlaybackBackend(context, preview = true, keyframeStart = keyframeStart, hardwareDecoding = hardwareDecoding))
+                MpvPreviewBackend(
+                    MpvPlaybackBackend(
+                        context,
+                        preview = true,
+                        keyframeStart = keyframeStart,
+                        hardwareDecoding = hardwareDecoding,
+                        gpuCompatMode = videoRenderCompatMode.enabled.value,
+                    ),
+                )
             }
         }
 
@@ -946,6 +978,8 @@ class AndroidPikoPlatform(
 
     private companion object {
         const val TAG = "Platform"
+        const val PLAYER_COMPAT_PREFS = "piko_android_player_compat"
+        const val KEY_VIDEO_RENDER_COMPAT_MODE = "video_render_compat_mode"
     }
 }
 

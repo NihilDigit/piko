@@ -71,6 +71,43 @@ internal fun matchesReplacePlayerWindowQuery(searchQuery: String): Boolean = mat
     "播放視窗",
 )
 
+internal fun videoRenderCompatModeTitle(): String = tr(
+    "视频渲染兼容模式",
+    "Video render compatibility mode",
+    "映像レンダリング互換モード",
+    "동영상 렌더링 호환 모드",
+    "影片算繪相容模式",
+)
+
+internal fun videoRenderCompatModeSupporting(): String = tr(
+    "有声无画黑屏时开启，改用直出渲染",
+    "Enable if video plays black with audio; uses direct GPU output",
+    "音声のみで画面が黒い時にオン、直接描画を使用",
+    "소리만 나오고 화면이 검을 때 켜기, 직접 출력 사용",
+    "有聲無畫黑屏時開啟，改用直出算繪",
+)
+
+internal fun matchesVideoRenderCompatModeQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "视频渲染兼容模式",
+    "渲染兼容",
+    "黑屏",
+    "有声无画",
+    "gpu",
+    "mali",
+    "dumb",
+    "Video render compatibility mode",
+    "black screen",
+    "render",
+    "gpu-dumb-mode",
+    "映像レンダリング互換モード",
+    "真っ黒",
+    "동영상 렌더링 호환 모드",
+    "검게",
+    "影片算繪相容模式",
+    "黑屏",
+)
+
 @Composable
 internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     if (searchQuery.isBlank()) return true
@@ -88,10 +125,11 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
     val matchHwDec = match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
+    val matchVideoRenderCompat = platform.videoRenderCompatMode != null && matchesVideoRenderCompatModeQuery(searchQuery)
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
-        matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchClipAuto || matchExitConfirm
+        matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchClipAuto || matchExitConfirm
 }
 
 @Composable
@@ -164,9 +202,10 @@ internal fun BrowseSettingsSection(
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
     val matchHwDec = match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
+    val matchVideoRenderCompat = platform.videoRenderCompatMode != null && matchesVideoRenderCompatModeQuery(searchQuery)
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
-    val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchClipAuto || matchExitConfirm
+    val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchClipAuto || matchExitConfirm
 
     if (matchFilesGroup || matchPlayGroup) {
         SettingsSectionBlock(
@@ -308,6 +347,18 @@ internal fun BrowseSettingsSection(
                             checked = isHardwareDecodingEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setHardwareDecoding(it) } },
                         )
+                    }
+                    if (matchVideoRenderCompat) {
+                        platform.videoRenderCompatMode?.let { toggle ->
+                            val compatEnabled by toggle.enabled.collectAsState()
+                            SettingsSwitchRow(
+                                icon = Icons.Outlined.AutoFixHigh,
+                                title = videoRenderCompatModeTitle(),
+                                supporting = videoRenderCompatModeSupporting(),
+                                checked = compatEnabled,
+                                onCheckedChange = toggle::set,
+                            )
+                        }
                     }
                     if (matchClipAuto) {
                         SettingsSwitchRow(
