@@ -3,11 +3,12 @@
     Fork 提交前一键自检：边界、机械评分、上游冲突预演，可选双端编译。
 
 .DESCRIPTION
-    依次执行 4 步，全部通过才退出 0：
+    依次执行 5 步，全部通过才退出 0：
       1. check-diff     上游文件是否在白名单与预算内、有无冲突标记
-      2. score-kotlin   Fork 新增 Kotlin 代码的硬指标
-      3. sync-upstream  上游同步冲突预演（只读）
-      4. 编译（-Compile）:desktopApp 与 :app 双端编译
+      2. scan-secrets    改动里是否有本机路径、真实邮箱、密钥
+      3. score-kotlin   Fork 新增 Kotlin 代码的硬指标
+      4. sync-upstream  上游同步冲突预演（只读）
+      5. 编译（-Compile）:desktopApp 与 :app 双端编译
 
     任一步失败即停止后续步骤并退出 1，避免在必坏的基础上继续验证。
 
@@ -79,22 +80,26 @@ $results += Invoke-Step -Name '1. 改动边界（check-diff）' -Action {
     if ($Base) { & $HostExe @common -Base $Base } else { & $HostExe @common }
 }
 
-$results += Invoke-Step -Name '2. Kotlin 机械评分（score-kotlin）' -Action {
+$results += Invoke-Step -Name '2. 脱敏扫描（scan-secrets）' -Action {
+    & $HostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Scripts 'scan-secrets.ps1')
+}
+
+$results += Invoke-Step -Name '3. Kotlin 机械评分（score-kotlin）' -Action {
     & $HostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Scripts 'score-kotlin.ps1')
 }
 
 if (-not $SkipSync) {
-    $results += Invoke-Step -Name '3. 上游冲突预演（sync-upstream -Rehearse）' -Action {
+    $results += Invoke-Step -Name '4. 上游冲突预演（sync-upstream -Rehearse）' -Action {
         & $HostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Scripts 'sync-upstream.ps1') -Rehearse
     }
 }
 
 if ($Compile) {
     $gradlew = Join-Path $Root 'gradlew.bat'
-    $results += Invoke-Step -Name '4a. 桌面端编译' -Action {
+    $results += Invoke-Step -Name '5a. 桌面端编译' -Action {
         & $gradlew -q :shared:compileKotlinDesktop :ui-drive:compileKotlinDesktop :desktopApp:compileKotlinDesktop 2>&1 | Select-Object -Last 20
     }
-    $results += Invoke-Step -Name '4b. Android 编译' -Action {
+    $results += Invoke-Step -Name '5b. Android 编译' -Action {
         & $gradlew -q -Ppiko.enableAndroid=true :app:compileDebugKotlin 2>&1 | Select-Object -Last 20
     }
 }

@@ -34,8 +34,9 @@
 | `allowlist.txt` | 允许改动的上游文件及行数上限（唯一权威） |
 | `scripts/check-diff.ps1` | 改动守卫：白名单、预算、冲突标记、命名空间 |
 | `scripts/score-kotlin.ps1` | 机械评分：嵌套、函数长度、中文注释、硬否决 |
+| `scripts/scan-secrets.ps1` | 脱敏扫描：本机路径、真实邮箱、密钥字面量、内网地址 |
 | `scripts/sync-upstream.ps1` | 上游同步：抓取、差异报告、冲突预演（不自动解决冲突） |
-| `scripts/verify.ps1` | 一键自检：守卫 + 评分 + 冲突预演（可选双端编译） |
+| `scripts/verify.ps1` | 一键自检：守卫 + 脱敏 + 评分 + 冲突预演（可选双端编译） |
 | `tests/run-tests.ps1` | 工具自测：10 个用例覆盖预算、命名空间、冲突、评分、预演 |
 | `tests/fixtures/` | 好/坏 Kotlin 夹具，供 score-kotlin 自测 |
 | `templates/review-record.md` | 每段代码的评分记录模板 |
