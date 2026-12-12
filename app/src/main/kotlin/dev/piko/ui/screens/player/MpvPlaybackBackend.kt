@@ -712,7 +712,18 @@ internal class MpvPlaybackBackend(
             pendingSubtitles = pendingSubtitles + subtitle
             return
         }
+        lastLoadSubtitles = lastLoadSubtitles + subtitle
         onMpv { mpv.command(mpvSubtitleSelectCommand(subtitle)) }
+    }
+
+    override fun removeSubtitle(id: String) {
+        if (released || preview || !fileLoaded) return
+        val removedTrack = subtitleTracks.firstOrNull { it.id == id }
+        val removedFilename = removedTrack?.externalFilename
+        if (removedFilename != null) {
+            lastLoadSubtitles = lastLoadSubtitles.filterNot { it.url == removedFilename }
+        }
+        onMpv { mpv.command(arrayOf("sub-remove", id)) }
     }
 
     override fun setSubtitleStyle(style: SubtitleStylePrefs) {

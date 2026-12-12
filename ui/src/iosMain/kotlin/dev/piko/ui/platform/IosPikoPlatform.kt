@@ -226,6 +226,34 @@ class IosPikoPlatform(
         }
     }
 
+    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean = withContext(Dispatchers.Main) {
+        val target = Path(directories.caches, "exports/$fileName")
+        val wrote = try {
+            val parent = target.parent ?: return@withContext false
+            if (SystemFileSystem.metadataOrNull(parent) == null) {
+                SystemFileSystem.createDirectories(parent)
+            } else {
+                runCatching {
+                    SystemFileSystem.list(parent)
+                        .filter { !it.name.endsWith(".txt") }
+                        .forEach { SystemFileSystem.delete(it, mustExist = false) }
+                }
+            }
+            SystemFileSystem.sink(target).buffered().use { it.write(bytes) }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val ext = fileName.substringAfterLast('.', "unknown").lowercase()
+            PikoLog.w(TAG, "Failed to write exported subtitle file on iOS (ext=$ext)", e)
+            false
+        }
+        if (!wrote) return@withContext false
+        shareItems(listOf(NSURL.fileURLWithPath(target.toString()))).also { shared ->
+            if (!shared) PikoLog.w(TAG, "Failed to present subtitle share sheet on iOS: no active UIViewController")
+        }
+    }
+
     override fun openUrl(url: String) {
         val target = NSURL.URLWithString(url) ?: return
         UIApplication.sharedApplication.openURL(target, options = emptyMap<Any?, Any>(), completionHandler = null)

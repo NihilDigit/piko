@@ -675,6 +675,35 @@ class AndroidPikoPlatform(
         false
     }
 
+    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean = try {
+        val ext = fileName.substringAfterLast('.', "srt").lowercase().ifBlank { "srt" }
+        val file = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            dir.listFiles { existing -> existing.isFile }?.forEach { it.delete() }
+            dir.resolve(fileName).apply { writeBytes(bytes) }
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(fileName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(
+                send,
+                tr("导出字幕", "Export subtitle", "字幕をエクスポート", "자막 내보내기", "匯出字幕"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (e: Exception) {
+        val ext = fileName.substringAfterLast('.', "unknown").lowercase()
+        PikoLog.w(TAG, "Failed to export subtitle file (ext=$ext)", e)
+        false
+    }
+
     private fun startActivity(intent: Intent) {
         runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { PikoLog.w(TAG, "Failed to start Activity (action=${intent.action})", it) }

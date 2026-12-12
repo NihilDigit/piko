@@ -118,6 +118,7 @@ interface DriveService {
     fun allDescendantFolders(rootFolderId: String): List<FileStat>
 
     fun writeAccess(expectedAccount: String): DriveWriteAccess?
+    fun writeAccessFor(client: PikPakClient): DriveWriteAccess
     fun historyAccess(expectedAccount: String): HistoryWriteAccess?
     fun enterAccount(account: String?)
     fun enterAccountAsync(account: String?): kotlinx.coroutines.Job? {
@@ -361,6 +362,10 @@ open class PikoDriveRepository(
 
     override fun writeAccess(expectedAccount: String): DriveWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let { asked -> DriveWriteAccess(asked.account, asked, this, vaultForClient(asked)) }
+    override fun writeAccessFor(client: PikPakClient): DriveWriteAccess =
+        DriveWriteAccess(client.account, client, this, vaultForClient(client))
+    internal suspend fun uploadBytesForClient(asked: PikPakClient, parentId: String, name: String, bytes: ByteArray): String =
+        mutationExecutor.uploadBytes(asked, parentId, name, bytes)
     internal fun isCurrentClient(asked: PikPakClient): Boolean = clientManager.currentClient.value === asked
     override fun historyAccess(expectedAccount: String): HistoryWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let(::HistoryWriteAccess)

@@ -12,6 +12,7 @@ import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFile
 import dev.piko.shared.media.cache.PikoFileCachePool
 import dev.piko.shared.media.player.ExternalSubtitle
+import dev.piko.shared.media.player.ExtractedOriginalSubtitle
 import dev.piko.shared.media.player.InMemoryProxyByteSource
 import dev.piko.shared.media.player.OriginalEmbeddedSubtitlesResult
 import dev.piko.shared.media.player.OriginalSubtitleExtractor
@@ -37,16 +38,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** 云端外挂字幕代理流及可选内容探测语言码。 */
+/** 云端外挂字幕代理流及可选内容探测语言码与规范化 UTF-8 原文。 */
 class PreparedSubtitle(
     val stream: ProxyStream,
     val detectedLanguage: String? = null,
+    val utf8Bytes: ByteArray? = null,
+    val originalHasUtf8Bom: Boolean = false,
 )
 
 /** 转码流尝试提取原画内封字幕的会话结果。 */
 class PreparedOriginalSubtitles(
     val attached: List<Pair<ExternalSubtitle, ProxyStream>> = emptyList(),
     val unextracted: List<OriginalSubtitleTrackInfo> = emptyList(),
+    val extracted: List<ExtractedOriginalSubtitle> = emptyList(),
 )
 
 internal class MediaSubtitleService(
@@ -90,6 +94,8 @@ internal class MediaSubtitleService(
                 PreparedSubtitle(
                     stream = stream,
                     detectedLanguage = sniffedLang,
+                    utf8Bytes = utf8Bytes,
+                    originalHasUtf8Bom = false,
                 )
             }.logFailure(MEDIA_LOG_TAG, "Failed to prepare inline subtitle stream").getOrNull()
         }
@@ -111,10 +117,11 @@ internal class MediaSubtitleService(
                     val leased = LeasedFile.isLeased(fileId)
                     val expectedSize = (resolved.sizeBytes ?: detail.sizeBytes).coerceAtLeast(0L)
                     if (isTextSubtitleName(detail.name) && expectedSize in 0L..MAX_TEXT_SUBTITLE_BYTES) {
-                        val transcoded = runSuspendCatching {
+                        val normalized = runSuspendCatching {
                             readAndNormalizeTextSubtitle(client, detail, resolved, leased, expectedSize.toInt())
                         }.getOrNull()
-                        if (transcoded != null) {
+                        if (normalized != null) {
+                            val (transcoded, hasBom) = normalized
                             val sniffedLang = knownLanguage ?: detectSubtitleLanguageFromUtf8Bytes(transcoded, detail.name)
                             val stream = sessionPreparer.registerProxy(
                                 source = InMemoryProxyByteSource(transcoded),
@@ -125,6 +132,8 @@ internal class MediaSubtitleService(
                             return@runSuspendCatching PreparedSubtitle(
                                 stream = stream,
                                 detectedLanguage = sniffedLang,
+                                utf8Bytes = transcoded,
+                                originalHasUtf8Bom = hasBom,
                             )
                         }
                     }
@@ -146,7 +155,7 @@ internal class MediaSubtitleService(
         resolved: ResolvedVariant,
         leased: Boolean,
         expectedSize: Int,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): Pair<ByteArray, Boolean>? = withContext(Dispatchers.IO) {
         val raw = if (expectedSize > 0) {
             runSuspendCatching {
                 readViaByteSource(client, detail, resolved, leased, expectedSize)
@@ -155,7 +164,11 @@ internal class MediaSubtitleService(
             null
         } ?: readDirectSubtitleBytes(client, resolved.link.url)
             ?: return@withContext null
-        SubtitleEncoding.current.normalizeToUtf8(raw)
+        val hasUtf8Bom = raw.size >= 3 &&
+            raw[0] == 0xEF.toByte() &&
+            raw[1] == 0xBB.toByte() &&
+            raw[2] == 0xBF.toByte()
+        SubtitleEncoding.current.normalizeToUtf8(raw) to hasUtf8Bom
     }
 
     private suspend fun readViaByteSource(
@@ -303,6 +316,7 @@ internal class MediaSubtitleService(
                     extracted
                 }
                 val attached = ArrayList<Pair<ExternalSubtitle, ProxyStream>>(result.extracted.size)
+                val attachedExtracted = ArrayList<ExtractedOriginalSubtitle>(result.extracted.size)
                 for (sub in result.extracted) {
                     val stream = sessionPreparer.registerProxy(
                         source = InMemoryProxyByteSource(sub.bytes),
@@ -316,8 +330,13 @@ internal class MediaSubtitleService(
                         ?: sub.info.language?.uppercase()
                         ?: if (lang != null) "" else tr("原画字幕", "Original subtitles", "オリジナル字幕", "원본 자막", "原畫字幕")
                     attached += ExternalSubtitle(url = stream.url, title = title, language = lang) to stream
+                    attachedExtracted += sub
                 }
-                PreparedOriginalSubtitles(attached = attached, unextracted = result.unextracted)
+                PreparedOriginalSubtitles(
+                    attached = attached,
+                    unextracted = result.unextracted,
+                    extracted = attachedExtracted,
+                )
             }
         } catch (t: Throwable) {
             registeredStreams.forEach { runCatching { it.close() } }

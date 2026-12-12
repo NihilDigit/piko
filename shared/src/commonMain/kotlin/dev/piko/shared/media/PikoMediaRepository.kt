@@ -95,6 +95,7 @@ interface MediaPlaybackService {
 @Stable
 interface MediaVariantProber {
     suspend fun openRandomAccess(fileId: String, retainedBy: String? = null, mediaId: String? = null): Result<RandomAccessMediaSource>
+    suspend fun cachedByteRanges(info: PlayableMediaInfo, mediaId: String? = null): List<LongRange> = emptyList()
     fun knownUnreadableTranscodeIds(fileId: String, gcid: String, sizeBytes: Long): Set<String>
     fun knownTranscodeStreamSizeFor(fileId: String, gcid: String, sizeBytes: Long, mediaId: String): Long?
     fun downloadQualities(fileId: String): Flow<List<DownloadQuality>>
@@ -284,6 +285,9 @@ class PikoMediaRepository(
 
     override suspend fun openRandomAccess(fileId: String, retainedBy: String?, mediaId: String?): Result<RandomAccessMediaSource> =
         sessionPreparer.openRandomAccess(fileId, retainedBy, mediaId)
+
+    override suspend fun cachedByteRanges(info: PlayableMediaInfo, mediaId: String?): List<LongRange> =
+        sessionPreparer.cachedByteRanges(info, mediaId)
 
     override suspend fun cachedRenditionCoverage(
         info: PlayableMediaInfo,

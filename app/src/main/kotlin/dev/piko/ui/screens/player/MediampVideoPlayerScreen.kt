@@ -130,6 +130,20 @@ fun MediampVideoPlayerScreen(
             onPersistAiSubtitleOnDemand = { preferences.setAiSubtitleOnDemand(it) },
             initialAiSubtitleSavedSeconds = preferences.currentSnapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { preferences.addAiSubtitleSavedSeconds(it) },
+            calibrationStore = app.services.subtitleCalibrations,
+            driveSubtitleSaver = app.services.driveSubtitleSaver,
+            resolveVideoParentId = { vid ->
+                driveRepo.knownParentOf(vid)
+                    ?: driveRepo.knownFile(vid)?.parentId
+                    ?: driveRepo.locateFolder(vid).getOrNull()?.lastOrNull()?.id
+                    ?: driveRepo.getFileDetail(vid).getOrNull()?.parentId
+            },
+            isTargetFolderLocked = { account, folderId ->
+                folderId in app.services.receivingActivity.exclusiveRoots(account)
+            },
+            openLocalRandomAccess = { path ->
+                openAndroidLocalRandomAccess(context, path)
+            },
         )
     }
     val aiSubtitleState by state.aiSubtitleState.collectAsStateWithLifecycle()
@@ -194,6 +208,13 @@ fun MediampVideoPlayerScreen(
     }
 
     ObserveMessages(state.messages, snackbarHostState)
+
+    val calibrationHost = rememberSubtitleCalibrationHostController(
+        state = state,
+        scope = scope,
+        snackbarHostState = snackbarHostState,
+        platform = LocalPikoPlatform.current,
+    )
 
     // 弹出选择框时正在放的视频。回调只带 URI，选文件与复制期间可能已连播到下一集；
     // 选择框开着时 Activity 可能被重建，所以存进 rememberSaveable
@@ -476,18 +497,20 @@ fun MediampVideoPlayerScreen(
         }
     }
 
+    val leave = remember(orientationController, onBackClick, calibrationHost) {
+        {
+            calibrationHost.guardUnsavedOnlineBefore {
+                orientationController.resetOrientation()
+                onBackClick()
+            }
+        }
+    }
+
     BackHandler {
         when {
             isFullscreen -> exitFullscreen()
             listenMode && !state.isAudioFile -> listenMode = false
-            else -> onBackClick()
-        }
-    }
-
-    val leave = remember(orientationController, onBackClick) {
-        {
-            orientationController.resetOrientation()
-            onBackClick()
+            else -> leave()
         }
     }
     val positionMillisProvider = remember(state) { { state.positionMillis } }
@@ -617,9 +640,9 @@ fun MediampVideoPlayerScreen(
                     currentFileId = state.fileId,
                     hasPrevious = state.previousEntry != null,
                     hasNext = state.nextEntry != null,
-                    onPrevious = state::playPrevious,
-                    onNext = state::playNext,
-                    onSelectEntry = state::playEntry,
+                    onPrevious = { calibrationHost.guardUnsavedOnlineBefore { state.playPrevious() } },
+                    onNext = { calibrationHost.guardUnsavedOnlineBefore { state.playNext() } },
+                    onSelectEntry = { entry -> calibrationHost.guardUnsavedOnlineBefore { state.playEntry(entry) } },
                     hideEpisodeThumbnails = isSpoilerBlurEnabled,
                     seekStepSeconds = seekStepSeconds,
                     onSeekStepChange = handleSeekStepChange,
@@ -653,11 +676,57 @@ fun MediampVideoPlayerScreen(
                         if (isFullscreen) exitFullscreen()
                         listenMode = true
                     },
+                    calibrationSession = state.calibrationSession,
+                    saveActionKind = state.activeSubtitleSaveActionKind,
+                    isSavingSubtitle = state.isSavingSubtitleToDrive,
+                    onSaveOrExportSubtitle = calibrationHost::triggerSaveOrExport,
+                    onResetCalibration = state::resetSubtitleCalibration,
+                    calibrationCues = state.calibrationCues,
+                    isLoadingCalibrationCues = state.isLoadingCalibrationCues,
+                    availableReferenceSubtitles = state.availableReferenceSubtitles,
+                    subToSubState = state.subToSubAlignmentState,
+                    vadAlignmentState = state.vadAlignmentState,
+                    onLoadCalibrationCues = state::loadCalibrationCues,
+                    onAlignSubtitleToCue = state::alignSubtitleToCue,
+                    onAddSubtitleCalibrationAnchor = { state.addSubtitleCalibrationAnchor() },
+                    onRemoveSubtitleCalibrationAnchor = state::removeSubtitleCalibrationAnchor,
+                    onApplySubtitleRatePreset = state::applySubtitleRatePreset,
+                    onRunSubToSubAlignment = state::alignSubtitleWithReference,
+                    onRunVadAlignment = state::alignSubtitleWithVad,
+                    onCancelVadAlignment = state::cancelVadSubtitleAlignment,
+                    onApplyAlignmentCandidate = state::applySubtitleAlignmentCandidate,
                 )
             }
+            SubtitleCalibrationDialogsHost(controller = calibrationHost, state = state)
         }
     }
 }
+
+private fun openAndroidLocalRandomAccess(
+    context: Context,
+    path: String,
+): dev.piko.shared.media.RandomAccessMediaSource? = runCatching {
+    if (!path.startsWith("content:")) {
+        return@runCatching dev.piko.shared.media.LocalFileRandomAccessSource(path)
+    }
+    val pfd = context.contentResolver.openFileDescriptor(Uri.parse(path), "r") ?: return@runCatching null
+    val channel = java.io.FileInputStream(pfd.fileDescriptor).channel
+    val totalSize = pfd.statSize.takeIf { it > 0L } ?: runCatching { channel.size() }.getOrDefault(0L)
+    object : dev.piko.shared.media.RandomAccessMediaSource {
+        override val size: Long = totalSize
+        override suspend fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int =
+            withContext(Dispatchers.IO) {
+                if (position >= size) return@withContext -1
+                val bb = java.nio.ByteBuffer.wrap(buffer, offset, length)
+                channel.read(bb, position)
+            }
+
+        override fun close() {
+            runCatching { channel.close() }
+            runCatching { pfd.close() }
+        }
+    }
+}.getOrNull()
 
 private sealed interface LocalSubtitle {
     class Copied(val file: File) : LocalSubtitle

@@ -83,6 +83,9 @@ interface PlaybackBackend {
      */
     fun addSubtitle(subtitle: ExternalSubtitle) = Unit
 
+    /** 移除指定的外挂字幕轨（热替换防轨道堆积）；不支持的后端安全空实现。 */
+    fun removeSubtitle(id: String) = Unit
+
     /** 实时更新字幕外观（底色、字体、字号、纵向位置与 ASS 覆盖），播放期间即时生效。 */
     fun setSubtitleStyle(style: SubtitleStylePrefs) = Unit
 
@@ -175,6 +178,7 @@ data class MediaTrack(
     val externalFilename: String? = null,
     val codec: String? = null,
     val isImage: Boolean = false,
+    val streamIndex: Int? = null,
 )
 
 /** 随视频一起加载的外挂字幕。[url] 是后端能直接读的地址，[title] 用来在列表里区分。 */

@@ -98,6 +98,9 @@ interface PikoPlatform {
      */
     suspend fun exportLog(fileName: String, content: String): Boolean
 
+    /** 导出字幕文件到本机（保存框或系统分享）；返回 false 表示写盘或唤起失败，用户取消视为已处理返回 true。 */
+    suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String? = null): Boolean = false
+
     fun openUrl(url: String)
 
     /** 软键盘是否弹出。桌面端没有软键盘，恒为 false。 */

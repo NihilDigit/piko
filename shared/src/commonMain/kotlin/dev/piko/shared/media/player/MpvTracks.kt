@@ -37,6 +37,7 @@ fun readMpvTracks(property: (String) -> String?): MpvTrackSnapshot {
             externalFilename = if (isExternal) property("$prefix/external-filename")?.takeIf { it.isNotBlank() } else null,
             codec = codec,
             isImage = isImage,
+            streamIndex = property("$prefix/ff-index")?.toIntOrNull(),
         )
         val selected = property("$prefix/selected") == "yes"
         when (type) {
