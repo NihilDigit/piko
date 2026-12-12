@@ -8,6 +8,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import dev.piko.shared.media.PikoMediaRepository
 import dev.piko.shared.media.testing.FakePikPakCloud
 import dev.piko.shared.media.testing.RecordedPositions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -687,7 +688,102 @@ class PlayerScreenStateSmokeTest {
         }
         assertEquals(0L, state.subtitleDelayMillis)
         assertEquals(0L, backend.subtitleDelays.last())
+        leavePlayer(state)
+    }
 
+    @Test
+    fun onlineSubtitleCalibrationAnchorPersistsAcrossQualitySwitch() = runBlocking {
+        val state = newState()
+        backend.awaitOpens(1)
+        backend.emit(PlaybackBackendEvent.Ready)
+
+        val srtBytes = "1\n00:00:10,000 --> 00:00:13,000\n在线字幕锚点测试\n".encodeToByteArray()
+        withContext(stateThread) {
+            state.addOnlineSubtitle("f1", "ABP-123.srt", srtBytes, language = "chs")
+        }
+        eventually("在线字幕已挂载到播放后端") { backend.addedSubtitles.isNotEmpty() }
+        val initialSub = backend.addedSubtitles.single()
+
+        backend.publishSubtitleTracks(
+            tracks = listOf(
+                MediaTrack(
+                    id = "1",
+                    title = initialSub.title,
+                    language = initialSub.language,
+                    isExternal = true,
+                    externalFilename = initialSub.url,
+                ),
+            ),
+            selectedId = "1",
+        )
+        eventually("在线字幕校准会话已建立") { state.calibrationSession?.handle != null }
+
+        backend.progress(positionMillis = 30_000L, durationMillis = 600_000L)
+        withContext(stateThread) {
+            state.addSubtitleCalibrationAnchor()
+        }
+        assertEquals(1, state.calibrationSession?.anchors?.size)
+
+        // 模拟真实 mpv stop 清空轨道后自动/手动切清晰度重开
+        backend.clearTracksOnStop = true
+        withContext(stateThread) {
+            state.selectQuality("720P")
+        }
+        val opens = backend.awaitOpens(2)
+        val reopenedSub = opens[1].subtitles.firstOrNull { it.title == "ABP-123.srt" }
+        assertNotNull(reopenedSub, "Reopened stream must retain online subtitle")
+        assertTrue(reopenedSub.url != initialSub.url, "Reopened stream allocates a fresh inline proxy URL")
+
+        backend.publishSubtitleTracks(
+            tracks = listOf(
+                MediaTrack(
+                    id = "1",
+                    title = reopenedSub.title,
+                    language = reopenedSub.language,
+                    isExternal = true,
+                    externalFilename = reopenedSub.url,
+                ),
+            ),
+            selectedId = "1",
+        )
+        eventually("切清晰度后在线字幕校准会话与锚点 1 仍完整保留") {
+            val s = state.calibrationSession
+            s != null && s.handle != null && s.anchors.size == 1
+        }
+        leavePlayer(state)
+    }
+
+    @Test
+    fun onlineSubtitleAddedDuringPrepareIsMountedWhenStreamOpens() = runBlocking {
+        val state = newState()
+        backend.awaitOpens(1)
+        backend.emit(PlaybackBackendEvent.Ready)
+
+        val drainGate = CompletableDeferred<Unit>()
+        backend.requiresAsyncStopDrain = true
+        backend.onStopDrain = { drainGate.await() }
+
+        withContext(stateThread) {
+            state.selectQuality("720P")
+        }
+        eventually("切换清晰度已触发 stopAndAwaitIdle") { backend.stopCalls >= 1 }
+
+        val srtBytes = "1\n00:00:02,000 --> 00:00:05,000\n重开期间挂载的字幕\n".encodeToByteArray()
+        withContext(stateThread) {
+            state.addOnlineSubtitle("f1", "MID-PREP.srt", srtBytes, language = "chs")
+        }
+        delay(100)
+        assertTrue(
+            backend.addedSubtitles.isEmpty(),
+            "Should not issue sub-add while backend is stopped/preparing, got: ${backend.addedSubtitles}",
+        )
+
+        drainGate.complete(Unit)
+        val opens = backend.awaitOpens(2)
+        assertTrue(
+            opens[1].subtitles.any { it.title == "MID-PREP.srt" },
+            "Subtitle added during prepare() must be included in backend.open subtitles: ${opens[1].subtitles}",
+        )
         leavePlayer(state)
     }
 
@@ -717,6 +813,8 @@ class PlayerScreenStateSmokeTest {
         override val bufferedPositionMillis: Long = 0L
         override var isPlaying by mutableStateOf(true)
         override var isBuffering by mutableStateOf(false)
+        override var subtitleTracks by mutableStateOf<List<MediaTrack>>(emptyList())
+        override var selectedSubtitleTrackId by mutableStateOf<String?>(null)
         override val speed: Float = 1f
         override val supportsSpeed: Boolean = true
         override val aspectRatio: PlayerAspectRatio = PlayerAspectRatio.Fit
@@ -731,8 +829,12 @@ class PlayerScreenStateSmokeTest {
         val subtitleDelays = CopyOnWriteArrayList<Long>()
         override val canAddSubtitle: Boolean = true
         override val supportsSubtitleDelay: Boolean = true
+        var clearTracksOnStop: Boolean = false
         override fun addSubtitle(subtitle: ExternalSubtitle) {
             addedSubtitles += subtitle
+        }
+        override fun selectSubtitleTrack(id: String?) {
+            selectedSubtitleTrackId = id
         }
         override fun setSubtitleDelay(delayMillis: Long) {
             subtitleDelays += delayMillis
@@ -757,6 +859,15 @@ class PlayerScreenStateSmokeTest {
                 Snapshot.sendApplyNotifications()
             }
             delay(50)
+        }
+
+        suspend fun publishSubtitleTracks(tracks: List<MediaTrack>, selectedId: String?) {
+            withContext(stateThread) {
+                subtitleTracks = tracks
+                selectedSubtitleTrackId = selectedId
+                Snapshot.sendApplyNotifications()
+            }
+            delay(40)
         }
 
         suspend fun progress(positionMillis: Long, durationMillis: Long) {
@@ -801,6 +912,10 @@ class PlayerScreenStateSmokeTest {
             if (zeroDurationOnStop) {
                 durationMillis = 0L
                 positionMillis = 0L
+            }
+            if (clearTracksOnStop) {
+                subtitleTracks = emptyList()
+                selectedSubtitleTrackId = null
             }
             stopCalls += 1
         }

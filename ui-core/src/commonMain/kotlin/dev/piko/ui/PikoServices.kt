@@ -217,6 +217,16 @@ class PikoServices(
         .also { it.start() }
     val pinnedTabSync = PinnedTabSync(clientManager, driveRepository, driveWorkspace.pinnedTabs, backgroundScope, preferences.settingsSyncFlow)
         .also { it.start() }
+    val subtitleCalibrations = dev.piko.shared.data.SubtitleCalibrationProfileStore(cacheStore, backgroundScope)
+        .also { it.switchAccount(clientManager.currentClient.value?.account) }
+    val subtitleCalibrationSync = dev.piko.shared.sync.SubtitleCalibrationSync(
+        clientManager,
+        driveRepository,
+        subtitleCalibrations,
+        backgroundScope,
+        preferences.settingsSyncFlow,
+    ).also { it.start() }
+    val driveSubtitleSaver = dev.piko.shared.media.subtitle.DriveSubtitleSaver(driveRepository)
 
     // 进程刚启动时各 Sync.start() 已经发起了首轮同步，初始化为当前时刻可避免开屏窗口首次获得焦点时立刻重复跑第二轮同步
     @Volatile
@@ -227,6 +237,7 @@ class PikoServices(
         kotlinx.coroutines.coroutineScope {
             launch { settingsSync.syncNow() }
             launch { pinnedTabSync.syncNow() }
+            launch { subtitleCalibrationSync.syncNow() }
             launch { vaultTreeSync.syncNow() }
             launch { vaultStarSync.syncNow() }
             launch { vaultOpsSync.syncNow() }
@@ -257,6 +268,7 @@ class PikoServices(
             if (clientManager.currentClient.value != null && preferences.settingsSyncFlow.first()) {
                 io.github.nihildigit.pikpak.withApiPriority(io.github.nihildigit.pikpak.ApiRequestPriority.BACKGROUND) {
                     pinnedTabSync.syncNow()
+                    subtitleCalibrationSync.syncNow()
                     vaultOpsSync.syncIfEnabled()
                     settingsSync.syncNow()
                     metaTubeSync?.syncNow()
@@ -501,6 +513,7 @@ class PikoServices(
             instantMagnetRepository.offlineSubmissions.clear(left)
             driveRepository.localMounts.access?.cancelPending()
             driveRepository.enterAccount(clientManager.currentClient.value?.account)
+            subtitleCalibrations.switchAccount(clientManager.currentClient.value?.account)
             _fileHighlightRequested.value?.takeIf { it.account == left }?.let(::consumeFileHighlight)
             instantSession.clear()
             duplicateSessions.toList().forEach { it.end() }

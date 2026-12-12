@@ -61,6 +61,8 @@ class DriveWriteAccess internal constructor(
         return repository.browsableReaderForClient(client, vault, requireActiveClient = false).invoke(folderId)
             .map { files -> files.filterNot { LocalLocation.isLocal(it.id) } }
     }
+    suspend fun uploadBytes(parentId: String, name: String, bytes: ByteArray): Result<String> =
+        request(listOf(parentId)) { repository.uploadBytesForClient(client, parentId, name, bytes) }
     /** 恢复归档前必须用绑定 client 现查服务端确认真实文件仍在目标目录且未进回收站，禁止用可能滞后的本地缓存充当存在证据。 */
     suspend fun presentRealChildren(folderId: String): Result<List<FileStat>> =
         listFolder(folderId).map { list ->

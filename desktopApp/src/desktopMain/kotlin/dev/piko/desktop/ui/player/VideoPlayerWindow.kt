@@ -104,7 +104,9 @@ import dev.piko.ui.screens.player.PlayerLevelControl
 import dev.piko.ui.screens.player.PlayerTheme
 import dev.piko.ui.screens.player.CustomizablePlayerTopBar
 import dev.piko.ui.screens.player.PlayerWindowActions
+import dev.piko.ui.screens.player.SubtitleCalibrationDialogsHost
 import dev.piko.ui.screens.player.rememberScrubFrameCache
+import dev.piko.ui.screens.player.rememberSubtitleCalibrationHostController
 import dev.piko.ui.screens.player.playlistOf
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.Appearance
@@ -196,7 +198,8 @@ fun VideoPlayerWindow(
     )
     val closeScope = rememberCoroutineScope()
     var closeRequested by remember { mutableStateOf(false) }
-    val requestClose: () -> Unit = {
+    var closeGuard by remember { mutableStateOf<((() -> Unit) -> Unit)?>(null) }
+    val performClose: () -> Unit = {
         if (!closeRequested) {
             closeRequested = true
             if (isMacOs && windowState.placement == WindowPlacement.Fullscreen) {
@@ -209,6 +212,14 @@ fun VideoPlayerWindow(
             } else {
                 onClose()
             }
+        }
+    }
+    val requestClose: () -> Unit = {
+        val guard = closeGuard
+        if (guard != null) {
+            guard(performClose)
+        } else {
+            performClose()
         }
     }
     // 换集或覆盖窗口后标题跟着当前这集走
@@ -374,6 +385,7 @@ fun VideoPlayerWindow(
                             if (!inFullscreen && turnWindow(window, windowState)) windowTurned = !windowTurned
                         },
                         onClose = requestClose,
+                        registerCloseGuard = { closeGuard = it },
                         registerKeyFallback = { fallbackKeyHandler = it },
                         modifier = Modifier.trackInputModality().trackPointerSource(pointerSource),
                     )
@@ -433,6 +445,7 @@ private fun VideoPlayerContent(
     onTitleChange: (String) -> Unit,
     onQuarterTurn: () -> Unit,
     onClose: () -> Unit,
+    registerCloseGuard: (((() -> Unit) -> Unit)?) -> Unit = {},
     registerKeyFallback: (((KeyEvent) -> Boolean)?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -500,6 +513,20 @@ private fun VideoPlayerContent(
             onPersistAiSubtitleOnDemand = { services.preferences.setAiSubtitleOnDemand(it) },
             initialAiSubtitleSavedSeconds = initialSnapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { services.preferences.addAiSubtitleSavedSeconds(it) },
+            calibrationStore = services.subtitleCalibrations,
+            driveSubtitleSaver = services.driveSubtitleSaver,
+            resolveVideoParentId = { vid ->
+                services.driveRepository.knownParentOf(vid)
+                    ?: services.driveRepository.knownFile(vid)?.parentId
+                    ?: services.driveRepository.locateFolder(vid).getOrNull()?.lastOrNull()?.id
+                    ?: services.driveRepository.getFileDetail(vid).getOrNull()?.parentId
+            },
+            isTargetFolderLocked = { account, folderId ->
+                folderId in services.receivingActivity.exclusiveRoots(account)
+            },
+            openLocalRandomAccess = { path ->
+                runCatching { dev.piko.shared.media.LocalFileRandomAccessSource(path) }.getOrNull()
+            },
         )
     }
     val aiSubtitleState by state.aiSubtitleState.collectAsState()
@@ -534,6 +561,19 @@ private fun VideoPlayerContent(
     LaunchedEffect(state, state.title) { onTitleChange(state.title) }
 
     ObserveMessages(state.messages, snackbarHostState)
+
+    val platform = LocalPikoPlatform.current
+    val calibrationHost = rememberSubtitleCalibrationHostController(
+        state = state,
+        scope = scope,
+        snackbarHostState = snackbarHostState,
+        platform = platform,
+        localExportDirProvider = { state.resolvedLocalPath?.let { File(it).parent } },
+    )
+    DisposableEffect(calibrationHost) {
+        registerCloseGuard { proceed -> calibrationHost.guardUnsavedOnlineBefore(proceed) }
+        onDispose { registerCloseGuard(null) }
+    }
 
     // Linux 上 MediaMP 的画面经 GLX 与 Skiko 共享纹理，Skiko 退到软件渲染时（没有硬件 OpenGL，llvmpipe 也被它拒绝）
     // 画面一直是黑的，打开也不返回。说一句原因，免得用户对着黑屏等。渲染方式在窗口头几帧里才定下来
@@ -751,7 +791,6 @@ private fun VideoPlayerContent(
                 }
             }
 
-            val platform = LocalPikoPlatform.current
             val scrubFrameCache = rememberScrubFrameCache(
                 state = state,
                 storyboardCache = services.storyboardCache,
@@ -801,9 +840,9 @@ private fun VideoPlayerContent(
                 currentFileId = state.fileId,
                 hasPrevious = state.previousEntry != null,
                 hasNext = state.nextEntry != null,
-                onPrevious = state::playPrevious,
-                onNext = state::playNext,
-                onSelectEntry = state::playEntry,
+                onPrevious = { calibrationHost.guardUnsavedOnlineBefore { state.playPrevious() } },
+                onNext = { calibrationHost.guardUnsavedOnlineBefore { state.playNext() } },
+                onSelectEntry = { entry -> calibrationHost.guardUnsavedOnlineBefore { state.playEntry(entry) } },
                 hideEpisodeThumbnails = isSpoilerBlurEnabled,
                 seekStepSeconds = seekStepSeconds,
                 onSeekStepChange = handleSeekStepChange,
@@ -837,8 +876,28 @@ private fun VideoPlayerContent(
                 registerKeyFallback = registerKeyFallback,
                 windowActions = windowActions,
                 onSwitchToListen = { listenMode = true },
+                calibrationSession = state.calibrationSession,
+                saveActionKind = state.activeSubtitleSaveActionKind,
+                isSavingSubtitle = state.isSavingSubtitleToDrive,
+                onSaveOrExportSubtitle = calibrationHost::triggerSaveOrExport,
+                onResetCalibration = state::resetSubtitleCalibration,
+                calibrationCues = state.calibrationCues,
+                isLoadingCalibrationCues = state.isLoadingCalibrationCues,
+                availableReferenceSubtitles = state.availableReferenceSubtitles,
+                subToSubState = state.subToSubAlignmentState,
+                vadAlignmentState = state.vadAlignmentState,
+                onLoadCalibrationCues = state::loadCalibrationCues,
+                onAlignSubtitleToCue = state::alignSubtitleToCue,
+                onAddSubtitleCalibrationAnchor = { state.addSubtitleCalibrationAnchor() },
+                onRemoveSubtitleCalibrationAnchor = state::removeSubtitleCalibrationAnchor,
+                onApplySubtitleRatePreset = state::applySubtitleRatePreset,
+                onRunSubToSubAlignment = state::alignSubtitleWithReference,
+                onRunVadAlignment = state::alignSubtitleWithVad,
+                onCancelVadAlignment = state::cancelVadSubtitleAlignment,
+                onApplyAlignmentCandidate = state::applySubtitleAlignmentCandidate,
             )
         }
+        SubtitleCalibrationDialogsHost(controller = calibrationHost, state = state)
     }
 }
 

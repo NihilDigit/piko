@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import dev.piko.data.auth.PlayerGestureDefaults
 import dev.piko.data.repository.isPlayableAudio
+import dev.piko.shared.data.SubtitleCalibrationProfileStore
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFile
 import dev.piko.shared.media.AUTO_QUALITY
@@ -20,11 +21,25 @@ import dev.piko.shared.media.ORIGINAL_QUALITY
 import dev.piko.shared.media.PlayableMediaInfo
 import dev.piko.shared.media.PlayableMediaKind
 import dev.piko.shared.media.PreparedPlayback
+import dev.piko.shared.media.RandomAccessMediaSource
 import dev.piko.shared.media.bestTranscodeName
 import dev.piko.shared.media.transcodeName
 import dev.piko.shared.media.proxy.ProxyStream
 import dev.piko.shared.media.storyboard.StoryboardSource
 import dev.piko.shared.media.storyboard.StoryboardSourceResolver
+import dev.piko.shared.media.subtitle.AlignmentCandidate
+import dev.piko.shared.media.subtitle.DriveSubtitleSaveResult
+import dev.piko.shared.media.subtitle.DriveSubtitleSaver
+import dev.piko.shared.media.subtitle.LinearFitResult
+import dev.piko.shared.media.subtitle.ReferenceSubtitleOption
+import dev.piko.shared.media.subtitle.SaveConflictProbe
+import dev.piko.shared.media.subtitle.SaveConflictStrategy
+import dev.piko.shared.media.subtitle.SubtitleCalibrationKeys
+import dev.piko.shared.media.subtitle.SubtitleCalibrationSession
+import dev.piko.shared.media.subtitle.SubtitleCueItem
+import dev.piko.shared.media.subtitle.SubtitleFormat
+import dev.piko.shared.media.subtitle.SubtitleOrigin
+import dev.piko.shared.media.subtitle.SubtitleRatePreset
 import dev.piko.shared.runtime.PikoWorkloadGovernor
 import dev.piko.shared.runtime.WorkPhase
 import dev.piko.shared.runtime.WorkPurpose
@@ -94,6 +109,12 @@ class PlayerScreenState(
     onPersistAiSubtitleOnDemand: (suspend (Boolean) -> Unit)? = null,
     initialAiSubtitleSavedSeconds: Long = 0L,
     onAddAiSubtitleSavedSeconds: (suspend (Long) -> Unit)? = null,
+    calibrationStore: SubtitleCalibrationProfileStore? = null,
+    driveSubtitleSaver: DriveSubtitleSaver? = null,
+    resolveVideoParentId: (suspend (fileId: String) -> String?)? = null,
+    isTargetFolderLocked: ((account: String, folderId: String) -> Boolean)? = null,
+    readLocalFileBytes: (suspend (path: String, maxBytes: Int) -> ByteArray?)? = null,
+    openLocalRandomAccess: (suspend (String) -> RandomAccessMediaSource?)? = null,
 ) {
     var fileId by mutableStateOf(initialFileId)
         private set
@@ -367,6 +388,9 @@ class PlayerScreenState(
 
     // 刚手动挂上、还没出现在轨道列表里的那条，出现后按用户亲手选择记下，见 init
     private var pendingManualTitle: String? = null
+    private var pendingManualUrl: String? = null
+    private var onlineSubtitleSeq = 0L
+    private var backendAcceptingSubtitles = false
 
     /** 能手动挂外挂字幕。 */
     val canAddSubtitle: Boolean get() = backend.canAddSubtitle
@@ -377,6 +401,105 @@ class PlayerScreenState(
     /** 当前字幕时间偏移（毫秒）：正值延后，负值提前。换清晰度或重连保留，切文件或挂新字幕时归零。 */
     var subtitleDelayMillis by mutableLongStateOf(0L)
         private set
+
+    private val calibrationController = SubtitleCalibrationController(
+        repository = repository,
+        backend = backend,
+        scope = scope,
+        calibrationStore = calibrationStore,
+        driveSubtitleSaver = driveSubtitleSaver,
+        resolveVideoParentId = resolveVideoParentId,
+        isTargetFolderLocked = isTargetFolderLocked,
+        readLocalFileBytes = readLocalFileBytes,
+        aiSubtitleDecoder = aiSubtitleDecoder,
+        aiSubtitleVadFactory = aiSubtitleVadFactory,
+        openLocalRandomAccess = openLocalRandomAccess,
+        fileIdProvider = { fileId },
+        fileTitleProvider = { title },
+        localPathProvider = { resolvedLocalPath ?: localPathHint },
+        isLocalPlaybackProvider = { isLocalPlayback },
+        mediaInfoProvider = { mediaInfo },
+        durationMillisProvider = { durationMillis },
+        positionMillisProvider = { backend.positionMillis },
+        accountClientProvider = { playbackAccountClient ?: repository.currentAccountClient() },
+        playlistSubtitlesProvider = { currentEntry?.subtitles.orEmpty() },
+        onRegisterStream = { stream -> subtitleStreams = subtitleStreams + stream },
+        onSubtitleDelayStateChanged = { delayMs -> subtitleDelayMillis = delayMs },
+        onUpdateManualInlineBytes = { oldUrl, newUrl, bakedBytes ->
+            manualSubtitles = manualSubtitles.map { sub ->
+                if (oldUrl.isNotEmpty() && sub.activeUrl == oldUrl) {
+                    sub.copyWithPreview(activeUrl = newUrl, previewBytes = bakedBytes)
+                } else {
+                    sub
+                }
+            }
+        },
+        onUpdateManualDriveSaved = { oldUrl, newUrl, newFileId, newName, bakedBytes ->
+            val matchedManual = oldUrl.isNotEmpty() && manualSubtitles.any { it.activeUrl == oldUrl }
+            manualSubtitles = if (matchedManual) {
+                manualSubtitles.map { sub ->
+                    if (sub.activeUrl == oldUrl) {
+                        ManualSubtitle(
+                            title = newName,
+                            localPath = null,
+                            fileId = newFileId,
+                            inlineBytes = bakedBytes,
+                            detectedLanguage = sub.detectedLanguage,
+                            activeUrl = newUrl,
+                            previewBytes = bakedBytes,
+                        )
+                    } else {
+                        sub
+                    }
+                }
+            } else {
+                manualSubtitles + ManualSubtitle(
+                    title = newName,
+                    localPath = null,
+                    fileId = newFileId,
+                    inlineBytes = bakedBytes,
+                    detectedLanguage = null,
+                    activeUrl = newUrl,
+                    previewBytes = bakedBytes,
+                )
+            }
+        },
+    )
+
+    val calibrationSession: SubtitleCalibrationSession? get() = calibrationController.session
+    val calibrationCues: List<SubtitleCueItem> get() = calibrationController.activeCues
+    val isLoadingCalibrationCues: Boolean get() = calibrationController.isLoadingCues
+    val availableReferenceSubtitles: List<ReferenceSubtitleOption> get() = calibrationController.availableReferenceSubtitles
+    val vadAlignmentState: VadAlignmentUiState get() = calibrationController.vadState
+    val subToSubAlignmentState: SubToSubAlignmentUiState get() = calibrationController.subToSubState
+    val isSavingSubtitleToDrive: Boolean get() = calibrationController.isSaving
+    val canUndoSubtitleCalibration: Boolean get() = calibrationController.canUndo
+    val hasUnsavedOnlineSubtitleCalibration: Boolean get() = calibrationController.hasUnsavedOnlineCalibration
+    val activeSubtitleSaveActionKind: SubtitleSaveActionKind get() = calibrationController.saveActionKind()
+    val isCurrentPlaybackOrigin: Boolean get() = isLocalPlayback || mediaInfo?.isOrigin == true
+    val calibrationFeedback: SharedFlow<SubtitleCalibrationFeedback> get() = calibrationController.feedback
+
+    fun loadCalibrationCues() = calibrationController.ensureCuesLoaded()
+    fun alignSubtitleToCue(cue: SubtitleCueItem) = calibrationController.alignToCue(cue)
+    fun addSubtitleCalibrationAnchor(cue: SubtitleCueItem? = null): LinearFitResult? = calibrationController.addAnchorAtPlayhead(cue)
+    fun removeSubtitleCalibrationAnchor(index: Int) = calibrationController.removeAnchorAt(index)
+    fun applySubtitleRatePreset(preset: SubtitleRatePreset) = calibrationController.applyRatePreset(preset)
+    fun resetSubtitleCalibration() = calibrationController.resetToOriginalTimeline()
+    fun undoLastSubtitleCalibration() = calibrationController.undoLastCalibration()
+    fun alignSubtitleWithReference(option: ReferenceSubtitleOption) = calibrationController.runSubToSubAlignment(option)
+    fun alignSubtitleWithVad(expandedRange: Boolean = false) = calibrationController.runSingleWindowVadAlignment(expandedRange)
+    fun cancelVadSubtitleAlignment() = calibrationController.cancelVadAlignment()
+    fun applySubtitleAlignmentCandidate(candidate: AlignmentCandidate) = calibrationController.applyAlignmentCandidate(candidate)
+    fun suggestedSubtitleSaveFileName(): String? = calibrationController.suggestedSaveFileName()
+    fun isActiveSubtitleSavedInThisSession(): Boolean = calibrationController.isSavedInCurrentSession(calibrationController.session?.subtitleKey)
+    suspend fun probeSubtitleSaveConflict(desiredName: String): Result<SaveConflictProbe>? = calibrationController.probeSaveConflict(desiredName)
+    suspend fun saveActiveSubtitleToDrive(
+        desiredName: String? = null,
+        conflictStrategy: SaveConflictStrategy? = null,
+    ): DriveSubtitleSaveResult = calibrationController.saveActiveSubtitleToDrive(desiredName, conflictStrategy)
+    suspend fun retryPendingSubtitleSave(pending: DriveSubtitleSaveResult, bakedBytes: ByteArray): DriveSubtitleSaveResult =
+        calibrationController.retryPendingReplaceResult(pending, bakedBytes)
+    suspend fun bakeActiveSubtitleBytes(): ByteArray? = calibrationController.bakeActiveSubtitleBytes()
 
     /** 当前正在播放视频的云端内容 GCID（可用于迅雷在线字幕精准匹配）。 */
     val currentGcid: String? get() = mediaInfo?.gcid?.takeIf { it.isNotBlank() }
@@ -572,9 +695,14 @@ class PlayerScreenState(
         }
         scope.launch {
             // 外挂字幕在文件加载之后才挂上，列表会分几次变长，每次都重新套用
-            snapshotFlow { backend.audioTracks to backend.subtitleTracks }.collect {
+            snapshotFlow { Triple(backend.audioTracks, backend.subtitleTracks, backend.selectedSubtitleTrackId) }.collect { (tracksAudio, tracksSub, selectedSubId) ->
                 selectPendingManualSubtitle()
                 applyTrackPreferences()
+                calibrationController.onBackendTracksUpdated(
+                    tracks = backend.subtitleTracks,
+                    selectedTrackId = backend.selectedSubtitleTrackId,
+                    pendingManualSelection = pendingManualTitle != null,
+                )
             }
         }
         scope.launch {
@@ -600,16 +728,25 @@ class PlayerScreenState(
     /** [track] 为 null 时关闭字幕。 */
     fun selectSubtitleTrack(track: MediaTrack?) {
         val switchingToDifferentTrack = track != null && track.id != backend.selectedSubtitleTrackId && pendingManualTitle == null
+        pendingManualTitle = null
+        pendingManualUrl = null
         preferredSubtitle = track
         prefersSubtitlesOff = track == null
         tracksChosenThisFile = true
         if (track != null || aiSubtitleController.uiState.value.on) {
             aiSubtitleController.disable()
         }
-        if (switchingToDifferentTrack) {
-            setSubtitleDelay(0L)
+        if (switchingToDifferentTrack || track == null) {
+            setSubtitleDelayRaw(0L)
         }
         backend.selectSubtitleTrack(track?.id)
+        if (!calibrationController.hasPendingHotSwap()) {
+            calibrationController.onBackendTracksUpdated(
+                tracks = backend.subtitleTracks,
+                selectedTrackId = track?.id,
+                pendingManualSelection = false,
+            )
+        }
     }
 
     /**
@@ -618,23 +755,71 @@ class PlayerScreenState(
      * 字幕只属于选它时的那一集，换过就不挂。
      */
     fun addLocalSubtitle(forFileId: String, path: String, name: String) {
+        addLocalSubtitleInternal(forFileId, path, name, sourceDriveFileId = null)
+    }
+
+    private fun addLocalSubtitleInternal(
+        forFileId: String,
+        path: String,
+        name: String,
+        sourceDriveFileId: String?,
+    ) {
         if (fileId != forFileId || released) {
             _messages.tryEmit(tr("视频已切换，未加载字幕", "Video changed; subtitle not loaded", "動画が切り替わったため、字幕を読み込めませんでした", "동영상이 전환되어 자막을 불러오지 않았습니다", "影片已切換，未載入字幕"))
             return
         }
+        val origin = if (sourceDriveFileId != null) {
+            SubtitleOrigin.Drive(sourceDriveFileId, localPath = path)
+        } else {
+            SubtitleOrigin.Local(path)
+        }
+        val subKey = if (sourceDriveFileId != null) {
+            SubtitleCalibrationKeys.driveSubtitleKey(sourceDriveFileId)
+        } else {
+            SubtitleCalibrationKeys.localSubtitleKey(path)
+        }
+        val fmt = SubtitleFormat.fromFileName(name)
+        val isImageSub = fmt == null || !isTextSubtitleName(name)
+
         val inferred = inferSubtitleLanguageCode(null, name)
         if (inferred != null || !isTextSubtitleName(name)) {
-            val subtitle = ManualSubtitle(title = name, localPath = path, fileId = null, detectedLanguage = inferred)
+            val subtitle = ManualSubtitle(title = name, localPath = path, fileId = sourceDriveFileId, detectedLanguage = inferred, activeUrl = path)
             manualSubtitles = manualSubtitles + subtitle
-            attachManualSubtitle(ExternalSubtitle(url = path, title = name, language = inferred))
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = subKey,
+                    origin = origin,
+                    originalFileName = name,
+                    displayTitle = name,
+                    format = fmt,
+                    detectedLanguage = inferred,
+                    originalUtf8Bytes = null,
+                    currentPreviewUrl = path,
+                    isImage = isImageSub,
+                ),
+            )
+            attachManualSubtitle(ExternalSubtitle(url = path, title = name, language = inferred), subtitleFileId = sourceDriveFileId)
             return
         }
         scope.launch {
             val sniffed = withContext(Dispatchers.IO) { sniffLocalSubtitleLanguage(path, name) }
             if (fileId != forFileId || released) return@launch
-            val subtitle = ManualSubtitle(title = name, localPath = path, fileId = null, detectedLanguage = sniffed)
+            val subtitle = ManualSubtitle(title = name, localPath = path, fileId = sourceDriveFileId, detectedLanguage = sniffed, activeUrl = path)
             manualSubtitles = manualSubtitles + subtitle
-            attachManualSubtitle(ExternalSubtitle(url = path, title = name, language = sniffed))
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = subKey,
+                    origin = origin,
+                    originalFileName = name,
+                    displayTitle = name,
+                    format = fmt,
+                    detectedLanguage = sniffed,
+                    originalUtf8Bytes = null,
+                    currentPreviewUrl = path,
+                    isImage = isImageSub,
+                ),
+            )
+            attachManualSubtitle(ExternalSubtitle(url = path, title = name, language = sniffed), subtitleFileId = sourceDriveFileId)
         }
     }
 
@@ -653,7 +838,7 @@ class PlayerScreenState(
                 return@launch
             }
             localSubtitle?.let { path ->
-                addLocalSubtitle(videoFileId, path, name)
+                addLocalSubtitleInternal(videoFileId, path, name, sourceDriveFileId = subtitleFileId)
                 return@launch
             }
             val inferred = inferSubtitleLanguageCode(null, name)
@@ -673,7 +858,24 @@ class PlayerScreenState(
                 title = name,
                 localPath = null,
                 fileId = subtitleFileId,
+                inlineBytes = prepared.utf8Bytes,
                 detectedLanguage = detectedLang,
+                activeUrl = prepared.stream.url,
+            )
+            val fmt = SubtitleFormat.fromFileName(name)
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = SubtitleCalibrationKeys.driveSubtitleKey(subtitleFileId),
+                    origin = SubtitleOrigin.Drive(subtitleFileId),
+                    originalFileName = name,
+                    displayTitle = name,
+                    format = fmt,
+                    detectedLanguage = detectedLang,
+                    originalUtf8Bytes = prepared.utf8Bytes,
+                    originalHasUtf8Bom = prepared.originalHasUtf8Bom,
+                    currentPreviewUrl = prepared.stream.url,
+                    isImage = fmt == null || !isTextSubtitleName(name),
+                ),
             )
             attachManualSubtitle(
                 ExternalSubtitle(url = prepared.stream.url, title = name, language = detectedLang),
@@ -705,6 +907,7 @@ class PlayerScreenState(
                 return@launch
             }
             val detectedLang = inferred ?: prepared.detectedLanguage
+            val stableKey = "online:${++onlineSubtitleSeq}:$name"
             subtitleStreams = subtitleStreams + prepared.stream
             manualSubtitles = manualSubtitles + ManualSubtitle(
                 title = name,
@@ -712,6 +915,23 @@ class PlayerScreenState(
                 fileId = null,
                 inlineBytes = utf8Bytes,
                 detectedLanguage = detectedLang,
+                activeUrl = prepared.stream.url,
+                onlineKey = stableKey,
+            )
+            val fmt = SubtitleFormat.fromFileName(name) ?: SubtitleFormat.SRT
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = stableKey,
+                    origin = SubtitleOrigin.Online,
+                    originalFileName = name,
+                    displayTitle = name,
+                    format = fmt,
+                    detectedLanguage = detectedLang,
+                    originalUtf8Bytes = utf8Bytes,
+                    originalHasUtf8Bom = false,
+                    currentPreviewUrl = prepared.stream.url,
+                    isImage = false,
+                ),
             )
             attachManualSubtitle(
                 ExternalSubtitle(url = prepared.stream.url, title = name, language = detectedLang),
@@ -733,8 +953,13 @@ class PlayerScreenState(
             "source=$sourceKind, ext=$ext"
         }
         PikoLog.i(TAG, "Attached manual subtitle ($subDesc) for ${logFile(fileId, title)}")
-        setSubtitleDelay(0L)
+        setSubtitleDelayRaw(0L)
         pendingManualTitle = subtitle.title
+        if (!backendAcceptingSubtitles) {
+            pendingManualUrl = null
+            return
+        }
+        pendingManualUrl = subtitle.url
         backend.addSubtitle(subtitle)
     }
 
@@ -744,15 +969,23 @@ class PlayerScreenState(
      */
     private fun selectPendingManualSubtitle() {
         val title = pendingManualTitle ?: return
-        val track = backend.subtitleTracks.lastOrNull { it.isExternal && it.title == title } ?: return
+        val url = pendingManualUrl
+        val track = url?.let { targetUrl ->
+            backend.subtitleTracks.lastOrNull { it.isExternal && it.externalFilename == targetUrl }
+        } ?: backend.subtitleTracks.lastOrNull { it.isExternal && it.title == title } ?: return
         pendingManualTitle = null
+        pendingManualUrl = null
         selectSubtitleTrack(track)
     }
 
-    fun setSubtitleDelay(delayMillis: Long) {
+    private fun setSubtitleDelayRaw(delayMillis: Long) {
         val clamped = clampSubtitleDelayMillis(delayMillis)
         subtitleDelayMillis = clamped
         backend.setSubtitleDelay(clamped)
+    }
+
+    fun setSubtitleDelay(delayMillis: Long) {
+        calibrationController.onManualDelayChanged(delayMillis)
     }
 
     fun shiftSubtitleDelay(deltaMillis: Long) {
@@ -782,12 +1015,19 @@ class PlayerScreenState(
                     ?.let { backend.selectSubtitleTrack(it.id) }
             }
             backend.subtitleTracks.isNotEmpty() -> {
-                val preferredVariant = preferredChineseSubtitleVariant()
-                val current = backend.subtitleTracks.firstOrNull { it.id == backend.selectedSubtitleTrackId }
-                if (current == null || current.chineseVariant != preferredVariant) {
-                    val best = selectPreferredSubtitleTrack(backend.subtitleTracks, preferredVariant)
-                    if (best != null && best.chineseVariant == preferredVariant && best.id != backend.selectedSubtitleTrackId) {
-                        backend.selectSubtitleTrack(best.id)
+                val rememberedExternal = calibrationController.findPreferredExternalTrack(backend.subtitleTracks)
+                if (rememberedExternal != null) {
+                    if (rememberedExternal.id != backend.selectedSubtitleTrackId) {
+                        backend.selectSubtitleTrack(rememberedExternal.id)
+                    }
+                } else {
+                    val preferredVariant = preferredChineseSubtitleVariant()
+                    val current = backend.subtitleTracks.firstOrNull { it.id == backend.selectedSubtitleTrackId }
+                    if (current == null || current.chineseVariant != preferredVariant) {
+                        val best = selectPreferredSubtitleTrack(backend.subtitleTracks, preferredVariant)
+                        if (best != null && best.chineseVariant == preferredVariant && best.id != backend.selectedSubtitleTrackId) {
+                            backend.selectSubtitleTrack(best.id)
+                        }
                     }
                 }
             }
@@ -1068,7 +1308,9 @@ class PlayerScreenState(
         lastPeriodicCloudPosSec = -1L
         manualSubtitles = emptyList()
         pendingManualTitle = null
-        setSubtitleDelay(0L)
+        pendingManualUrl = null
+        calibrationController.resetForNewFile()
+        setSubtitleDelayRaw(0L)
         aiSubtitleController.disable()
         resetRecovery()
         reload()
@@ -1142,6 +1384,8 @@ class PlayerScreenState(
         if (released) return
         flushProgress(urgent = true)
         released = true
+        backendAcceptingSubtitles = false
+        calibrationController.release()
         aiSubtitleController.close()
         persistJob?.cancel()
         workloadLease.close()
@@ -1196,6 +1440,8 @@ class PlayerScreenState(
     }
 
     private fun reload() {
+        backendAcceptingSubtitles = false
+        calibrationController.onQualityOrStreamReset()
         prepareJob?.cancel()
         lateSubtitlesJob?.cancel()
         originalSubtitlesJob?.cancel()
@@ -1203,6 +1449,7 @@ class PlayerScreenState(
     }
 
     private suspend fun prepare() = playbackTransition.withLock {
+        backendAcceptingSubtitles = false
         isPreparing = true
         failure = null
         startedThisAttempt = false
@@ -1258,6 +1505,7 @@ class PlayerScreenState(
                 val startAt = startPosition()
                 val subs = openSubtitles()
                 openStartedAt = TimeSource.Monotonic.markNow()
+                backendAcceptingSubtitles = true
                 backend.open(PlaybackTarget.LocalFile(localPath), startAt, subtitles = subs)
                 sessionSpeed?.let(backend::setSpeed)
             } else {
@@ -1376,6 +1624,7 @@ class PlayerScreenState(
                         val startAt = startPosition()
                         val subs = openSubtitles()
                         openStartedAt = TimeSource.Monotonic.markNow()
+                        backendAcceptingSubtitles = true
                         backend.open(
                             PlaybackTarget.Url(
                                 url = proxyUrl ?: playback.info.currentUrl,
@@ -1553,6 +1802,7 @@ class PlayerScreenState(
                         PlaybackBufferSnapshot(reopenEpoch, null, TimeSource.Monotonic.markNow(), activePrepared.estimatedBytesPerSecond),
                     )
                     openStartedAt = TimeSource.Monotonic.markNow()
+                    backendAcceptingSubtitles = true
                     backend.open(PlaybackTarget.Url(proxyUrl), attemptStartMillis, subtitles = subs)
                     sessionSpeed?.let(backend::setSpeed)
                 }
@@ -1737,26 +1987,94 @@ class PlayerScreenState(
         }
         val refs = currentEntry?.subtitles.orEmpty()
         val subtitles = refs.mapNotNull { ref -> openPlaylistSubtitle(ref) }
-        val manual = manualSubtitles.mapNotNull { subtitle ->
-            val knownLang = subtitle.detectedLanguage ?: inferSubtitleLanguageCode(null, subtitle.title)
-            val localPath = subtitle.localPath
-            val inlineBytes = subtitle.inlineBytes
-            if (localPath != null) {
-                val lang = knownLang ?: withContext(Dispatchers.IO) { sniffLocalSubtitleLanguage(localPath, subtitle.title) }
-                ExternalSubtitle(url = localPath, title = subtitle.title, language = lang)
-            } else if (inlineBytes != null) {
-                val prepared = repository.prepareInlineSubtitle(subtitle.title, inlineBytes, knownLanguage = knownLang)
-                    ?: return@mapNotNull null
-                val url = registerSubtitleStream(prepared.stream)
-                ExternalSubtitle(url = url, title = subtitle.title, language = knownLang ?: prepared.detectedLanguage)
-            } else {
-                val id = subtitle.fileId ?: return@mapNotNull null
-                val prepared = repository.prepareExternalSubtitle(id, knownLanguage = knownLang) ?: return@mapNotNull null
-                val url = registerSubtitleStream(prepared.stream)
-                ExternalSubtitle(url = url, title = subtitle.title, language = knownLang ?: prepared.detectedLanguage)
+        val openedManuals = LinkedHashSet<ManualSubtitle>()
+        val manual = ArrayList<ExternalSubtitle>()
+        while (true) {
+            val batch = manualSubtitles.filter { it !in openedManuals }
+            if (batch.isEmpty()) break
+            for (subtitle in batch) {
+                openedManuals.add(subtitle)
+                openManualSubtitle(subtitle)?.let { manual += it }
             }
         }
         return subtitles + manual
+    }
+
+    private suspend fun openManualSubtitle(subtitle: ManualSubtitle): ExternalSubtitle? {
+        val knownLang = subtitle.detectedLanguage ?: inferSubtitleLanguageCode(null, subtitle.title)
+        val localPath = subtitle.localPath
+        val bytesForPreview = subtitle.previewBytes ?: subtitle.inlineBytes
+        return if (localPath != null && subtitle.previewBytes == null) {
+            val lang = knownLang ?: withContext(Dispatchers.IO) { sniffLocalSubtitleLanguage(localPath, subtitle.title) }
+            val origin = if (subtitle.fileId != null) SubtitleOrigin.Drive(subtitle.fileId, localPath) else SubtitleOrigin.Local(localPath)
+            val subKey = if (subtitle.fileId != null) SubtitleCalibrationKeys.driveSubtitleKey(subtitle.fileId) else SubtitleCalibrationKeys.localSubtitleKey(localPath)
+            val fmt = SubtitleFormat.fromFileName(subtitle.title)
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = subKey,
+                    origin = origin,
+                    originalFileName = subtitle.title,
+                    displayTitle = subtitle.title,
+                    format = fmt,
+                    detectedLanguage = lang,
+                    originalUtf8Bytes = subtitle.inlineBytes,
+                    currentPreviewUrl = localPath,
+                    isImage = fmt == null || !isTextSubtitleName(subtitle.title),
+                ),
+            )
+            ExternalSubtitle(url = localPath, title = subtitle.title, language = lang)
+        } else if (bytesForPreview != null) {
+            val prepared = repository.prepareInlineSubtitle(subtitle.title, bytesForPreview, knownLanguage = knownLang)
+                ?: return null
+            val url = registerSubtitleStream(prepared.stream)
+            subtitle.activeUrl = url
+            val origin = when {
+                subtitle.fileId != null -> SubtitleOrigin.Drive(subtitle.fileId, localPath)
+                localPath != null -> SubtitleOrigin.Local(localPath)
+                else -> SubtitleOrigin.Online
+            }
+            val subKey = when {
+                subtitle.fileId != null -> SubtitleCalibrationKeys.driveSubtitleKey(subtitle.fileId)
+                localPath != null -> SubtitleCalibrationKeys.localSubtitleKey(localPath)
+                else -> subtitle.onlineKey ?: "online:$url:${subtitle.title}"
+            }
+            val fmt = SubtitleFormat.fromFileName(subtitle.title) ?: SubtitleFormat.SRT
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = subKey,
+                    origin = origin,
+                    originalFileName = subtitle.title,
+                    displayTitle = subtitle.title,
+                    format = fmt,
+                    detectedLanguage = knownLang ?: prepared.detectedLanguage,
+                    originalUtf8Bytes = subtitle.inlineBytes,
+                    currentPreviewUrl = url,
+                    isImage = false,
+                ),
+            )
+            ExternalSubtitle(url = url, title = subtitle.title, language = knownLang ?: prepared.detectedLanguage)
+        } else {
+            val id = subtitle.fileId ?: return null
+            val prepared = repository.prepareExternalSubtitle(id, knownLanguage = knownLang) ?: return null
+            val url = registerSubtitleStream(prepared.stream)
+            subtitle.activeUrl = url
+            val fmt = SubtitleFormat.fromFileName(subtitle.title)
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = SubtitleCalibrationKeys.driveSubtitleKey(id),
+                    origin = SubtitleOrigin.Drive(id),
+                    originalFileName = subtitle.title,
+                    displayTitle = subtitle.title,
+                    format = fmt,
+                    detectedLanguage = knownLang ?: prepared.detectedLanguage,
+                    originalUtf8Bytes = prepared.utf8Bytes,
+                    originalHasUtf8Bom = prepared.originalHasUtf8Bom,
+                    currentPreviewUrl = url,
+                    isImage = fmt == null || !isTextSubtitleName(subtitle.title),
+                ),
+            )
+            ExternalSubtitle(url = url, title = subtitle.title, language = knownLang ?: prepared.detectedLanguage)
+        }
     }
 
     // 每开一条就登记，由 detachPrepared 统一拆出关闭。攒齐了再交出去的话，换集取消准备时已开的几条无人关闭；
@@ -1768,9 +2086,24 @@ class PlayerScreenState(
 
     private suspend fun openPlaylistSubtitle(ref: SubtitleRef): ExternalSubtitle? {
         val inferredLang = inferSubtitleLanguageCode(ref.language, ref.name)
+        val fmt = SubtitleFormat.fromFileName(ref.name)
+        val isImageSub = fmt == null || !isTextSubtitleName(ref.name)
         repository.localPath(ref.fileId, subtitle = true)?.let { path ->
             val detectedLang = inferredLang ?: withContext(Dispatchers.IO) { sniffLocalSubtitleLanguage(path, ref.name) }
             val displayTitle = externalSubtitleTitleFor(ref = ref, videoTitle = title, detectedLang = detectedLang)
+            calibrationController.registerMountedSubtitle(
+                MountedSubtitleEntry(
+                    subtitleKey = SubtitleCalibrationKeys.driveSubtitleKey(ref.fileId),
+                    origin = SubtitleOrigin.Drive(ref.fileId, localPath = path),
+                    originalFileName = ref.name,
+                    displayTitle = displayTitle,
+                    format = fmt,
+                    detectedLanguage = detectedLang,
+                    originalUtf8Bytes = null,
+                    currentPreviewUrl = path,
+                    isImage = isImageSub,
+                ),
+            )
             return ExternalSubtitle(
                 url = path,
                 title = displayTitle,
@@ -1780,8 +2113,23 @@ class PlayerScreenState(
         val prepared = repository.prepareExternalSubtitle(ref.fileId, knownLanguage = inferredLang) ?: return null
         val detectedLang = inferredLang ?: prepared.detectedLanguage
         val displayTitle = externalSubtitleTitleFor(ref = ref, videoTitle = title, detectedLang = detectedLang)
+        val url = registerSubtitleStream(prepared.stream)
+        calibrationController.registerMountedSubtitle(
+            MountedSubtitleEntry(
+                subtitleKey = SubtitleCalibrationKeys.driveSubtitleKey(ref.fileId),
+                origin = SubtitleOrigin.Drive(ref.fileId),
+                originalFileName = ref.name,
+                displayTitle = displayTitle,
+                format = fmt,
+                detectedLanguage = detectedLang,
+                originalUtf8Bytes = prepared.utf8Bytes,
+                originalHasUtf8Bom = prepared.originalHasUtf8Bom,
+                currentPreviewUrl = url,
+                isImage = isImageSub,
+            ),
+        )
         return ExternalSubtitle(
-            url = registerSubtitleStream(prepared.stream),
+            url = url,
             title = displayTitle,
             language = detectedLang,
         )
@@ -1969,12 +2317,37 @@ class PlayerScreenState(
             originalSubtitleHints = result.unextracted
             if (result.attached.isNotEmpty()) {
                 val existingTitles = backend.subtitleTracks.mapNotNull { it.title }.toSet()
-                for ((ext, stream) in result.attached) {
+                result.attached.forEachIndexed { idx, (ext, stream) ->
                     if (fileId != targetFileId || released) {
                         runCatching { stream.close() }
-                        continue
+                        return@forEachIndexed
                     }
                     registerSubtitleStream(stream)
+                    val extractedMeta = result.extracted.getOrNull(idx)
+                    if (extractedMeta != null) {
+                        val fmt = SubtitleFormat.fromFileName(extractedMeta.fileName)
+                        calibrationController.registerMountedSubtitle(
+                            MountedSubtitleEntry(
+                                subtitleKey = SubtitleCalibrationKeys.extractedEmbeddedSubtitleKey(
+                                    trackNumber = extractedMeta.info.trackNumber,
+                                    language = extractedMeta.info.language,
+                                    title = extractedMeta.info.title,
+                                    codecId = extractedMeta.info.codecId,
+                                ),
+                                origin = SubtitleOrigin.ExtractedEmbedded(
+                                    trackNumber = extractedMeta.info.trackNumber,
+                                    codecId = extractedMeta.info.codecId,
+                                ),
+                                originalFileName = extractedMeta.fileName,
+                                displayTitle = ext.title,
+                                format = fmt,
+                                detectedLanguage = ext.language,
+                                originalUtf8Bytes = extractedMeta.bytes,
+                                currentPreviewUrl = ext.url,
+                                isImage = extractedMeta.info.isImage,
+                            ),
+                        )
+                    }
                     if (ext.title !in existingTitles) {
                         backend.addSubtitle(ext)
                     }
@@ -2072,4 +2445,18 @@ private class ManualSubtitle(
     val fileId: String?,
     val inlineBytes: ByteArray? = null,
     val detectedLanguage: String? = null,
-)
+    var activeUrl: String? = null,
+    val previewBytes: ByteArray? = null,
+    val onlineKey: String? = null,
+) {
+    fun copyWithPreview(activeUrl: String, previewBytes: ByteArray?): ManualSubtitle = ManualSubtitle(
+        title = title,
+        localPath = localPath,
+        fileId = fileId,
+        inlineBytes = inlineBytes,
+        detectedLanguage = detectedLanguage,
+        activeUrl = activeUrl,
+        previewBytes = previewBytes,
+        onlineKey = onlineKey,
+    )
+}
