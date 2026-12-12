@@ -15,6 +15,7 @@
 | Android 1.0.0、1.1.0 | 能（1.0.0 仅 API） | 按 ABI 选 `piko-<版本>-<abi>.apk`，无则 universal | PackageInstaller 会话，用户确认 | 保留，DataStore 就地迁移 | 低 |
 | macOS 1.0.0 | 能 | 无，只开下载页 | 用户手动拖入 | 保留 | 低 |
 | macOS 1.1.0 | 能 | `piko-macos-arm64-<版本>.dmg` | 脚本整包换 `.app` | 保留，明文文件迁入钥匙串 | 中：真实 1.1.0 到新版未测 |
+| macOS x64（本次新增） | 能 | `piko-macos-x64-<版本>.dmg` | 同上，同一份 `apply-update-mac.sh` | 保留 | 低：与 arm64 同源同脚本，区别只在 jpackage 宿主架构 |
 | Linux | 无已发布包 | 不适用 | 不适用 | 不适用 | 不适用 |
 
 ## 二、共同机制
@@ -38,6 +39,7 @@
 | `piko-windows-<arch>-<ver>-from-<旧版>.zip`（1.1.0 可选） | `delta-updates.sh` | 兼容；见 2.3 |
 | `piko-windows-<arch>-<ver>.zip`（1.1.0 便携整包回退） | 已改为 `.7z`，不再产出 | 不兼容，但只影响补丁对不上时的便携版，退回下载页（`Manual(msi)`） |
 | `piko-macos-arm64-<ver>.dmg` | 同名 | 兼容 |
+| `piko-macos-x64-<ver>.dmg`（新增） | `release.yml` 的 macos 作业 `macos-15-intel` 腿产出 | 兼容：`DesktopAppUpdater` 按 `os.arch` 只取自己架构的同名包，arm64 客户端不受影响 |
 | `piko-<ver>-<abi>.apk`、`-universal.apk` | 同名 | 兼容 |
 | `release.json`（1.1.0 备用） | release job 的 python 步骤生成，字段为 `tag_name`、`html_url`、`body`、`draft`、`prerelease`、`assets[name,size,browser_download_url,digest]` | 兼容。已下载实物核对 v1.1.0 的 release.json，形状一致；当前流水线代码未改字段 |
 

@@ -479,11 +479,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Apple 芯片。jpackage 不能交叉构建，Intel Mac 要另起 macos-15-intel runner，暂不出
+  # Apple 芯片与 Intel 分两台宿主：jpackage 不能交叉构建，arm64 用 macos-15、x86_64 用
+  # macos-15-intel（Actions 目前唯一的 Intel 镜像，2027-08 之后停供）。产物按
+  # piko-macos-<arch>-<版本>.dmg 命名，与应用内更新器一一对应——DesktopAppUpdater 用
+  # ARCH = os.arch == aarch64 ? arm64 : x64 取同名包，缺哪个架构，那个架构的客户端就取不到更新。
   macos:
     if: github.event_name != 'workflow_dispatch' || !inputs.windows-only
     needs: [version]
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     env:
       ORG_GRADLE_PROJECT_pikoDesktopVersion: ${{ needs.version.outputs.name }}
       VERSION: ${{ needs.version.outputs.name }}
@@ -511,15 +522,18 @@ jobs:
           set -euo pipefail
           dmg=$(ls desktopApp/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
           mkdir -p dist
-          cp "$dmg" "dist/piko-macos-arm64-$VERSION.dmg"
+          cp "$dmg" "dist/piko-macos-${{ matrix.arch }}-$VERSION.dmg"
+          # 记下宿主与产物架构：两腿同名任务，日志里要能分辨哪份是哪个架构的
+          uname -m
+          file desktopApp/build/compose/binaries/main-release/app/Piko.app/Contents/MacOS/Piko || true
           # 没有开发者证书，包是 ad-hoc 签名；打印出来，Gatekeeper 报错时对照
           codesign -dv desktopApp/build/compose/binaries/main-release/app/Piko.app 2>&1 || true
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: piko-macos-arm64-${{ needs.version.outputs.name }}.dmg
-          path: dist/piko-macos-arm64-${{ needs.version.outputs.name }}.dmg
+          name: piko-macos-${{ matrix.arch }}-${{ needs.version.outputs.name }}.dmg
+          path: dist/piko-macos-${{ matrix.arch }}-${{ needs.version.outputs.name }}.dmg
           archive: false
           if-no-files-found: error
           retention-days: 7
