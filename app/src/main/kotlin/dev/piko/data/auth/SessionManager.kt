@@ -21,6 +21,7 @@ import dev.piko.shared.media.player.PlayerLayoutPrefs
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.decodePlayerLayoutPrefs
 import dev.piko.shared.media.player.encodePlayerLayoutPrefs
+import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.shared.net.ProxySetting
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -176,6 +177,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
                 tileSizes = tileSizes,
                 playerLayout = decodePlayerLayoutPrefs(prefs[PreferencesKeys.PLAYER_LAYOUT]),
                 subtitleStyle = SubtitleStylePrefs.decodeJson(prefs[PreferencesKeys.SUBTITLE_STYLE]),
+                onlineSubtitlePrefs = OnlineSubtitlePrefs.decode(prefs[PreferencesKeys.ONLINE_SUBTITLE_PREFS]),
                 driveAppearance = DriveAppearancePrefs.decodeJson(prefs[PreferencesKeys.DRIVE_APPEARANCE]),
                 skipFeedExitConfirm = prefs[PreferencesKeys.SKIP_FEED_EXIT_CONFIRM] ?: false,
                 cacheMaxBytes = (prefs[PreferencesKeys.CACHE_MAX_BYTES] ?: CachePolicyDefaults.DEFAULT_MAX_BYTES).coerceAtLeast(0L),
@@ -219,6 +221,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val CLIP_MUTED = booleanPreferencesKey("clip_muted")
         val PLAYER_LAYOUT = stringPreferencesKey("player_layout")
         val SUBTITLE_STYLE = stringPreferencesKey("subtitle_style")
+        val ONLINE_SUBTITLE_PREFS = stringPreferencesKey("online_subtitle_prefs")
         val DRIVE_APPEARANCE = stringPreferencesKey("drive_appearance")
         val SKIP_FEED_EXIT_CONFIRM = booleanPreferencesKey("skip_feed_exit_confirm")
         val CACHE_MAX_BYTES = longPreferencesKey("cache_max_bytes")
@@ -481,6 +484,16 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val encoded = prefs.sanitize().encodeJson()
         cachedMainPreferences = context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.SUBTITLE_STYLE] = encoded
+        }
+    }
+
+    override val onlineSubtitlePrefsFlow: Flow<OnlineSubtitlePrefs> =
+        preference { OnlineSubtitlePrefs.decode(it[PreferencesKeys.ONLINE_SUBTITLE_PREFS]) }
+
+    override suspend fun setOnlineSubtitlePrefs(prefs: OnlineSubtitlePrefs) {
+        val encoded = prefs.sanitize().encode()
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.ONLINE_SUBTITLE_PREFS] = encoded
         }
     }
 

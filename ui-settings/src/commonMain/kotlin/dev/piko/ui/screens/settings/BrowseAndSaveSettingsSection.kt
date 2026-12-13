@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.media.subtitle.OnlineSubtitleLanguagePref
+import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LinkAssociationState
@@ -111,7 +113,8 @@ internal fun matchesVideoRenderCompatModeQuery(searchQuery: String): Boolean = m
 @Composable
 internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     if (searchQuery.isBlank()) return true
-    val sessionManager = LocalPikoServices.current.preferences
+    val services = LocalPikoServices.current
+    val sessionManager = services.preferences
     val platform = LocalPikoPlatform.current
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
@@ -128,8 +131,10 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchVideoRenderCompat = platform.videoRenderCompatMode != null && matchesVideoRenderCompatModeQuery(searchQuery)
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
+    val matchOnlineSubtitles = services.onlineSubtitles != null &&
+        match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
     return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
-        matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchClipAuto || matchExitConfirm
+        matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 }
 
 @Composable
@@ -156,7 +161,8 @@ internal fun BrowseSettingsSection(
     firstSection: SettingsSection?,
     onSectionPositioned: (SettingsSection, Int) -> Unit,
 ) {
-    val sessionManager = LocalPikoServices.current.preferences
+    val services = LocalPikoServices.current
+    val sessionManager = services.preferences
     val platform = LocalPikoPlatform.current
     val scope = rememberCoroutineScope()
 
@@ -179,6 +185,10 @@ internal fun BrowseSettingsSection(
     val playbackMaxHeight by sessionManager.playbackMaxHeightFlow.collectAsStateWithLifecycle(
         initialValue = sessionManager.currentSnapshot.playbackMaxHeight,
     )
+    var showOnlineSubtitleSettings by remember { mutableStateOf(false) }
+    val onlineSubtitlePrefs by sessionManager.onlineSubtitlePrefsFlow.collectAsStateWithLifecycle(
+        initialValue = sessionManager.currentSnapshot.onlineSubtitlePrefs,
+    )
 
     if (showPlaybackQuality) {
         PlaybackQualityDialog(
@@ -186,6 +196,13 @@ internal fun BrowseSettingsSection(
             onSelect = { height -> if (height != null) scope.launch { sessionManager.setPlaybackMaxHeight(height) } },
             onDismiss = { showPlaybackQuality = false },
             showAutoOption = true,
+        )
+    }
+    if (showOnlineSubtitleSettings) {
+        OnlineSubtitleSettingsDialog(
+            current = onlineSubtitlePrefs,
+            onSave = { updated -> scope.launch { sessionManager.setOnlineSubtitlePrefs(updated) } },
+            onDismiss = { showOnlineSubtitleSettings = false },
         )
     }
 
@@ -205,7 +222,9 @@ internal fun BrowseSettingsSection(
     val matchVideoRenderCompat = platform.videoRenderCompatMode != null && matchesVideoRenderCompatModeQuery(searchQuery)
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
-    val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchClipAuto || matchExitConfirm
+    val matchOnlineSubtitles = services.onlineSubtitles != null &&
+        match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
+    val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 
     if (matchFilesGroup || matchPlayGroup) {
         SettingsSectionBlock(
@@ -359,6 +378,15 @@ internal fun BrowseSettingsSection(
                                 onCheckedChange = toggle::set,
                             )
                         }
+                    }
+                    if (matchOnlineSubtitles) {
+                        SettingsNavigationRow(
+                            icon = Icons.Outlined.Subtitles,
+                            title = tr("在线字幕搜索", "Online subtitle search", "オンライン字幕検索", "온라인 자막 검색", "線上字幕搜尋"),
+                            supporting = onlineSubtitlePrefsSummary(onlineSubtitlePrefs),
+                            onClick = { showOnlineSubtitleSettings = true },
+                            trailingIcon = null,
+                        )
                     }
                     if (matchClipAuto) {
                         SettingsSwitchRow(

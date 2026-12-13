@@ -475,6 +475,59 @@ class PikoFileCachePool internal constructor(
     }
 
     /**
+     * 零网络读取指定媒体在本地的已缓存字节区间列表（合并相邻区间），供单窗 VAD 优先贴合已缓存片段取窗。
+     */
+    suspend fun cachedByteRanges(
+        account: String,
+        gcid: String,
+        totalBytes: Long,
+        mediaId: String? = null,
+    ): List<LongRange> {
+        if (gcid.isBlank() || totalBytes <= 0L) return emptyList()
+        val key = identity(account, gcid, totalBytes, mediaId)
+        val path = pathOf(key)
+        val pinnedEntry = withKeyGate(key, path = path) {
+            entries[key]?.also { it.references++ }
+        }
+        if (pinnedEntry != null) {
+            return try {
+                val missing = pinnedEntry.store.missing(key, listOf(0L until totalBytes))
+                invertMissingRanges(totalBytes, missing)
+            } finally {
+                withContext(NonCancellable) { release(pinnedEntry) }
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            val marker = readPlaybackMarker(path)
+            if (marker != null && marker.totalBytes == totalBytes && SystemFileSystem.exists(Path(path))) {
+                marker.cachedRanges()
+            } else {
+                emptyList()
+            }
+        }
+    }
+
+    private fun invertMissingRanges(totalBytes: Long, missing: List<LongRange>): List<LongRange> {
+        if (totalBytes <= 0L) return emptyList()
+        if (missing.isEmpty()) return listOf(0L until totalBytes)
+        val sorted = missing.filterNot { it.isEmpty() }.sortedBy { it.first }
+        val out = ArrayList<LongRange>()
+        var cursor = 0L
+        for (gap in sorted) {
+            val start = gap.first.coerceAtLeast(0L)
+            if (start > cursor) {
+                out += cursor until minOf(start, totalBytes)
+            }
+            cursor = maxOf(cursor, (gap.last + 1L).coerceAtMost(totalBytes))
+            if (cursor >= totalBytes) break
+        }
+        if (cursor < totalBytes) {
+            out += cursor until totalBytes
+        }
+        return out
+    }
+
+    /**
      * 仅从本地缓存读取 `[offset, offset + length)` 字节；若任一块未命中本地缓存则返回 `null`（绝不发起网络请求）。
      * 供雪碧图提取器零流量复用已缓存的 `<= 480P` MPEG-TS 分块。
      */
@@ -1283,6 +1336,39 @@ class PikoFileCachePool internal constructor(
                 if ((packedBitmap[byteIdx].toInt() and (1 shl (b and 7))) == 0) return false
             }
             return true
+        }
+
+        fun cachedRanges(): List<LongRange> {
+            if (totalBytes <= 0L || blockCount <= 0 || cachedBytes <= 0L) return emptyList()
+            val out = ArrayList<LongRange>()
+            var runStart = -1L
+            var runEnd = -1L
+            for (b in 0 until blockCount) {
+                val byteIdx = b ushr 3
+                val cached = byteIdx < packedBitmap.size && (packedBitmap[byteIdx].toInt() and (1 shl (b and 7))) != 0
+                if (cached) {
+                    val bStart = b.toLong() * BLOCK_BYTES
+                    val bEnd = minOf(totalBytes - 1L, bStart + BLOCK_BYTES - 1L)
+                    if (runStart < 0L) {
+                        runStart = bStart
+                        runEnd = bEnd
+                    } else if (bStart <= runEnd + 1L) {
+                        runEnd = bEnd
+                    } else {
+                        out += runStart..runEnd
+                        runStart = bStart
+                        runEnd = bEnd
+                    }
+                } else if (runStart >= 0L) {
+                    out += runStart..runEnd
+                    runStart = -1L
+                    runEnd = -1L
+                }
+            }
+            if (runStart >= 0L) {
+                out += runStart..runEnd
+            }
+            return out
         }
     }
 

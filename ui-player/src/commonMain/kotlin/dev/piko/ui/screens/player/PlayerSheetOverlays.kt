@@ -50,8 +50,16 @@ import dev.piko.shared.media.player.OriginalSubtitleTrackInfo
 import dev.piko.shared.media.player.PlaybackStatsSection
 import dev.piko.shared.media.player.PlayerAspectRatio
 import dev.piko.shared.media.player.PlaylistEntry
+import dev.piko.shared.media.player.SubToSubAlignmentUiState
+import dev.piko.shared.media.player.SubtitleSaveActionKind
 import dev.piko.shared.media.player.SubtitleStylePrefs
+import dev.piko.shared.media.player.VadAlignmentUiState
 import dev.piko.shared.media.player.VideoCropRegion
+import dev.piko.shared.media.subtitle.AlignmentCandidate
+import dev.piko.shared.media.subtitle.ReferenceSubtitleOption
+import dev.piko.shared.media.subtitle.SubtitleCalibrationSession
+import dev.piko.shared.media.subtitle.SubtitleCueItem
+import dev.piko.shared.media.subtitle.SubtitleRatePreset
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.i18n.stringResource
 import dev.piko.ui.resources.Res
@@ -96,6 +104,11 @@ internal fun PlayerSheetsOverlay(
     onSelectSubtitleTrack: (MediaTrack?) -> Unit,
     onPickLocalSubtitle: (() -> Unit)?,
     onPickDriveSubtitle: ((FileStat) -> Unit)?,
+    subtitleDelayMillis: Long = 0L,
+    onSubtitleDelayChange: ((Long) -> Unit)? = null,
+    videoGcid: String? = null,
+    videoDurationMillis: Long = 0L,
+    onMountOnlineSubtitle: ((name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
@@ -107,6 +120,28 @@ internal fun PlayerSheetsOverlay(
     onToggleAiSubtitles: ((Boolean) -> Unit)? = null,
     onSelectAiSubtitleLanguage: ((String) -> Unit)? = null,
     onToggleAiSubtitleOnDemand: ((Boolean) -> Unit)? = null,
+    calibrationSession: SubtitleCalibrationSession? = null,
+    saveActionKind: SubtitleSaveActionKind = SubtitleSaveActionKind.None,
+    isSavingSubtitle: Boolean = false,
+    onSaveOrExportSubtitle: (() -> Unit)? = null,
+    onResetCalibration: (() -> Unit)? = null,
+    calibrationCues: List<SubtitleCueItem> = emptyList(),
+    isLoadingCalibrationCues: Boolean = false,
+    availableReferenceSubtitles: List<ReferenceSubtitleOption> = emptyList(),
+    subToSubState: SubToSubAlignmentUiState = SubToSubAlignmentUiState(),
+    vadAlignmentState: VadAlignmentUiState = VadAlignmentUiState(),
+    playheadMillisProvider: () -> Long = { 0L },
+    onLoadCalibrationCues: () -> Unit = {},
+    onRewind5sForCalibration: () -> Unit = {},
+    onAlignSubtitleToCue: (SubtitleCueItem) -> Unit = {},
+    onAddSubtitleCalibrationAnchor: () -> Unit = {},
+    onRemoveSubtitleCalibrationAnchor: (Int) -> Unit = {},
+    onApplySubtitleRatePreset: (SubtitleRatePreset) -> Unit = {},
+    onRunSubToSubAlignment: (ReferenceSubtitleOption) -> Unit = {},
+    onRunVadAlignment: (Boolean) -> Unit = {},
+    onCancelVadAlignment: () -> Unit = {},
+    onApplyAlignmentCandidate: (AlignmentCandidate) -> Unit = {},
+    onEnterCalibrationToolbarMode: (CalibrationToolbarMode) -> Unit = {},
 ) {
     val availableTabs = remember(playlist.size > 1, hasTracks, hasSettings, playbackStats != null) {
         buildList {
@@ -174,6 +209,9 @@ internal fun PlayerSheetsOverlay(
                 onSelectSubtitle = onSelectSubtitleTrack,
                 onPickLocalSubtitle = onPickLocalSubtitle,
                 onPickDriveSubtitle = onPickDriveSubtitle?.let { { onOpenSheet(PlayerSheet.DriveSubtitles) } },
+                subtitleDelayMillis = subtitleDelayMillis,
+                onSubtitleDelayChange = onSubtitleDelayChange,
+                onOpenOnlineSubtitles = onMountOnlineSubtitle?.let { { onOpenSheet(PlayerSheet.OnlineSubtitles) } },
                 onOpenSubtitleStyle = onSubtitleStyleChange?.let { { onOpenSheet(PlayerSheet.SubtitleStyle) } },
                 originalSubtitleHints = originalSubtitleHints,
                 onSwitchToOriginalQuality = if (originalSubtitleHints.isNotEmpty() && ORIGINAL_QUALITY in qualityOptions) {
@@ -193,11 +231,32 @@ internal fun PlayerSheetsOverlay(
                 } else {
                     null
                 },
+                calibrationSession = calibrationSession,
+                saveActionKind = saveActionKind,
+                isSavingSubtitle = isSavingSubtitle,
+                onOpenSubtitleCalibration = if (calibrationSession?.handle != null && !calibrationSession.isImageTrack) {
+                    { onOpenSheet(PlayerSheet.SubtitleCalibration) }
+                } else {
+                    null
+                },
+                onSaveOrExportSubtitle = onSaveOrExportSubtitle,
+                onResetCalibration = onResetCalibration,
             )
             PlayerSheet.DriveSubtitles -> DriveSubtitlePanel(
                 videoFileId = currentFileId,
                 onPick = { file ->
                     onPickDriveSubtitle?.invoke(file)
+                    onOpenSheet(PlayerSheet.Tracks)
+                },
+                modifier = Modifier.weight(1f),
+            )
+            PlayerSheet.OnlineSubtitles -> OnlineSubtitlePanel(
+                videoFileId = currentFileId,
+                rawFileName = title,
+                gcid = videoGcid,
+                durationMillis = videoDurationMillis,
+                onMountSubtitle = { name, utf8Bytes, language ->
+                    onMountOnlineSubtitle?.invoke(name, utf8Bytes, language)
                     onOpenSheet(PlayerSheet.Tracks)
                 },
                 modifier = Modifier.weight(1f),
@@ -221,6 +280,29 @@ internal fun PlayerSheetsOverlay(
                     selectedSubtitleTrack = selectedSubtitleTrack,
                 )
             }
+            PlayerSheet.SubtitleCalibration -> SubtitleCalibrationPanel(
+                session = calibrationSession,
+                isLandscape = isLandscape,
+                playheadMs = playheadMillisProvider(),
+                cues = calibrationCues,
+                isLoadingCues = isLoadingCalibrationCues,
+                referenceOptions = availableReferenceSubtitles,
+                subToSubState = subToSubState,
+                vadState = vadAlignmentState,
+                onLoadCues = onLoadCalibrationCues,
+                onRewind5s = onRewind5sForCalibration,
+                onAlignToCue = onAlignSubtitleToCue,
+                onAddAnchor = onAddSubtitleCalibrationAnchor,
+                onRemoveAnchor = onRemoveSubtitleCalibrationAnchor,
+                onApplyRatePreset = onApplySubtitleRatePreset,
+                onRunSubToSub = onRunSubToSubAlignment,
+                onRunVad = onRunVadAlignment,
+                onCancelVad = onCancelVadAlignment,
+                onApplyCandidate = onApplyAlignmentCandidate,
+                onResetToOriginal = { onResetCalibration?.invoke() },
+                onEnterToolbarMode = onEnterCalibrationToolbarMode,
+                modifier = Modifier.weight(1f),
+            )
             PlayerSheet.Stats -> playbackStats?.let { PlaybackStatsPanel(read = it) }
             PlayerSheet.Speed -> playbackSpeed?.let { speed ->
                 ExpandedSpeedPanel(

@@ -33,8 +33,10 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SubtitlesOff
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -49,6 +51,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
@@ -75,8 +78,14 @@ import dev.piko.shared.media.player.AiSubtitleUiState
 import dev.piko.shared.media.player.MediaTrack
 import dev.piko.shared.media.player.OriginalSubtitleTrackInfo
 import dev.piko.shared.media.player.PlaybackStatsSection
+import dev.piko.shared.media.player.SubtitleSaveActionKind
+import dev.piko.shared.media.player.clampSubtitleDelayMillis
+import dev.piko.shared.media.player.formatSubtitleDelayDisplay
 import dev.piko.shared.media.player.trackDisplayNames
+import dev.piko.shared.media.subtitle.SubtitleCalibrationMath
+import dev.piko.shared.media.subtitle.SubtitleCalibrationSession
 import dev.piko.ui.components.ActionIconRow
+import dev.piko.ui.components.CompactProgressIndicator
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.connectedToggleShapes
 import dev.piko.ui.i18n.stringResource
@@ -110,6 +119,9 @@ internal fun TracksPanel(
     onPickLocalSubtitle: (() -> Unit)?,
     onPickDriveSubtitle: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    subtitleDelayMillis: Long = 0L,
+    onSubtitleDelayChange: ((Long) -> Unit)? = null,
+    onOpenOnlineSubtitles: (() -> Unit)? = null,
     onOpenSubtitleStyle: (() -> Unit)? = null,
     originalSubtitleHints: List<OriginalSubtitleTrackInfo> = emptyList(),
     onSwitchToOriginalQuality: (() -> Unit)? = null,
@@ -118,12 +130,18 @@ internal fun TracksPanel(
     onSelectAiSubtitleLanguage: ((String) -> Unit)? = null,
     onToggleAiSubtitleOnDemand: ((Boolean) -> Unit)? = null,
     onOpenAiSubtitleLanguages: (() -> Unit)? = null,
+    calibrationSession: SubtitleCalibrationSession? = null,
+    saveActionKind: SubtitleSaveActionKind = SubtitleSaveActionKind.None,
+    isSavingSubtitle: Boolean = false,
+    onOpenSubtitleCalibration: (() -> Unit)? = null,
+    onSaveOrExportSubtitle: (() -> Unit)? = null,
+    onResetCalibration: (() -> Unit)? = null,
 ) {
     val audioLabels = trackDisplayNames(audioTracks)
     val subtitleLabels = trackDisplayNames(subtitleTracks)
     val showOriginalHint = originalSubtitleHints.isNotEmpty() && onSwitchToOriginalQuality != null
     val subtitleStyleLabel = stringResource(Res.string.subtitle_style_title)
-    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenSubtitleStyle, subtitleStyleLabel) {
+    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenOnlineSubtitles, onOpenSubtitleStyle, subtitleStyleLabel) {
         buildList {
             if (onPickLocalSubtitle != null) {
                 add(
@@ -140,6 +158,15 @@ internal fun TracksPanel(
                         icon = Icons.Outlined.Cloud,
                         label = tr("网盘字幕", "From drive", "ドライブから", "드라이브에서", "雲端字幕"),
                         onClick = onPickDriveSubtitle,
+                    ),
+                )
+            }
+            if (onOpenOnlineSubtitles != null) {
+                add(
+                    SheetAction(
+                        icon = Icons.Outlined.Search,
+                        label = tr("在线字幕", "Online", "オンライン", "온라인", "線上字幕"),
+                        onClick = onOpenOnlineSubtitles,
                     ),
                 )
             }
@@ -234,6 +261,20 @@ internal fun TracksPanel(
                     )
                 }
 
+                if (onSubtitleDelayChange != null && (selectedSubtitleTrackId != null || subtitleDelayMillis != 0L)) {
+                    Spacer(Modifier.height(6.dp))
+                    SubtitleDelayCard(
+                        delayMillis = subtitleDelayMillis,
+                        calibrationSession = calibrationSession,
+                        saveActionKind = saveActionKind,
+                        isSavingSubtitle = isSavingSubtitle,
+                        onDelayChange = onSubtitleDelayChange,
+                        onResetCalibration = onResetCalibration ?: { onSubtitleDelayChange(0L) },
+                        onOpenCalibration = onOpenSubtitleCalibration,
+                        onSaveOrExportSubtitle = onSaveOrExportSubtitle,
+                    )
+                }
+
                 if (subtitleToolActions.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     ActionIconRow(
@@ -254,6 +295,216 @@ internal fun TracksPanel(
                 onOpenAllLanguages = onOpenAiSubtitleLanguages,
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SubtitleDelayCard(
+    delayMillis: Long,
+    calibrationSession: SubtitleCalibrationSession?,
+    saveActionKind: SubtitleSaveActionKind,
+    isSavingSubtitle: Boolean,
+    onDelayChange: (Long) -> Unit,
+    onResetCalibration: () -> Unit,
+    onOpenCalibration: (() -> Unit)?,
+    onSaveOrExportSubtitle: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    val effectiveDelayMs = calibrationSession?.effectiveOffsetB ?: delayMillis
+    val hasSlope = calibrationSession?.hasSlope == true
+    val isImage = calibrationSession?.isImageTrack == true
+    val isAutoRemembered = calibrationSession?.isAutoRemembered == true
+    val isCalibrated = calibrationSession?.isCalibrated ?: (delayMillis != 0L)
+
+    val delaySummary = when {
+        effectiveDelayMs == 0L -> null
+        effectiveDelayMs > 0L -> {
+            val formatted = formatSubtitleDelayDisplay(effectiveDelayMs)
+            tr("延后 $formatted", "Delayed $formatted", "遅延 $formatted", "지연 $formatted", "延後 $formatted")
+        }
+        else -> {
+            val formatted = formatSubtitleDelayDisplay(effectiveDelayMs)
+            tr("提前 $formatted", "Earlier $formatted", "早め $formatted", "빠르게 $formatted", "提前 $formatted")
+        }
+    }
+    val statusText = buildList {
+        if (isImage) {
+            add(tr("图形字幕", "Image subtitle", "画像字幕", "이미지 자막", "圖形字幕"))
+        }
+        if (hasSlope && calibrationSession != null) {
+            val rateStr = SubtitleCalibrationMath.formatScaleFactor(calibrationSession.scaleA)
+            add(tr("速率 $rateStr", "Rate $rateStr", "速度 $rateStr", "속도 $rateStr", "速率 $rateStr"))
+        }
+        if (delaySummary != null) {
+            add(delaySummary)
+        } else if (!hasSlope) {
+            add(tr("正常同步 (0.0 s)", "In sync (0.0 s)", "同期済み (0.0 s)", "동기화됨 (0.0 s)", "正常同步 (0.0 s)"))
+        }
+        if (isAutoRemembered && isCalibrated) {
+            add(tr("已自动记住", "Auto-remembered", "自動記憶済み", "자동 저장됨", "已自動記住"))
+        }
+    }.joinToString(" / ")
+
+    val showCalibrationBtn = onOpenCalibration != null && !isImage && calibrationSession?.handle != null
+    val showSaveBtn = onSaveOrExportSubtitle != null && saveActionKind != SubtitleSaveActionKind.None
+
+    Surface(
+        shape = ListItemDefaults.segmentedShapes(index = 0, count = 1).shape,
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Timer,
+                    contentDescription = null,
+                    tint = if (isCalibrated) colors.primary else colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = tr("字幕同步", "Subtitle sync", "字幕同期", "자막 동기화", "字幕同步"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = if (isCalibrated) colors.primary else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = onResetCalibration,
+                    enabled = isCalibrated,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.handCursor(),
+                ) {
+                    Text(
+                        text = tr("重置", "Reset", "リセット", "초기화", "重設"),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SubtitleDelayStepButton("-1s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 1_000L))
+                }
+                SubtitleDelayStepButton("-0.2s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 200L))
+                }
+                SubtitleDelayStepButton("+0.2s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 200L))
+                }
+                SubtitleDelayStepButton("+1s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 1_000L))
+                }
+            }
+            if (showCalibrationBtn || showSaveBtn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showCalibrationBtn && onOpenCalibration != null) {
+                        FilledTonalButton(
+                            onClick = onOpenCalibration,
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 38.dp).handCursor(),
+                        ) {
+                            Text(
+                                text = tr("高级校准", "Calibrate", "詳細校正", "고급 보정", "進階校準"),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (showSaveBtn && onSaveOrExportSubtitle != null) {
+                        val saveLabel = when (saveActionKind) {
+                            SubtitleSaveActionKind.SaveOnlineToDrive -> tr("存回网盘", "Save to Drive", "ドライブに保存", "드라이브에 저장", "存回雲端")
+                            SubtitleSaveActionKind.BakeDriveSubtitle -> tr("固化写回", "Apply & save", "書き戻す", "시간 고정 저장", "固化寫回")
+                            SubtitleSaveActionKind.ExportOnly -> tr("导出字幕", "Export", "エクスポート", "내보내기", "匯出字幕")
+                            SubtitleSaveActionKind.None -> ""
+                        }
+                        if (saveActionKind == SubtitleSaveActionKind.SaveOnlineToDrive) {
+                            Button(
+                                onClick = onSaveOrExportSubtitle,
+                                enabled = !isSavingSubtitle,
+                                shapes = ButtonDefaults.shapes(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 38.dp).handCursor(),
+                            ) {
+                                if (isSavingSubtitle) {
+                                    CompactProgressIndicator(modifier = Modifier.size(16.dp))
+                                } else {
+                                    Text(
+                                        text = saveLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onSaveOrExportSubtitle,
+                                enabled = !isSavingSubtitle,
+                                shapes = ButtonDefaults.shapes(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 38.dp).handCursor(),
+                            ) {
+                                if (isSavingSubtitle) {
+                                    CompactProgressIndicator(modifier = Modifier.size(16.dp))
+                                } else {
+                                    Text(
+                                        text = saveLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SubtitleDelayStepButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapes(),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        modifier = modifier.heightIn(min = 38.dp).handCursor(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.tabular,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

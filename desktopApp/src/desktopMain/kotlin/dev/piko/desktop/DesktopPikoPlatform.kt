@@ -220,6 +220,26 @@ class DesktopPikoPlatform(
         }
     }
 
+    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean {
+        val owner = activeWindow()
+        val initialDir = suggestedDir?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: settings.downloadDirectory
+        val ext = fileName.substringAfterLast('.', "srt").lowercase().ifBlank { "srt" }
+        val title = tr("导出字幕", "Export subtitle", "字幕をエクスポート", "자막 내보내기", "匯出字幕")
+        val filterName = tr("字幕文件", "Subtitle files", "字幕ファイル", "자막 파일", "字幕檔案")
+        val target = when (
+            val picked = SaveFilePicker.pickSaveFile(owner, initialDir, fileName, title, filterName, "*.$ext")
+        ) {
+            is FolderPickResult.Picked -> picked.folder
+            FolderPickResult.Cancelled -> return true
+            FolderPickResult.Unavailable -> AwtDialogs.chooseSaveFile(owner, title, initialDir, fileName) ?: return true
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching { target.writeBytes(bytes) }
+                .onFailure { PikoLog.w("Platform", "Failed to write exported subtitle file (ext=$ext)", it) }
+                .isSuccess
+        }
+    }
+
     override fun openUrl(url: String) = if (isLinux) LinuxDesktop.open(url) else WinRTSupport.openUrl(url)
 
     @Composable
