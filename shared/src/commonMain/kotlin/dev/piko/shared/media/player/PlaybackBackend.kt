@@ -86,6 +86,14 @@ interface PlaybackBackend {
     /** 实时更新字幕外观（底色、字体、字号、纵向位置与 ASS 覆盖），播放期间即时生效。 */
     fun setSubtitleStyle(style: SubtitleStylePrefs) = Unit
 
+    /** 是否支持实时调节字幕时间偏移。 */
+    val supportsSubtitleDelay: Boolean get() = false
+
+    /**
+     * 设置字幕时间偏移（毫秒）。正值表示字幕延后显示，负值表示提前显示；0 表示原始同步。
+     */
+    fun setSubtitleDelay(delayMillis: Long) = Unit
+
     /** 为 false 时控件不给旋转入口。 */
     val supportsRotation: Boolean get() = false
 
@@ -213,4 +221,33 @@ data class VideoCropRegion(
     val height: Float get() = (safeBottom - safeTop).coerceIn(0.05f, 1f)
     val centerX: Float get() = ((safeLeft + safeRight) * 0.5f).coerceIn(0f, 1f)
     val centerY: Float get() = ((safeTop + safeBottom) * 0.5f).coerceIn(0f, 1f)
+}
+
+const val SUBTITLE_DELAY_MIN_MILLIS: Long = -600_000L
+const val SUBTITLE_DELAY_MAX_MILLIS: Long = 600_000L
+
+fun clampSubtitleDelayMillis(delayMillis: Long): Long =
+    delayMillis.coerceIn(SUBTITLE_DELAY_MIN_MILLIS, SUBTITLE_DELAY_MAX_MILLIS)
+
+fun formatMpvSubtitleDelaySeconds(delayMillis: Long): String {
+    val clamped = clampSubtitleDelayMillis(delayMillis)
+    if (clamped == 0L) return "0"
+    val sign = if (clamped < 0L) "-" else ""
+    val absMs = kotlin.math.abs(clamped)
+    val sec = absMs / 1000L
+    val ms = (absMs % 1000L).toString().padStart(3, '0')
+    return "$sign$sec.$ms"
+}
+
+fun formatSubtitleDelayDisplay(delayMillis: Long): String {
+    val clamped = clampSubtitleDelayMillis(delayMillis)
+    val tenths = if (clamped >= 0L) {
+        (clamped + 50L) / 100L
+    } else {
+        -((kotlin.math.abs(clamped) + 50L) / 100L)
+    }
+    if (tenths == 0L) return "0.0 s"
+    val sign = if (tenths > 0L) "+" else "-"
+    val absTenths = kotlin.math.abs(tenths)
+    return "$sign${absTenths / 10L}.${absTenths % 10L} s"
 }

@@ -20,6 +20,8 @@ import dev.piko.shared.media.player.PlayerAspectRatio
 import dev.piko.shared.media.player.SubtitleFontPreset
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.VideoCropRegion
+import dev.piko.shared.media.player.clampSubtitleDelayMillis
+import dev.piko.shared.media.player.formatMpvSubtitleDelaySeconds
 import org.jetbrains.skia.FontMgr
 import kotlin.math.ln
 import dev.piko.shared.media.player.mpvSubtitleAddCommands
@@ -135,6 +137,7 @@ internal class MediampPlaybackBackend(
 
     // 当前文件的外挂字幕，Ready 之后再挂：MediaMP 打开文件时不看 MediaExtraFiles
     private var pendingSubtitles: List<ExternalSubtitle> = emptyList()
+    private var currentSubtitleDelayMillis: Long = 0L
 
     // MediaMP 读到的轨道，只在取不到 mpv 句柄时用来兜底
     private var audioCandidates: List<AudioTrack> = emptyList()
@@ -315,6 +318,7 @@ internal class MediampPlaybackBackend(
         if (!preview) {
             mpv?.setPropertyString("slang", mpvSubtitleLanguages())
             mpv?.setPropertyString("sub-codepage", mpvSubtitleCodepage())
+            mpv?.setPropertyString("sub-delay", formatMpvSubtitleDelaySeconds(currentSubtitleDelayMillis))
             val isMpegTsTranscode = target is PlaybackTarget.Url && target.isMpegTsTranscode
             if (isMpegTsTranscode) {
                 mpv?.setPropertyString("demuxer-lavf-probesize", "$MPEGTS_TRANSCODE_PROBE_BYTES")
@@ -391,6 +395,15 @@ internal class MediampPlaybackBackend(
     override fun setSubtitleStyle(style: SubtitleStylePrefs) {
         if (closing || preview) return
         applySubtitleStyleProperties(style)
+    }
+
+    override val supportsSubtitleDelay: Boolean get() = mpv != null && !preview
+
+    override fun setSubtitleDelay(delayMillis: Long) {
+        if (closing || preview) return
+        val clamped = clampSubtitleDelayMillis(delayMillis)
+        currentSubtitleDelayMillis = clamped
+        mpv?.setPropertyString("sub-delay", formatMpvSubtitleDelaySeconds(clamped))
     }
 
     private fun applySubtitleStyleProperties(style: SubtitleStylePrefs) {
