@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SubtitlesOff
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +50,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
@@ -75,6 +77,8 @@ import dev.piko.shared.media.player.AiSubtitleUiState
 import dev.piko.shared.media.player.MediaTrack
 import dev.piko.shared.media.player.OriginalSubtitleTrackInfo
 import dev.piko.shared.media.player.PlaybackStatsSection
+import dev.piko.shared.media.player.clampSubtitleDelayMillis
+import dev.piko.shared.media.player.formatSubtitleDelayDisplay
 import dev.piko.shared.media.player.trackDisplayNames
 import dev.piko.ui.components.ActionIconRow
 import dev.piko.ui.components.SheetAction
@@ -110,6 +114,9 @@ internal fun TracksPanel(
     onPickLocalSubtitle: (() -> Unit)?,
     onPickDriveSubtitle: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    subtitleDelayMillis: Long = 0L,
+    onSubtitleDelayChange: ((Long) -> Unit)? = null,
+    onOpenOnlineSubtitles: (() -> Unit)? = null,
     onOpenSubtitleStyle: (() -> Unit)? = null,
     originalSubtitleHints: List<OriginalSubtitleTrackInfo> = emptyList(),
     onSwitchToOriginalQuality: (() -> Unit)? = null,
@@ -123,7 +130,7 @@ internal fun TracksPanel(
     val subtitleLabels = trackDisplayNames(subtitleTracks)
     val showOriginalHint = originalSubtitleHints.isNotEmpty() && onSwitchToOriginalQuality != null
     val subtitleStyleLabel = stringResource(Res.string.subtitle_style_title)
-    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenSubtitleStyle, subtitleStyleLabel) {
+    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenOnlineSubtitles, onOpenSubtitleStyle, subtitleStyleLabel) {
         buildList {
             if (onPickLocalSubtitle != null) {
                 add(
@@ -140,6 +147,15 @@ internal fun TracksPanel(
                         icon = Icons.Outlined.Cloud,
                         label = tr("网盘字幕", "From drive", "ドライブから", "드라이브에서", "雲端字幕"),
                         onClick = onPickDriveSubtitle,
+                    ),
+                )
+            }
+            if (onOpenOnlineSubtitles != null) {
+                add(
+                    SheetAction(
+                        icon = Icons.Outlined.Search,
+                        label = tr("在线字幕", "Online", "オンライン", "온라인", "線上字幕"),
+                        onClick = onOpenOnlineSubtitles,
                     ),
                 )
             }
@@ -234,6 +250,14 @@ internal fun TracksPanel(
                     )
                 }
 
+                if (onSubtitleDelayChange != null && (selectedSubtitleTrackId != null || subtitleDelayMillis != 0L)) {
+                    Spacer(Modifier.height(6.dp))
+                    SubtitleDelayCard(
+                        delayMillis = subtitleDelayMillis,
+                        onDelayChange = onSubtitleDelayChange,
+                    )
+                }
+
                 if (subtitleToolActions.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     ActionIconRow(
@@ -254,6 +278,131 @@ internal fun TracksPanel(
                 onOpenAllLanguages = onOpenAiSubtitleLanguages,
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SubtitleDelayCard(
+    delayMillis: Long,
+    onDelayChange: (Long) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val statusText = when {
+        delayMillis == 0L -> tr(
+            "正常同步 (0.0 s)",
+            "In sync (0.0 s)",
+            "同期済み (0.0 s)",
+            "동기화됨 (0.0 s)",
+            "正常同步 (0.0 s)",
+        )
+        delayMillis > 0L -> {
+            val formatted = formatSubtitleDelayDisplay(delayMillis)
+            tr("延后 $formatted", "Delayed $formatted", "遅延 $formatted", "지연 $formatted", "延後 $formatted")
+        }
+        else -> {
+            val formatted = formatSubtitleDelayDisplay(delayMillis)
+            tr("提前 $formatted", "Earlier $formatted", "早め $formatted", "빠르게 $formatted", "提前 $formatted")
+        }
+    }
+    Surface(
+        shape = ListItemDefaults.segmentedShapes(index = 0, count = 1).shape,
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Timer,
+                    contentDescription = null,
+                    tint = if (delayMillis != 0L) colors.primary else colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = tr("字幕偏移", "Subtitle timing", "字幕タイミング", "자막 싱크", "字幕偏移"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = if (delayMillis != 0L) colors.primary else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = { onDelayChange(0L) },
+                    enabled = delayMillis != 0L,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.handCursor(),
+                ) {
+                    Text(
+                        text = tr("重置", "Reset", "リセット", "초기화", "重設"),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SubtitleDelayStepButton("-1s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 1_000L))
+                }
+                SubtitleDelayStepButton("-0.2s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 200L))
+                }
+                SubtitleDelayStepButton("+0.2s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 200L))
+                }
+                SubtitleDelayStepButton("+1s", modifier = Modifier.weight(1f)) {
+                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 1_000L))
+                }
+            }
+            Text(
+                text = tr(
+                    "字幕偏晚点「-」提前，偏早点「+」延后",
+                    "Use - if subtitles are late, + if early",
+                    "遅い時は「-」、早い時は「+」",
+                    "자막이 늦으면 -, 빠르면 +",
+                    "字幕偏晚點「-」提前，偏早點「+」延後",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SubtitleDelayStepButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapes(),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        modifier = modifier.heightIn(min = 38.dp).handCursor(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.tabular,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
