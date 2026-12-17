@@ -1,5 +1,6 @@
 package dev.piko.desktop
 
+import dev.piko.desktop.winrt.windowsDownloadsDirectory
 import dev.piko.shared.PikoHome
 import dev.piko.shared.log.PikoLog
 import java.io.File
@@ -19,6 +20,7 @@ class DesktopSettingsStore(
     private val file: File = PikoHome.root.resolve("settings.properties").toFile(),
     programDirectory: File? = System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { File(it).absoluteFile.parentFile },
     workingDirectory: File = File("").absoluteFile,
+    private val systemDownloads: () -> File? = ::windowsDownloadsDirectory,
 ) : AutoCloseable {
     private val normalizedPath: Path = file.toPath().toAbsolutePath().normalize()
     private val values = ConcurrentHashMap<String, String>()
@@ -161,10 +163,10 @@ class DesktopSettingsStore(
         }
     }
 
-    /** 下载位置，没选过时是 ~/Downloads/Piko。 */
+    /** Windows 跟随系统「下载」文件夹；其他平台或查询失败时沿用 ~/Downloads/Piko。 */
     val downloadDirectory: File
         get() = values["downloadDirectory"]?.let(::File)
-            ?: File(System.getProperty("user.home"), "Downloads/Piko")
+            ?: (systemDownloads() ?: File(System.getProperty("user.home"), "Downloads")).resolve("Piko")
 
     /** [path] 为空时回到默认位置，删掉存下的值，而不是存一个空路径。 */
     fun setDownloadDirectory(path: String) {
