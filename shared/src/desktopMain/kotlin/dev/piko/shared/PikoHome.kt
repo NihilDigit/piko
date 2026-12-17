@@ -19,7 +19,7 @@ import java.nio.file.Path
  *    两个用户同时开同一份数据由单实例锁挡下，见 SingleInstance。
  * 3. `~/.piko`，与旧版相同，已安装的用户升级后照旧读得到原来的数据。
  *
- * 下载目录的默认值（`~/Downloads/Piko`）不跟着走：那是用户的文件，不是程序的数据。
+ * 默认下载位置不跟着数据根目录走：那是用户的文件，不是程序的数据。
  */
 object PikoHome {
     private class Resolved(val root: Path, val isDefault: Boolean, val portableFallback: PortableFallback? = null)
