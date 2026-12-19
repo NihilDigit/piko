@@ -6,6 +6,11 @@ options:
   createIntermediateGroups: true
   groupSortPosition: top
   generateEmptyDirectories: true
+  preGenCommand: |
+    set -eu
+    if [ ! -d build/mobilevlckit-3.7.3 ]; then
+      python3 ../scripts/prepare_mobile_vlc.py build/mobilevlckit-3.7.3
+    fi
 
 configFiles:
   Debug: Configuration/Config.xcconfig
@@ -27,6 +32,12 @@ targets:
       - path: Piko
       - path: ../shared/src/jvmSharedMain/resources/dev/piko/shared/media/player/silero_vad_v5_16k.fp16
         buildPhase: resources
+      - path: build/mobilevlckit-3.7.3/COPYING.txt
+        buildPhase: resources
+    dependencies:
+      - framework: build/mobilevlckit-3.7.3/MobileVLCKit.xcframework
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_NAME: Piko
@@ -64,6 +75,12 @@ targets:
           cd "$SRCROOT/.."
           ./gradlew :ui:embedAndSignAppleFrameworkForXcode
     postBuildScripts:
+      - name: Verify embedded MobileVLCKit
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          test -f "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/MobileVLCKit.framework/MobileVLCKit"
+          test -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/COPYING.txt"
       - name: Report missing signing team
         basedOnDependencyAnalysis: false
         script: |
