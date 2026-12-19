@@ -1,25 +1,15 @@
-# iOS VLC compatibility playback (draft)
+# VLC playback on iOS
 
-This contribution is based on upstream main at a136658f3f69c0f02fe7a092049e5da22067c553. It deliberately retains the shared Compose player and original AVPlayer integration, without importing Viewer, organization, or desktop changes.
+Piko uses the same playback controls on iPhone and iPad. For local files and original-quality video served by PikoMediaProxy, the player tries VLC first for MKV, WebM, AVI, WMV, FLV, RM, RMVB and VOB. For other videos on these paths, it can retry once with VLC if AVFoundation reports a supported format or decoder error. Network and sign-in failures do not trigger a switch.
 
-## Scope
-- MobileVLCKit 3.7.3, obtained from the official pinned, SHA-256-verified archive.
-- Local files and original-quality cloud streams through the existing loopback proxy.
-- Prefer compatibility decoding for legacy containers; retry once for selected AVFoundation format/decoder failures. Transcoded and direct cloud URLs remain on the native route.
-- Shared controls, audio and embedded subtitle selection, rate, volume, position and bounded startup/seek recovery.
-- Native AVPlayer remains available for other files. Automatic native PiP is disabled while VLC is active.
+AVPlayer handles direct cloud URLs, MPEG-TS transcodes and audio files. During VLC playback you can resume, seek, change speed or volume, and select audio tracks and embedded subtitles. Automatic picture-in-picture, external subtitles, rotation and cropping are unavailable with VLC.
 
-## Review / validation required
-This draft needs device validation before requesting merge:
-- Run iOS native tests and signed/unsigned device archive; verify framework slices and embedded dependencies.
-- Exercise MKV, WebM, AVI, WMV, RM/RMVB, VOB, MP4/HEVC; both local and remote; seek while playing and paused, resume, switch episodes, close during preparation, and end of file.
-- Check cloud range/authorization failures, no duplicated audio, timeout and proxy lifetime.
-- Verify renderer resizing, audio-only mode, AirPlay, rotation/aspect and PiP behavior. VLC-specific crop/rotation, external subtitle loading, manual engine selection and VLC-specific AI PCM decoding are not implemented in this draft.
-- Review MobileVLCKit and bundled dependency distribution obligations (including source availability, notices and any licensing terms) before publishing a binary. Including COPYING alone is not a determination of compliance.
-- Do not log loopback access tokens or signed CDN URLs.
+## Building the app
 
-Derived from lj487/piko's Viewer compatibility work (VlcPlayback.swift and SDK preparation); new adapter is intentionally isolated from Viewer UI.
+The iOS app bundles MobileVLCKit 3.7.3 and COPYING.txt. The preparation script verifies the archive's SHA-256 digest and checks for arm64 device and simulator slices. The framework adds to the app size. Review notices and source distribution requirements for bundled dependencies before shipping a binary.
 
-## Automated simulator smoke test
+## What was tested
 
-The iOS native workflow also runs the real IosPlaybackBackend on a synthetic multi-track MKV, first from disk and then through PikoMediaProxy with an in-memory source. It asserts decoded video dimensions, advancing clock, initial resume, paused forward seek, backward seek, audio/subtitle selection and release. Success requires both case markers and the final PASS marker. This does not test a real PikPak account, hardware device, or every legacy codec. Pushes to the fork validation branch use the pinned SDK and focus on IosVlcPolicyTest before building and launching the host. Remove the fork-only push trigger and branch conditions before upstream review.
+The [iPhone simulator run](https://github.com/lj487/piko/actions/runs/50472585395) played a multi-track MKV from disk and through PikoMediaProxy using an in-memory source. It checked video output, playback progress, pause, seek, resume, track selection and decoder release. The iOS checks did not cover iPad, physical devices or a live PikPak account.
+
+The VLC wrapper and SDK preparation script are adapted from the Viewer player in lj487/piko.

@@ -2,8 +2,6 @@ name: iOS Native validation
 
 # 可复用模拟器测试工作流：由 test.yml 在主干推送、PR 与发版门控中调用，也保留面板手动独立触发入口。
 on:
-  push:
-    branches: ['codex/ios-vlc-upstream']
   workflow_dispatch:
     inputs:
       sdk-main:
@@ -33,7 +31,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: actions/checkout@v5
-        if: github.ref != 'refs/heads/codex/ios-vlc-upstream' && format('{0}', inputs.sdk-main) != 'false'
+        if: format('{0}', inputs.sdk-main) != 'false'
         with:
           repository: NihilDigit/pikpak-kotlin
           path: pikpak-kotlin
@@ -105,11 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          tasks=(:shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test)
-          if [[ "$GITHUB_REF" == refs/heads/codex/ios-vlc-upstream && "$GITHUB_EVENT_NAME" == push ]]; then
-            tasks=(:ui:iosSimulatorArm64Test --tests '*IosVlcPolicyTest*')
-          fi
-          ./gradlew "${tasks[@]}" \
+          ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
             --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
@@ -257,7 +251,7 @@ jobs:
           [ -d "$HOME/Library/Logs/DiagnosticReports" ] && cp -R "$HOME/Library/Logs/DiagnosticReports/." "$DIAG/host-crashes/" 2>/dev/null || true
 
       - name: Upload test results
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: ios-simulator-test-results
