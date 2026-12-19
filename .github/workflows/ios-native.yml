@@ -2,6 +2,8 @@ name: iOS Native validation
 
 # 可复用模拟器测试工作流：由 test.yml 在主干推送、PR 与发版门控中调用，也保留面板手动独立触发入口。
 on:
+  push:
+    branches: ['codex/ios-vlc-upstream']
   workflow_dispatch:
     inputs:
       sdk-main:
@@ -31,7 +33,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: actions/checkout@v5
-        if: format('{0}', inputs.sdk-main) != 'false'
+        if: github.ref != 'refs/heads/codex/ios-vlc-upstream' && format('{0}', inputs.sdk-main) != 'false'
         with:
           repository: NihilDigit/pikpak-kotlin
           path: pikpak-kotlin
@@ -103,7 +105,11 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
+          tasks=(:shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test)
+          if [[ "$GITHUB_REF" == refs/heads/codex/ios-vlc-upstream && "$GITHUB_EVENT_NAME" == push ]]; then
+            tasks=(:ui:iosSimulatorArm64Test --tests '*IosVlcPolicyTest*')
+          fi
+          ./gradlew "${tasks[@]}" \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
             --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
@@ -114,6 +120,7 @@ jobs:
           set -euo pipefail
           command -v xcodegen >/dev/null || brew install xcodegen
           cd iosApp
+          python3 ../scripts/prepare_mobile_vlc.py build/mobilevlckit-3.7.3
           xcodegen generate
           # 模拟器不能传 CODE_SIGNING_ALLOWED=NO：那会跳过 ProcessProductPackaging，导致二进制缺少
           # __TEXT,__entitlements 段而在启动读 Keychain 时报 OSStatus=-34018；也不能事后用 codesign
@@ -195,6 +202,32 @@ jobs:
           ! grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log"
           xcrun simctl io "$PIKO_SIMULATOR_ID" screenshot "$RUNNER_TEMP/piko-sim-screen.png" || true
 
+      - name: Verify VLC local and loopback playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SIMCTL_CHILD_PIKO_VLC_SMOKE=1
+          xcrun simctl launch --terminate-running-process \
+            --stdout="$RUNNER_TEMP/piko-vlc-smoke.log" \
+            --stderr="$RUNNER_TEMP/piko-vlc-smoke-stderr.log" \
+            "$PIKO_SIMULATOR_ID" dev.piko.pikpak.ios
+          for check in $(seq 1 150); do
+            if grep -q 'PIKO_VLC_SMOKE_FAIL:' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 1
+            fi
+            if grep -q 'PIKO_VLC_SMOKE_PASS' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: local' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: proxy' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/piko-vlc-smoke.log" || true
+          cat "$RUNNER_TEMP/piko-vlc-smoke-stderr.log" || true
+          exit 1
+
       - name: Collect simulator diagnostics
         if: failure()
         shell: bash
@@ -224,7 +257,7 @@ jobs:
           [ -d "$HOME/Library/Logs/DiagnosticReports" ] && cp -R "$HOME/Library/Logs/DiagnosticReports/." "$DIAG/host-crashes/" 2>/dev/null || true
 
       - name: Upload test results
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: ios-simulator-test-results
@@ -240,6 +273,7 @@ jobs:
             ${{ runner.temp }}/piko-ios-build.log
             ${{ runner.temp }}/piko-ios-deployment.txt
             ${{ runner.temp }}/piko-sim-*.log
+            ${{ runner.temp }}/piko-vlc-smoke*.log
             ${{ runner.temp }}/piko-sim-screen.png
             ${{ runner.temp }}/piko-sim-diag/**
           if-no-files-found: ignore

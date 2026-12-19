@@ -80,6 +80,8 @@ internal fun IosVideoPlayerScreen(
 
     val backend = remember(initialFileId) {
         IosPlaybackBackend(
+            fileNameProvider = { stateRef?.title ?: initialFileName },
+            isAudioFile = { stateRef?.isAudioFile == true },
             durationHintSecondsProvider = {
                 stateRef?.mediaInfo?.durationSeconds?.takeIf { it > 0L } ?: 3600L
             },
@@ -178,7 +180,7 @@ internal fun IosVideoPlayerScreen(
     }
 
     // 画中画自动进入策略：仅在视频模式且正在播放时允许系统上滑自动进小窗
-    val autoPipEnabled = !showListen && !state.isImage && state.isPlaying
+    val autoPipEnabled = !backend.usingVlc && !showListen && !state.isImage && state.isPlaying
     LaunchedEffect(pipController, autoPipEnabled) {
         pipController?.updatePolicy(autoEnterEnabled = autoPipEnabled)
     }
