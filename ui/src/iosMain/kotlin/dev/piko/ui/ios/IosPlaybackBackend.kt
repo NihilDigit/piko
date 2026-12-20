@@ -163,7 +163,7 @@ internal class IosPlaybackBackend(
     override val supportsSpeed: Boolean get() = true
 
     private var currentAspectRatio by mutableStateOf(PlayerAspectRatio.Fit)
-    override val aspectRatio: PlayerAspectRatio get() = currentAspectRatio
+    override val aspectRatio: PlayerAspectRatio? get() = if (usingVlc) null else currentAspectRatio
 
     private var rawVideoAspect: Float? = null
     override var videoAspect by mutableStateOf<Float?>(null)
@@ -529,7 +529,7 @@ internal class IosPlaybackBackend(
         }
     }
 
-    /** Only local files and original loopback streams may be handed to VLC. The session
+    /** Local files and non-transcoded original streams may be handed to VLC. The session
      * in PlayerScreenState owns the proxy; do not close or replace it here. */
     private fun startVlc(ticket: Long, start: Long): Boolean {
         if (triedVlc || released || ticket != openTicket || isAudioFile()) return false
@@ -624,12 +624,15 @@ internal class IosPlaybackBackend(
                     rawVideoAspect = engine.aspect
                     updateEffectiveVideoAspect()
                 }
-                audioTracks = engine.audioTracks.map { MediaTrack(it.id.toString(), it.title, null) }
-                subtitleTracks = engine.subtitleTracks.map { MediaTrack(it.id.toString(), it.title, null) }
+                audioTracks = engine.audioTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
+                subtitleTracks = engine.subtitleTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
                 selectedAudioTrackId = engine.selectedAudio.takeIf { it >= 0 }?.toString()
                 selectedSubtitleTrackId = engine.selectedSubtitle.takeIf { it >= 0 }?.toString()
                 isPlaying = desiredPlaying && state != "paused"
                 isBuffering = !readyEmitted || isSeeking || (desiredPlaying && state == "opening")
+                if (vlcDeadline == null) {
+                    feedback.sample(feedback.generation, null, currentSpeed)
+                }
                 delay(STEADY_POLL_MS)
             }
         }
@@ -724,7 +727,7 @@ internal class IosPlaybackBackend(
             videoAspect = null
             return
         }
-        videoAspect = if (currentRotationDegrees % 180 != 0) 1f / base else base
+        videoAspect = if (!usingVlc && currentRotationDegrees % 180 != 0) 1f / base else base
     }
 
     private fun loadedRangeEndSeconds(item: AVPlayerItem): Double? {

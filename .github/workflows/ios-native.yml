@@ -108,6 +108,12 @@ jobs:
             -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
             --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
 
+      - name: Cache MobileVLCKit SDK
+        uses: actions/cache@v5
+        with:
+          path: iosApp/build/mobilevlckit-3.7.3
+          key: mobilevlckit-3.7.3-${{ hashFiles('scripts/prepare_mobile_vlc.py') }}
+
       - name: Build iOS 15 host
         shell: bash
         run: |

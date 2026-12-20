@@ -1,8 +1,8 @@
 # VLC playback on iOS
 
-Piko uses the same playback controls on iPhone and iPad. For local files and original-quality video served by PikoMediaProxy, the player tries VLC first for MKV, WebM, AVI, WMV, FLV, RM, RMVB and VOB. For other videos on these paths, it can retry once with VLC if AVFoundation reports a supported format or decoder error. Network and sign-in failures do not trigger a switch.
+Piko uses the same playback controls on iPhone and iPad. For local files and original-quality video streams (both `PikoMediaProxy` loopback and `https` direct fallback), the player tries VLC first for MKV, WebM, AVI, WMV, FLV, RM, RMVB and VOB. For other videos on these paths, it can retry once with VLC if AVFoundation reports a supported format or decoder error. Network and sign-in failures do not trigger a switch.
 
-AVPlayer handles direct cloud URLs, MPEG-TS transcodes and audio files. During VLC playback you can resume, seek, change speed or volume, and select audio tracks and embedded subtitles. Automatic picture-in-picture, external subtitles, rotation and cropping are unavailable with VLC.
+AVPlayer handles native container streams, MPEG-TS transcodes and audio files. During VLC playback you can resume, seek, change speed or volume, and select audio tracks and embedded subtitles. Automatic picture-in-picture, external subtitles, aspect ratio switching, rotation and cropping are unavailable with VLC.
 
 ## Building the app
 

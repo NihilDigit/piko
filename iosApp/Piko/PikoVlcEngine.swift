@@ -10,8 +10,9 @@ final class PikoVlcFactory: NSObject, IosVlcFactory {
             guard FileManager.default.fileExists(atPath: source) else { return nil }
             url = URL(fileURLWithPath: source)
         } else {
-            guard let parsed = URL(string: source), parsed.scheme == "http",
-                  parsed.host == "127.0.0.1", parsed.port != nil else { return nil }
+            guard let parsed = URL(string: source),
+                  (parsed.scheme == "http" && parsed.host == "127.0.0.1" && parsed.port != nil) ||
+                  (parsed.scheme == "https" && !(parsed.host ?? "").isEmpty) else { return nil }
             url = parsed
         }
         return MainActor.assumeIsolated { PikoVlcEngine(url: url) }

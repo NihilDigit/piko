@@ -33,7 +33,7 @@ final class VlcPlayback {
             let id = value.int32Value
             guard id >= 0 else { return nil }
             let title = labels.indices.contains(index) ? labels[index].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            return Track(id: id, title: title.isEmpty ? "轨道 \(id)" : title)
+            return Track(id: id, title: title)
         }
     }
 
