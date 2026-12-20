@@ -77,13 +77,14 @@ import dev.piko.ui.screens.drive.withoutSavedState
 import dev.piko.ui.theme.LocalFixedColors
 import dev.piko.ui.theme.tabular
 
-internal enum class PlayerSheet { Episodes, Settings, Tracks, DriveSubtitles, OnlineSubtitles, AiSubtitleLanguages, SubtitleStyle, Stats, Speed, Quality }
+internal enum class PlayerSheet { Episodes, Settings, Tracks, DriveSubtitles, OnlineSubtitles, AiSubtitleLanguages, SubtitleStyle, SubtitleCalibration, Stats, Speed, Quality }
 
 internal fun PlayerSheet.parentSheet(): PlayerSheet? = when (this) {
     PlayerSheet.DriveSubtitles -> PlayerSheet.Tracks
     PlayerSheet.OnlineSubtitles -> PlayerSheet.Tracks
     PlayerSheet.AiSubtitleLanguages -> PlayerSheet.Tracks
     PlayerSheet.SubtitleStyle -> PlayerSheet.Tracks
+    PlayerSheet.SubtitleCalibration -> PlayerSheet.Tracks
     else -> null
 }
 
@@ -127,7 +128,8 @@ internal fun PlayerSheetHost(
             val fixedHeight = sheet == PlayerSheet.Episodes ||
                 sheet == PlayerSheet.DriveSubtitles ||
                 sheet == PlayerSheet.OnlineSubtitles ||
-                sheet == PlayerSheet.AiSubtitleLanguages
+                sheet == PlayerSheet.AiSubtitleLanguages ||
+                sheet == PlayerSheet.SubtitleCalibration
             val height = if (fixedHeight) Modifier.fillMaxHeight(EPISODE_SHEET_HEIGHT_FRACTION) else Modifier
             Column(height.wheelStaysInSheet()) {
                 val parentSheet = sheet.parentSheet()
@@ -172,6 +174,7 @@ private fun PlayerSheet.tabLabel(): String = when (this) {
     PlayerSheet.OnlineSubtitles -> sheetTitle()
     PlayerSheet.AiSubtitleLanguages -> sheetTitle()
     PlayerSheet.SubtitleStyle -> stringResource(Res.string.subtitle_style_title)
+    PlayerSheet.SubtitleCalibration -> sheetTitle()
     PlayerSheet.Speed -> sheetTitle()
     PlayerSheet.Quality -> stringResource(Res.string.player_quality)
 }
@@ -216,6 +219,7 @@ private fun PlayerSheet.sheetTitle(): String = when (this) {
     PlayerSheet.OnlineSubtitles -> tr("在线搜索字幕", "Search subtitles online", "オンライン字幕検索", "온라인 자막 검색", "線上搜尋字幕")
     PlayerSheet.AiSubtitleLanguages -> tr("AI 字幕语言", "AI subtitle language", "AI 字幕の言語", "AI 자막 언어", "AI 字幕語言")
     PlayerSheet.SubtitleStyle -> stringResource(Res.string.subtitle_style_title)
+    PlayerSheet.SubtitleCalibration -> tr("字幕校准", "Subtitle calibration", "字幕校正", "자막 보정", "字幕校準")
     PlayerSheet.Stats -> tr("详细信息", "Details", "詳細情報", "세부 정보", "詳細資訊")
     PlayerSheet.Speed -> tr("倍速", "Speed", "再生速度", "재생 속도", "倍速")
     PlayerSheet.Quality -> tr("清晰度", "Quality", "画質", "화질", "畫質")
@@ -342,10 +346,14 @@ private fun PlayerSideSheet(
 internal fun PlayerPanelSection(
     title: String,
     trailing: String? = null,
+    supportingText: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column {
-        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = if (supportingText == null) 8.dp else 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
@@ -359,6 +367,14 @@ internal fun PlayerPanelSection(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+        }
+        if (supportingText != null) {
+            Text(
+                text = supportingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
         content()
     }
