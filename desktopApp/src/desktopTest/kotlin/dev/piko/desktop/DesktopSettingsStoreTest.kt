@@ -1,5 +1,7 @@
 package dev.piko.desktop
 
+import dev.piko.desktop.winrt.WinRTSupport
+import dev.piko.desktop.winrt.windowsDownloadsDirectory
 import dev.piko.shared.auth.PlainFileVault
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -11,6 +13,8 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopSettingsStoreTest {
@@ -85,6 +89,17 @@ class DesktopSettingsStoreTest {
     fun fallsBackToHomeWhenSystemDownloadsIsUnavailable() {
         val store = DesktopSettingsStore(file, systemDownloads = { null })
         assertEquals(File(System.getProperty("user.home"), "Downloads/Piko"), store.downloadDirectory)
+    }
+
+    @Test
+    fun resolvesWindowsDownloadsKnownFolderThroughShell32() {
+        val resolved = windowsDownloadsDirectory()
+        if (WinRTSupport.isWindows) {
+            assertNotNull(resolved)
+            assertTrue(resolved.isAbsolute)
+        } else {
+            assertNull(resolved)
+        }
     }
 
     @Test
