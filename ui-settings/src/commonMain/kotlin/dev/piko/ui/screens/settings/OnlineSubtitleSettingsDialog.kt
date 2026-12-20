@@ -32,17 +32,19 @@ internal fun onlineSubtitlePrefsSummary(prefs: OnlineSubtitlePrefs): String {
         if (prefs.xunleiEnabled) add(tr("迅雷", "Xunlei", "Xunlei", "Xunlei", "迅雷"))
         if (prefs.subtitleCatEnabled) add("SubtitleCat")
     }
+    val itemSep = tr("、", ", ", "、", ", ", "、")
+    val clauseSep = tr("，", ", ", "、", ", ", "，")
     val sourcesText = if (sources.isEmpty()) {
         tr("未启用任何字幕源", "All sources disabled", "ソース無効", "모든 소스 꺼짐", "未啟用任何字幕來源")
     } else {
-        sources.joinToString(", ")
+        sources.joinToString(itemSep)
     }
     val langText = when (prefs.preferredChinese) {
         OnlineSubtitleLanguagePref.AUTO -> tr("自动简繁", "Auto Chinese", "中国語自動", "중국어 자동", "自動簡繁")
         OnlineSubtitleLanguagePref.SIMPLIFIED -> tr("优先简体", "Simplified", "簡体字優先", "간체 우선", "優先簡體")
         OnlineSubtitleLanguagePref.TRADITIONAL -> tr("优先繁体", "Traditional", "繁体字優先", "번체 우선", "優先繁體")
     }
-    return "$sourcesText, $langText"
+    return "$sourcesText$clauseSep$langText"
 }
 
 @Composable
@@ -63,7 +65,7 @@ internal fun OnlineSubtitleSettingsDialog(
         description = tr(
             "配置播放器的在线字幕源开关、简繁中文排序偏好与探测超时。",
             "Configure subtitle provider toggles, Chinese script preference, and probe limits for the player.",
-            "プレーヤーのオンライン字幕ソース、中国語の簡体・繁体優先設定、タイムアウトを設定します。",
+            "プレーヤーのオンライン字幕ソース、中国語の簡体字と繁体字の優先設定、タイムアウトを設定します。",
             "플레이어의 온라인 자막 소스, 중국어 간체/번체 선호 및 시간 제한을 설정합니다.",
             "設定播放器的線上字幕來源開關、簡繁中文排序偏好與探測逾時。",
         ),

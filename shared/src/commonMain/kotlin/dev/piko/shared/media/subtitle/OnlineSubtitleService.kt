@@ -18,14 +18,28 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class OnlineSubtitleService(
     private val preferences: PikoUserPreferences? = null,
-    providers: List<OnlineSubtitleProvider>? = null,
-    newHttpClient: () -> HttpClient,
-) {
-    private val http by lazy(newHttpClient)
-    private val providerList: List<OnlineSubtitleProvider> = providers ?: listOf(
-        XunleiSubtitleProvider(http),
-        SubtitleCatProvider(http),
-    )
+    private val providers: List<OnlineSubtitleProvider>? = null,
+    private val newHttpClient: () -> HttpClient,
+) : AutoCloseable {
+    @kotlin.concurrent.Volatile
+    private var createdHttp: HttpClient? = null
+
+    private val http: HttpClient by lazy {
+        newHttpClient().also { createdHttp = it }
+    }
+
+    private val providerList: List<OnlineSubtitleProvider> by lazy {
+        providers ?: listOf(
+            XunleiSubtitleProvider(http),
+            SubtitleCatProvider(http),
+        )
+    }
+
+    override fun close() {
+        val client = createdHttp
+        createdHttp = null
+        client?.close()
+    }
 
     private val cacheLock = Mutex()
     private val byteCache = LinkedHashMap<String, CachedSubtitleEntry>(MAX_CACHE_ENTRIES, 0.75f)

@@ -102,4 +102,14 @@ class SubtitleCatProviderTest {
         )
         assertTrue(res.isFailure)
     }
+
+    @Test
+    fun rejectsOffDomainAndLoopbackUrlsInDetailAndDownload() = runBlocking {
+        assertTrue(isSafeExternalHttpUrl("https://www.subtitlecat.com/subs/1/a.srt", "subtitlecat.com"))
+        assertTrue(isSafeExternalHttpUrl("https://subtitlecat.com/subs/1/a.srt", "subtitlecat.com"))
+        kotlin.test.assertFalse(isSafeExternalHttpUrl("https://evil.example.com/subs/1/a.srt", "subtitlecat.com"))
+        kotlin.test.assertFalse(isSafeExternalHttpUrl("http://127.0.0.1:8080/subs/1/a.srt"))
+        kotlin.test.assertFalse(isSafeExternalHttpUrl("http://localhost:9000/a.srt"))
+        kotlin.test.assertFalse(isSafeExternalHttpUrl("http://192.168.1.10/a.srt"))
+    }
 }

@@ -159,7 +159,7 @@ fun MobilePlayerControls(
     subtitleDelayMillis: Long = 0L,
     onSubtitleDelayChange: ((Long) -> Unit)? = null,
     videoGcid: String? = null,
-    onMountOnlineSubtitle: ((name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
+    onMountOnlineSubtitle: ((forFileId: String, name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,

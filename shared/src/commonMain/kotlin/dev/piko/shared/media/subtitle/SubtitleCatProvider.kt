@@ -3,12 +3,13 @@ package dev.piko.shared.media.subtitle
 import dev.piko.shared.data.runSuspendCatching
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +23,9 @@ class SubtitleCatProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
 ) : OnlineSubtitleProvider {
     override val source: OnlineSubtitleSource = OnlineSubtitleSource.SUBTITLECAT
+    private val allowedDomain: String? = runCatching {
+        Url(baseUrl.trim()).host.lowercase().removePrefix("www.").trimEnd('.').ifBlank { null }
+    }.getOrNull()
 
     override suspend fun search(
         query: OnlineSubtitleQuery,
@@ -48,8 +52,10 @@ class SubtitleCatProvider(
                 async {
                     semaphore.withPermit {
                         runSuspendCatching {
+                            val detailUrl = resolveUrl(baseUrl, entry.detailPath)
+                            if (!isSafeExternalHttpUrl(detailUrl, allowedDomain)) return@runSuspendCatching emptyList()
                             val detailHtml = fetchTextWithFallback(
-                                url = resolveUrl(baseUrl, entry.detailPath),
+                                url = detailUrl,
                                 timeoutMillis = config.requestTimeoutMillis,
                             ).getOrNull() ?: return@runSuspendCatching emptyList()
                             parseDetailPage(
@@ -73,6 +79,7 @@ class SubtitleCatProvider(
             http = http,
             url = candidate.downloadUrl,
             timeoutMillis = config.requestTimeoutMillis,
+            requiredDomain = allowedDomain,
             configure = { applyBrowserHeaders() },
         )
         if (primary.isSuccess) return primary
@@ -82,6 +89,7 @@ class SubtitleCatProvider(
             http = http,
             url = altUrl,
             timeoutMillis = config.requestTimeoutMillis,
+            requiredDomain = allowedDomain,
             configure = { applyBrowserHeaders() },
         )
     }
@@ -105,20 +113,30 @@ class SubtitleCatProvider(
         timeoutMillis: Long,
         configure: HttpRequestBuilder.() -> Unit,
     ): Result<String> = runSuspendCatching {
+        if (!isSafeExternalHttpUrl(url, allowedDomain)) {
+            throw IllegalArgumentException("Blocked unsafe SubtitleCat URL")
+        }
         val body = withTimeoutOrNull(timeoutMillis) {
-            val response = http.get(url) {
+            http.prepareGet(url) {
                 applyBrowserHeaders()
                 configure()
+            }.execute { response ->
+                val finalUrl = response.request.url.toString()
+                if (!isSafeExternalHttpUrl(finalUrl, allowedDomain)) {
+                    throw IllegalStateException("Blocked unsafe SubtitleCat redirect")
+                }
+                val cfMitigated = response.headers["cf-mitigated"]
+                val bytes = readBoundedBytes(response, maxBytes = MAX_ONLINE_SEARCH_TEXT_BYTES)
+                    ?: throw IllegalStateException("SubtitleCat HTML exceeds size limit")
+                val text = bytes.decodeToString()
+                if (isBlockedResponse(response.status, cfMitigated, text)) {
+                    throw AntiBotChallengeException("Blocked by anti-bot protection (HTTP ${response.status.value})")
+                }
+                if (!response.status.isSuccess()) {
+                    throw IllegalStateException("HTTP ${response.status.value}")
+                }
+                text
             }
-            val cfMitigated = response.headers["cf-mitigated"]
-            val text = response.bodyAsText()
-            if (isBlockedResponse(response.status, cfMitigated, text)) {
-                throw AntiBotChallengeException("Blocked by anti-bot protection (HTTP ${response.status.value})")
-            }
-            if (!response.status.isSuccess()) {
-                throw IllegalStateException("HTTP ${response.status.value}")
-            }
-            text
         } ?: throw IllegalStateException("SubtitleCat request timed out")
         body
     }
@@ -186,6 +204,7 @@ class SubtitleCatProvider(
         for ((linkIdx, match) in links.withIndex()) {
             val href = match.groupValues[1].trim()
             val fullUrl = resolveUrl(pageBaseUrl, href)
+            if (!isSafeExternalHttpUrl(fullUrl, allowedDomain)) continue
             if (!seenUrls.add(fullUrl)) continue
 
             val ext = href.substringBefore('?').substringAfterLast('.', "").lowercase()

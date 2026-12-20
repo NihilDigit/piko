@@ -737,8 +737,8 @@ private fun VideoPlayerContent(
             val pickDriveSubtitle: (FileStat) -> Unit = remember(state) {
                 { file -> state.addDriveSubtitle(file.id, file.name) }
             }
-            val mountOnlineSubtitle: (String, ByteArray, String?) -> Unit = remember(state) {
-                { name, utf8Bytes, language -> state.addOnlineSubtitle(state.fileId, name, utf8Bytes, language) }
+            val mountOnlineSubtitle: (String, String, ByteArray, String?) -> Unit = remember(state) {
+                { forFileId, name, utf8Bytes, language -> state.addOnlineSubtitle(forFileId, name, utf8Bytes, language) }
             }
             val handleSubtitleStylePreview: (SubtitleStylePrefs) -> Unit = remember(backend) {
                 { backend.setSubtitleStyle(it) }

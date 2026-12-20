@@ -100,7 +100,7 @@ internal fun PlayerSheetsOverlay(
     onSubtitleDelayChange: ((Long) -> Unit)? = null,
     videoGcid: String? = null,
     videoDurationMillis: Long = 0L,
-    onMountOnlineSubtitle: ((name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
+    onMountOnlineSubtitle: ((forFileId: String, name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
@@ -215,8 +215,8 @@ internal fun PlayerSheetsOverlay(
                 rawFileName = title,
                 gcid = videoGcid,
                 durationMillis = videoDurationMillis,
-                onMountSubtitle = { name, utf8Bytes, language ->
-                    onMountOnlineSubtitle?.invoke(name, utf8Bytes, language)
+                onMountSubtitle = { forFileId, name, utf8Bytes, language ->
+                    onMountOnlineSubtitle?.invoke(forFileId, name, utf8Bytes, language)
                     onOpenSheet(PlayerSheet.Tracks)
                 },
                 modifier = Modifier.weight(1f),

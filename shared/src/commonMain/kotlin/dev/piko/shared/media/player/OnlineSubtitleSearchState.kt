@@ -19,13 +19,16 @@ import kotlinx.coroutines.launch
 class OnlineSubtitleSearchState(
     private val service: OnlineSubtitleService,
     private val scope: CoroutineScope,
-    private val videoFileId: String,
+    val videoFileId: String,
     private val rawFileName: String,
-    private val gcid: String?,
-    private val durationMillis: Long,
+    gcid: String?,
+    durationMillis: Long,
     private val debounceMillis: Long = DEFAULT_DEBOUNCE_MILLIS,
 ) {
     private val initialExtracted = OnlineSubtitleKeywordExtractor.extract(rawFileName)
+    private var latestGcid: String? = gcid
+    private var latestDurationMillis: Long = durationMillis
+    private var userModifiedKeyword = false
 
     var keyword by mutableStateOf(initialExtracted.keyword)
         private set
@@ -49,12 +52,25 @@ class OnlineSubtitleSearchState(
     private var disposed = false
 
     init {
-        if (keyword.isNotBlank() || !gcid.isNullOrBlank()) {
+        if (keyword.isNotBlank() || !latestGcid.isNullOrBlank()) {
+            searchNow()
+        }
+    }
+
+    fun updateVideoMetadata(gcid: String?, durationMillis: Long) {
+        if (disposed) return
+        val gcidBecameAvailable = latestGcid.isNullOrBlank() && !gcid.isNullOrBlank()
+        latestGcid = gcid
+        if (durationMillis > 0L) {
+            latestDurationMillis = durationMillis
+        }
+        if (gcidBecameAvailable && !userModifiedKeyword) {
             searchNow()
         }
     }
 
     fun onKeywordChanged(newKeyword: String) {
+        userModifiedKeyword = true
         keyword = newKeyword
         extractedCode = OnlineSubtitleKeywordExtractor.extract(newKeyword).extractedCode
         actionError = null
@@ -80,9 +96,9 @@ class OnlineSubtitleSearchState(
             rawFileName = rawFileName,
             keyword = trimmedKeyword,
             extractedCode = effectiveCode,
-            gcid = gcid,
+            gcid = latestGcid,
             cid = null,
-            durationMillis = durationMillis,
+            durationMillis = latestDurationMillis,
         )
 
         isSearching = true
@@ -98,19 +114,18 @@ class OnlineSubtitleSearchState(
 
     fun selectCandidate(
         candidate: OnlineSubtitleCandidate,
-        onReady: (DownloadedSubtitle) -> Unit,
+        onReady: (forFileId: String, DownloadedSubtitle) -> Unit,
     ) {
         if (disposed) return
         downloadJob?.cancel()
         actionError = null
         downloadingCandidateId = candidate.id
-        val expectedFileId = videoFileId
         downloadJob = scope.launch {
             try {
                 when (val result = service.downloadAndValidate(candidate)) {
                     is OnlineSubtitleDownloadResult.Success -> {
-                        if (!disposed && videoFileId == expectedFileId) {
-                            onReady(result.subtitle)
+                        if (!disposed) {
+                            onReady(videoFileId, result.subtitle)
                         }
                     }
                     is OnlineSubtitleDownloadResult.RejectedBadSubtitle -> {

@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -65,7 +66,7 @@ internal fun OnlineSubtitlePanel(
     rawFileName: String,
     gcid: String?,
     durationMillis: Long,
-    onMountSubtitle: (name: String, utf8Bytes: ByteArray, language: String?) -> Unit,
+    onMountSubtitle: (forFileId: String, name: String, utf8Bytes: ByteArray, language: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val service = LocalPikoServices.current.onlineSubtitles
@@ -95,6 +96,9 @@ internal fun OnlineSubtitlePanel(
             gcid = gcid,
             durationMillis = durationMillis,
         )
+    }
+    LaunchedEffect(state, gcid, durationMillis) {
+        state.updateVideoMetadata(gcid = gcid, durationMillis = durationMillis)
     }
     DisposableEffect(state) {
         onDispose { state.dispose() }
@@ -231,8 +235,8 @@ internal fun OnlineSubtitlePanel(
                         index = index,
                         count = state.candidates.size,
                         onClick = {
-                            state.selectCandidate(candidate) { downloaded ->
-                                onMountSubtitle(downloaded.fileName, downloaded.utf8Bytes, downloaded.detectedLanguage)
+                            state.selectCandidate(candidate) { forFileId, downloaded ->
+                                onMountSubtitle(forFileId, downloaded.fileName, downloaded.utf8Bytes, downloaded.detectedLanguage)
                             }
                         },
                     )

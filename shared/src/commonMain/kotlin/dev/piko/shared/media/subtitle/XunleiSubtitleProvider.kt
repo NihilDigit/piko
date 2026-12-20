@@ -2,13 +2,9 @@ package dev.piko.shared.media.subtitle
 
 import dev.piko.shared.data.runSuspendCatching
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
-import io.ktor.http.isSuccess
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -35,20 +31,19 @@ class XunleiSubtitleProvider(
         if (keyword.isEmpty() && gcid.isEmpty() && cid.isEmpty()) {
             return@runSuspendCatching emptyList()
         }
-        val body = withTimeoutOrNull(config.requestTimeoutMillis) {
-            val response = http.get(endpoint) {
-                parameter("gcid", gcid)
-                parameter("cid", cid)
-                parameter("name", keyword)
-                header(HttpHeaders.Accept, "application/json")
-            }
-            if (!response.status.isSuccess()) {
-                throw IllegalStateException("HTTP ${response.status.value}")
-            }
-            response.bodyAsText()
-        } ?: throw IllegalStateException("Xunlei request timed out")
+        val bodyBytes = fetchBoundedBytes(
+            http = http,
+            url = endpoint,
+            timeoutMillis = config.requestTimeoutMillis,
+            maxBytes = MAX_ONLINE_SEARCH_TEXT_BYTES,
+        ) {
+            parameter("gcid", gcid)
+            parameter("cid", cid)
+            parameter("name", keyword)
+            header(HttpHeaders.Accept, "application/json")
+        }.getOrThrow()
 
-        parseResponse(body, query)
+        parseResponse(bodyBytes.decodeToString(), query)
     }
 
     override suspend fun download(
@@ -74,7 +69,7 @@ class XunleiSubtitleProvider(
             val url = obj.string("url")?.ifBlank { null }
                 ?: obj.string("surl")?.ifBlank { null }
                 ?: continue
-            if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            if (!isSafeExternalHttpUrl(url)) {
                 continue
             }
             val rawName = obj.string("s_name")
