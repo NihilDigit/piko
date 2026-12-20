@@ -817,6 +817,35 @@ internal class PlaybackSessionPreparer(
         return coverage to windowCached
     }
 
+    suspend fun cachedByteRanges(
+        info: PlayableMediaInfo,
+        mediaId: String? = null,
+    ): List<LongRange> {
+        val pool = fileCachePoolProvider() ?: return emptyList()
+        val owner = currentClientOrNull() ?: return emptyList()
+        val gcid = info.gcid.takeIf { it.isNotBlank() } ?: return emptyList()
+        val totalBytes = if (mediaId == null) {
+            info.originalSizeBytes.takeIf { it > 0L }
+                ?: info.sizeBytes.takeIf { info.isOrigin && it > 0L }
+                ?: 0L
+        } else {
+            val contentSize = info.originalSizeBytes.takeIf { it > 0L } ?: info.sizeBytes
+            val sink = metadataSinkProvider()
+            val content = sink?.lookupContentByFileId(owner, info.fileId)
+                ?: sink?.lookupContent(owner, gcid, contentSize)
+            content?.transcodes?.firstOrNull { it.mediaId == mediaId }?.streamSizeBytes?.takeIf { it > 0L }
+                ?: info.sizeBytes.takeIf { !info.isOrigin && info.mediaId == mediaId && it > 0L }
+                ?: 0L
+        }
+        if (totalBytes <= 0L) return emptyList()
+        return pool.cachedByteRanges(
+            account = owner.account,
+            gcid = gcid,
+            totalBytes = totalBytes,
+            mediaId = mediaId,
+        )
+    }
+
     suspend fun openProxyStream(
         client: PikPakClient,
         detail: FileDetail,
