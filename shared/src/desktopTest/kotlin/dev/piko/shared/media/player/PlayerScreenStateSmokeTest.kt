@@ -604,6 +604,93 @@ class PlayerScreenStateSmokeTest {
         leavePlayer(state)
     }
 
+    @Test
+    fun onlineSubtitlePersistsAcrossQualitySwitch() = runBlocking {
+        val state = newState()
+        backend.awaitOpens(1)
+        backend.emit(PlaybackBackendEvent.Ready)
+
+        val srtBytes = "1\n00:00:01,000 --> 00:00:04,000\n在线字幕测试文本\n".encodeToByteArray()
+        withContext(stateThread) {
+            state.addOnlineSubtitle("f1", "ABP-123.srt", srtBytes, language = "chs")
+        }
+        eventually("在线字幕已挂载到播放后端") { backend.addedSubtitles.isNotEmpty() }
+        val attached = backend.addedSubtitles.single()
+        assertEquals("ABP-123.srt", attached.title)
+        assertEquals("chs", attached.language)
+        assertTrue(attached.url.startsWith("http://127.0.0.1:"))
+
+        // 切换清晰度重开播放流，已挂载的在线字幕必须随 manualSubtitles 保留
+        withContext(stateThread) {
+            state.selectQuality("720P")
+        }
+        val opens = backend.awaitOpens(2)
+        assertTrue(
+            opens[1].subtitles.any { it.title == "ABP-123.srt" && it.language == "chs" },
+            "Online subtitle must persist across quality switches, got: ${opens[1].subtitles}",
+        )
+        leavePlayer(state)
+    }
+
+    @Test
+    fun subtitleDelayFormattingAndClamping() {
+        assertEquals("0", formatMpvSubtitleDelaySeconds(0L))
+        assertEquals("1.500", formatMpvSubtitleDelaySeconds(1_500L))
+        assertEquals("-0.200", formatMpvSubtitleDelaySeconds(-200L))
+        assertEquals("-1.050", formatMpvSubtitleDelaySeconds(-1_050L))
+        assertEquals("600.000", formatMpvSubtitleDelaySeconds(999_999L))
+        assertEquals("-600.000", formatMpvSubtitleDelaySeconds(-999_999L))
+
+        assertEquals("0.0 s", formatSubtitleDelayDisplay(0L))
+        assertEquals("+0.2 s", formatSubtitleDelayDisplay(200L))
+        assertEquals("-1.5 s", formatSubtitleDelayDisplay(-1_500L))
+        assertEquals("+1.0 s", formatSubtitleDelayDisplay(1_000L))
+
+        assertEquals(SUBTITLE_DELAY_MAX_MILLIS, clampSubtitleDelayMillis(SUBTITLE_DELAY_MAX_MILLIS + 100L))
+        assertEquals(SUBTITLE_DELAY_MIN_MILLIS, clampSubtitleDelayMillis(SUBTITLE_DELAY_MIN_MILLIS - 100L))
+    }
+
+    @Test
+    fun subtitleDelayPersistsAcrossQualitySwitchAndResetsOnNewSubtitleAndFileSwitch() = runBlocking {
+        val state = newState()
+        backend.awaitOpens(1)
+        backend.emit(PlaybackBackendEvent.Ready)
+
+        withContext(stateThread) {
+            assertTrue(state.supportsSubtitleDelay)
+            state.setSubtitleDelay(1_200L)
+            state.shiftSubtitleDelay(-200L)
+        }
+        assertEquals(1_000L, state.subtitleDelayMillis)
+        assertEquals(listOf(1_200L, 1_000L), backend.subtitleDelays.toList())
+
+        // 切换清晰度重开播放流，字幕偏移应保留
+        withContext(stateThread) {
+            state.selectQuality("720P")
+        }
+        backend.awaitOpens(2)
+        assertEquals(1_000L, state.subtitleDelayMillis)
+
+        // 挂载新的在线字幕时，偏移归零
+        val srtBytes = "1\n00:00:01,000 --> 00:00:04,000\n新挂载字幕\n".encodeToByteArray()
+        withContext(stateThread) {
+            state.addOnlineSubtitle("f1", "NEW-001.srt", srtBytes, language = "chs")
+        }
+        eventually("新字幕挂载后偏移归零") { state.subtitleDelayMillis == 0L && backend.addedSubtitles.isNotEmpty() }
+        assertEquals(0L, backend.subtitleDelays.last())
+
+        // 再次调节并切换下一集，偏移归零
+        withContext(stateThread) {
+            state.setSubtitleDelay(-800L)
+            assertEquals(-800L, state.subtitleDelayMillis)
+            state.playEntry(PlaylistEntry(fileId = "f2", name = "EP02.mkv", label = "EP02"))
+        }
+        assertEquals(0L, state.subtitleDelayMillis)
+        assertEquals(0L, backend.subtitleDelays.last())
+
+        leavePlayer(state)
+    }
+
     private fun java.net.HttpURLConnection.useCode(): Int = try {
         responseCode
     } finally {
@@ -615,7 +702,11 @@ class PlayerScreenStateSmokeTest {
 
     private fun Opened.urlOrNull(): String? = (target as? PlaybackTarget.Url)?.url
 
-    class Opened(val target: PlaybackTarget, val startMillis: Long)
+    class Opened(
+        val target: PlaybackTarget,
+        val startMillis: Long,
+        val subtitles: List<ExternalSubtitle> = emptyList(),
+    )
 
     /** 按脚本回事件的假后端。位置变化后手动发快照通知，替代 Compose 帧时钟。 */
     private inner class FakeBackend : PlaybackBackend {
@@ -636,6 +727,16 @@ class PlayerScreenStateSmokeTest {
         override val events = _events.asSharedFlow()
 
         val opens = CopyOnWriteArrayList<Opened>()
+        val addedSubtitles = CopyOnWriteArrayList<ExternalSubtitle>()
+        val subtitleDelays = CopyOnWriteArrayList<Long>()
+        override val canAddSubtitle: Boolean = true
+        override val supportsSubtitleDelay: Boolean = true
+        override fun addSubtitle(subtitle: ExternalSubtitle) {
+            addedSubtitles += subtitle
+        }
+        override fun setSubtitleDelay(delayMillis: Long) {
+            subtitleDelays += delayMillis
+        }
         var onOpen: suspend FakeBackend.() -> Unit = {}
         var simulateNativeGenerations: Boolean = false
         var zeroDurationOnStop: Boolean = false
@@ -679,7 +780,7 @@ class PlayerScreenStateSmokeTest {
             playWhenReady: Boolean,
             subtitles: List<ExternalSubtitle>,
         ) {
-            opens += Opened(target, startMillis)
+            opens += Opened(target, startMillis, subtitles)
             positionMillis = 0L
             if (simulateNativeGenerations) {
                 playbackGeneration += 1L

@@ -3,6 +3,7 @@ package dev.piko.data.auth
 import dev.piko.shared.data.DriveAppearancePrefs
 import dev.piko.shared.media.player.PlayerLayoutPrefs
 import dev.piko.shared.media.player.SubtitleStylePrefs
+import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.shared.net.ProxySetting
 import dev.piko.shared.sync.PortableDigest
 import kotlinx.coroutines.flow.Flow
@@ -137,6 +138,7 @@ data class PikoPreferencesSnapshot(
     val tileSizes: Map<String, String> = emptyMap(),
     val playerLayout: PlayerLayoutPrefs = PlayerLayoutPrefs.Default,
     val subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
+    val onlineSubtitlePrefs: OnlineSubtitlePrefs = OnlineSubtitlePrefs.DEFAULT,
     val driveAppearance: DriveAppearancePrefs = DriveAppearancePrefs.DEFAULT,
     val skipFeedExitConfirm: Boolean = false,
     val cacheMaxBytes: Long = CachePolicyDefaults.DEFAULT_MAX_BYTES,
@@ -445,6 +447,10 @@ interface PikoUserPreferences {
     /** 播放器字幕外观偏好（底色、字体、字号、纵向位置与 ASS 覆盖）。跟着设置同步。 */
     val subtitleStylePrefsFlow: Flow<SubtitleStylePrefs> get() = flowOf(SubtitleStylePrefs.DEFAULT)
     suspend fun setSubtitleStylePrefs(prefs: SubtitleStylePrefs) {}
+
+    /** 在线字幕检索与挂载偏好（字幕源开关、简繁偏好、并发与超时）。保存在当前设备。 */
+    val onlineSubtitlePrefsFlow: Flow<OnlineSubtitlePrefs> get() = flowOf(OnlineSubtitlePrefs.DEFAULT)
+    suspend fun setOnlineSubtitlePrefs(prefs: OnlineSubtitlePrefs) {}
 
     /** 网盘三视图（列表 / 网格 / 瀑布流）文件外观自定义配置。跟着设置同步。 */
     val driveAppearancePrefsFlow: Flow<DriveAppearancePrefs> get() = flowOf(DriveAppearancePrefs.DEFAULT)

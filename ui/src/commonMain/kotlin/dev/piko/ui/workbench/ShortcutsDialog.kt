@@ -100,6 +100,7 @@ fun ShortcutsDialog(modifier: ShortcutModifier, onDismiss: () -> Unit) {
             "[ / ]" to tr("减速、加速", "Decrease or increase speed", "減速、加速", "감속 또는 가속", "減速、加速"),
             "Backspace" to tr("恢复原速", "Reset playback speed", "通常速度に戻す", "기본 속도로 복원", "還原原速"),
             "C" to tr("开关字幕", "Toggle subtitles", "字幕を切り替え", "자막 켜기 또는 끄기", "開啟或關閉字幕"),
+            "Z / X" to tr("字幕提前或延后 0.5s（Shift 微调 0.1s）", "Subtitle timing ±0.5s (Shift ±0.1s)", "字幕タイミング ±0.5秒（Shift ±0.1秒）", "자막 싱크 ±0.5초 (Shift ±0.1초)", "字幕提前或延後 0.5s（Shift 微調 0.1s）"),
             "A" to tr("切换音轨", "Switch audio track", "音声トラックを切り替え", "오디오 트랙 전환", "切換音軌"),
             "PageUp / PageDown" to tr("上一集、下一集", "Previous or next episode", "前、次のエピソード", "이전 또는 다음 에피소드", "上一集、下一集"),
             tr("F 或 F11", "F or F11", "F または F11", "F 또는 F11", "F 或 F11") to tr("全屏", "Fullscreen", "全画面", "전체 화면", "全螢幕"),

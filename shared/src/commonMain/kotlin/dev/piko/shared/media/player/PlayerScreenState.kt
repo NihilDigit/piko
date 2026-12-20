@@ -371,6 +371,16 @@ class PlayerScreenState(
     /** 能手动挂外挂字幕。 */
     val canAddSubtitle: Boolean get() = backend.canAddSubtitle
 
+    /** 是否支持实时调节字幕时间偏移。 */
+    val supportsSubtitleDelay: Boolean get() = backend.supportsSubtitleDelay
+
+    /** 当前字幕时间偏移（毫秒）：正值延后，负值提前。换清晰度或重连保留，切文件或挂新字幕时归零。 */
+    var subtitleDelayMillis by mutableLongStateOf(0L)
+        private set
+
+    /** 当前正在播放视频的云端内容 GCID（可用于迅雷在线字幕精准匹配）。 */
+    val currentGcid: String? get() = mediaInfo?.gcid?.takeIf { it.isNotBlank() }
+
     /**
      * 用户叠加的画面旋转，顺时针度数。整个播放器会话沿用，换集不归零：要转的多是手机竖拍或录屏的片子，
      * 同一目录里的几段通常出自同一台设备，一集一集重新转反而麻烦。mpv 的 video-rotate 本就跨 loadfile 保留，
@@ -589,11 +599,15 @@ class PlayerScreenState(
 
     /** [track] 为 null 时关闭字幕。 */
     fun selectSubtitleTrack(track: MediaTrack?) {
+        val switchingToDifferentTrack = track != null && track.id != backend.selectedSubtitleTrackId && pendingManualTitle == null
         preferredSubtitle = track
         prefersSubtitlesOff = track == null
         tracksChosenThisFile = true
         if (track != null || aiSubtitleController.uiState.value.on) {
             aiSubtitleController.disable()
+        }
+        if (switchingToDifferentTrack) {
+            setSubtitleDelay(0L)
         }
         backend.selectSubtitleTrack(track?.id)
     }
@@ -668,15 +682,58 @@ class PlayerScreenState(
         }
     }
 
-    private fun attachManualSubtitle(subtitle: ExternalSubtitle, subtitleFileId: String? = null) {
+    /** 在线搜索下载并校验转码后的外挂字幕，纳入 [manualSubtitles] 以便切换清晰度或重连时保留。 */
+    fun addOnlineSubtitle(
+        forFileId: String,
+        name: String,
+        utf8Bytes: ByteArray,
+        language: String? = null,
+    ) {
+        if (fileId != forFileId || released) {
+            _messages.tryEmit(tr("视频已切换，未加载字幕", "Video changed; subtitle not loaded", "動画が切り替わったため、字幕を読み込めませんでした", "동영상이 전환되어 자막을 불러오지 않았습니다", "影片已切換，未載入字幕"))
+            return
+        }
+        scope.launch {
+            val inferred = language ?: inferSubtitleLanguageCode(null, name)
+            val prepared = repository.prepareInlineSubtitle(name, utf8Bytes, knownLanguage = inferred)
+            if (prepared == null) {
+                _messages.tryEmit(tr("无法打开字幕文件", "Unable to open subtitle file", "字幕ファイルを開けません", "자막 파일을 열 수 없습니다", "無法開啟字幕檔案"))
+                return@launch
+            }
+            if (fileId != forFileId || released) {
+                prepared.stream.close()
+                return@launch
+            }
+            val detectedLang = inferred ?: prepared.detectedLanguage
+            subtitleStreams = subtitleStreams + prepared.stream
+            manualSubtitles = manualSubtitles + ManualSubtitle(
+                title = name,
+                localPath = null,
+                fileId = null,
+                inlineBytes = utf8Bytes,
+                detectedLanguage = detectedLang,
+            )
+            attachManualSubtitle(
+                ExternalSubtitle(url = prepared.stream.url, title = name, language = detectedLang),
+                sourceKind = "online",
+            )
+        }
+    }
+
+    private fun attachManualSubtitle(
+        subtitle: ExternalSubtitle,
+        subtitleFileId: String? = null,
+        sourceKind: String = "local",
+    ) {
         // 日志只留扩展名或脱敏后的字幕文件标识，原始明文文件名不直接裸写进导出日志
         val ext = subtitle.title.substringAfterLast('.', "").lowercase().ifBlank { "unknown" }
         val subDesc = if (subtitleFileId != null) {
             "drive=${logFile(subtitleFileId, subtitle.title)}, ext=$ext"
         } else {
-            "source=local, ext=$ext"
+            "source=$sourceKind, ext=$ext"
         }
         PikoLog.i(TAG, "Attached manual subtitle ($subDesc) for ${logFile(fileId, title)}")
+        setSubtitleDelay(0L)
         pendingManualTitle = subtitle.title
         backend.addSubtitle(subtitle)
     }
@@ -690,6 +747,16 @@ class PlayerScreenState(
         val track = backend.subtitleTracks.lastOrNull { it.isExternal && it.title == title } ?: return
         pendingManualTitle = null
         selectSubtitleTrack(track)
+    }
+
+    fun setSubtitleDelay(delayMillis: Long) {
+        val clamped = clampSubtitleDelayMillis(delayMillis)
+        subtitleDelayMillis = clamped
+        backend.setSubtitleDelay(clamped)
+    }
+
+    fun shiftSubtitleDelay(deltaMillis: Long) {
+        setSubtitleDelay(subtitleDelayMillis + deltaMillis)
     }
 
     fun setRotation(degrees: Int) {
@@ -1001,6 +1068,7 @@ class PlayerScreenState(
         lastPeriodicCloudPosSec = -1L
         manualSubtitles = emptyList()
         pendingManualTitle = null
+        setSubtitleDelay(0L)
         aiSubtitleController.disable()
         resetRecovery()
         reload()
@@ -1672,9 +1740,15 @@ class PlayerScreenState(
         val manual = manualSubtitles.mapNotNull { subtitle ->
             val knownLang = subtitle.detectedLanguage ?: inferSubtitleLanguageCode(null, subtitle.title)
             val localPath = subtitle.localPath
+            val inlineBytes = subtitle.inlineBytes
             if (localPath != null) {
                 val lang = knownLang ?: withContext(Dispatchers.IO) { sniffLocalSubtitleLanguage(localPath, subtitle.title) }
                 ExternalSubtitle(url = localPath, title = subtitle.title, language = lang)
+            } else if (inlineBytes != null) {
+                val prepared = repository.prepareInlineSubtitle(subtitle.title, inlineBytes, knownLanguage = knownLang)
+                    ?: return@mapNotNull null
+                val url = registerSubtitleStream(prepared.stream)
+                ExternalSubtitle(url = url, title = subtitle.title, language = knownLang ?: prepared.detectedLanguage)
             } else {
                 val id = subtitle.fileId ?: return@mapNotNull null
                 val prepared = repository.prepareExternalSubtitle(id, knownLanguage = knownLang) ?: return@mapNotNull null
@@ -1991,10 +2065,11 @@ fun formatTransferRate(bytesPerSec: Long): String {
     }
 }
 
-/** 手动挂上的一条字幕：本机的记路径，网盘的记 ID，每次打开文件时重新开代理会话。 */
+/** 手动挂上的一条字幕：本机的记路径，网盘的记 ID，在线下载的记内存 UTF-8 字节，每次打开文件时重新开代理会话。 */
 private class ManualSubtitle(
     val title: String,
     val localPath: String?,
     val fileId: String?,
+    val inlineBytes: ByteArray? = null,
     val detectedLanguage: String? = null,
 )
