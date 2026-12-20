@@ -1,5 +1,7 @@
 package dev.piko.desktop
 
+import dev.piko.desktop.winrt.WinRTSupport
+import dev.piko.desktop.winrt.windowsDownloadsDirectory
 import dev.piko.shared.auth.PlainFileVault
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -11,6 +13,8 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopSettingsStoreTest {
@@ -18,7 +22,11 @@ class DesktopSettingsStoreTest {
     private val file = base.resolve("settings.properties")
     private val program = base.resolve("Piko")
     private val elsewhere = base.resolve("cwd")
-    private val default = File(System.getProperty("user.home"), "Downloads/Piko")
+    private val downloads = base.resolve("迁移后的下载目录")
+    private val default = downloads.resolve("Piko")
+
+    private fun openStore(programDirectory: File? = program) =
+        DesktopSettingsStore(file, programDirectory, elsewhere, systemDownloads = { downloads })
 
     @AfterTest
     fun cleanUp() {
@@ -64,21 +72,52 @@ class DesktopSettingsStoreTest {
     }
 
     @Test
+    fun followsRedirectedDownloadsUnlessOverridden() {
+        val store = openStore()
+        assertEquals(default, store.downloadDirectory)
+        val custom = base.resolve("custom")
+        store.setDownloadDirectory(custom.absolutePath)
+        assertEquals(custom, store.downloadDirectory)
+        store.setDownloadDirectory("")
+        assertEquals(default, store.downloadDirectory)
+
+        val reopened = DesktopSettingsStore(file, systemDownloads = { base.resolve("moved") })
+        assertEquals(base.resolve("moved/Piko"), reopened.downloadDirectory)
+    }
+
+    @Test
+    fun fallsBackToHomeWhenSystemDownloadsIsUnavailable() {
+        val store = DesktopSettingsStore(file, systemDownloads = { null })
+        assertEquals(File(System.getProperty("user.home"), "Downloads/Piko"), store.downloadDirectory)
+    }
+
+    @Test
+    fun resolvesWindowsDownloadsKnownFolderThroughShell32() {
+        val resolved = windowsDownloadsDirectory()
+        if (WinRTSupport.isWindows) {
+            assertNotNull(resolved)
+            assertTrue(resolved.isAbsolute)
+        } else {
+            assertNull(resolved)
+        }
+    }
+
+    @Test
     fun programDirectoryWrittenBy100IsDroppedWhateverTheWorkingDirectory() {
         storeDownloadDirectory(program)
 
-        val store = DesktopSettingsStore(file, programDirectory = program, workingDirectory = elsewhere)
+        val store = openStore()
 
         assertEquals(default, store.downloadDirectory)
         assertFalse("downloadDirectory" in file.readText())
-        assertEquals(default, DesktopSettingsStore(file, programDirectory = null, workingDirectory = elsewhere).downloadDirectory)
+        assertEquals(default, openStore(programDirectory = null).downloadDirectory)
     }
 
     @Test
     fun folderInsideProgramDirectoryIsDropped() {
         storeDownloadDirectory(program.resolve("app"))
 
-        assertEquals(default, DesktopSettingsStore(file, programDirectory = program, workingDirectory = elsewhere).downloadDirectory)
+        assertEquals(default, openStore().downloadDirectory)
     }
 
     @Test
@@ -86,7 +125,7 @@ class DesktopSettingsStoreTest {
         val chosen = base.resolve("Piko Downloads")
         storeDownloadDirectory(chosen)
 
-        assertEquals(chosen.absoluteFile, DesktopSettingsStore(file, programDirectory = program, workingDirectory = elsewhere).downloadDirectory)
+        assertEquals(chosen.absoluteFile, openStore().downloadDirectory)
     }
 
     @Test
