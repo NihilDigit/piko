@@ -479,11 +479,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Apple 芯片。jpackage 不能交叉构建，Intel Mac 要另起 macos-15-intel runner，暂不出
+  # macOS 双架构原生打包：jpackage 不支持跨架构交叉构建，Apple Silicon 与 Intel 分别在各自宿主 runner 上构建。
   macos:
     if: github.event_name != 'workflow_dispatch' || !inputs.windows-only
     needs: [version]
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     env:
       ORG_GRADLE_PROJECT_pikoDesktopVersion: ${{ needs.version.outputs.name }}
       VERSION: ${{ needs.version.outputs.name }}
@@ -506,20 +514,35 @@ jobs:
       - name: Verify classes
         run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko.app/Contents/app
 
-      - name: Collect artifacts
+      - name: Collect and verify artifacts
         run: |
           set -euo pipefail
+          APP="desktopApp/build/compose/binaries/main-release/app/Piko.app"
+          expected_arch="${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}"
+          sqlite_lib="$(find "$APP" -type f -name 'libsqliteJni.dylib' | head -n 1)"
+          mpv_lib="$(find "$APP" -type f -name 'libmediampv.dylib' | head -n 1)"
+          test -n "$sqlite_lib"
+          test -n "$mpv_lib"
+          for bin in "$APP/Contents/MacOS/Piko" "$sqlite_lib" "$mpv_lib"; do
+            test -f "$bin"
+            archs="$(lipo -archs "$bin")"
+            echo "$bin -> $archs"
+            case " $archs " in
+              *" $expected_arch "*) ;;
+              *) echo "Expected $expected_arch in $bin, got: $archs" >&2; exit 1 ;;
+            esac
+          done
           dmg=$(ls desktopApp/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
           mkdir -p dist
-          cp "$dmg" "dist/piko-macos-arm64-$VERSION.dmg"
+          cp "$dmg" "dist/piko-macos-${{ matrix.arch }}-$VERSION.dmg"
           # 没有开发者证书，包是 ad-hoc 签名；打印出来，Gatekeeper 报错时对照
-          codesign -dv desktopApp/build/compose/binaries/main-release/app/Piko.app 2>&1 || true
+          codesign -dv "$APP" 2>&1 || true
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: piko-macos-arm64-${{ needs.version.outputs.name }}.dmg
-          path: dist/piko-macos-arm64-${{ needs.version.outputs.name }}.dmg
+          name: piko-macos-${{ matrix.arch }}-${{ needs.version.outputs.name }}.dmg
+          path: dist/piko-macos-${{ matrix.arch }}-${{ needs.version.outputs.name }}.dmg
           archive: false
           if-no-files-found: error
           retention-days: 7
