@@ -254,6 +254,12 @@ jobs:
           name: pikokit-prelinked-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}
 
+      - name: Cache MobileVLCKit SDK
+        uses: actions/cache@v5
+        with:
+          path: iosApp/build/mobilevlckit-3.7.3
+          key: mobilevlckit-3.7.3-${{ hashFiles('scripts/prepare_mobile_vlc.py') }}
+
       - name: Install XcodeGen, generate project and stage PikoKit
         shell: bash
         run: |
@@ -447,6 +453,8 @@ jobs:
           fi
           test -s "$OUT"
           unzip -l "$OUT" "Payload/Piko.app/Piko" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/Frameworks/MobileVLCKit.framework/MobileVLCKit" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/COPYING.txt" > /dev/null
           unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
           unzip -l "$OUT" "Payload/Piko.app/silero_vad_v5_16k.fp16" > /dev/null
           unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$RUNNER_TEMP/ipa-Info.plist"

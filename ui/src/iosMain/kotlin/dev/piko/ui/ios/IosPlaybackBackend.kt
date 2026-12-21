@@ -127,6 +127,8 @@ import kotlin.time.TimeSource
  */
 internal class IosPlaybackBackend(
     private val durationHintSecondsProvider: () -> Long = { DEFAULT_DURATION_SECONDS },
+    private val fileNameProvider: () -> String = { "" },
+    private val isAudioFile: () -> Boolean = { false },
 ) : PlaybackBackend {
 
     val player: AVPlayer = AVPlayer().apply {
@@ -161,7 +163,7 @@ internal class IosPlaybackBackend(
     override val supportsSpeed: Boolean get() = true
 
     private var currentAspectRatio by mutableStateOf(PlayerAspectRatio.Fit)
-    override val aspectRatio: PlayerAspectRatio get() = currentAspectRatio
+    override val aspectRatio: PlayerAspectRatio? get() = if (usingVlc) null else currentAspectRatio
 
     private var rawVideoAspect: Float? = null
     override var videoAspect by mutableStateOf<Float?>(null)
@@ -179,7 +181,7 @@ internal class IosPlaybackBackend(
     override var selectedSubtitleTrackId by mutableStateOf<String?>(null)
         private set
 
-    override val supportsRotation: Boolean get() = true
+    override val supportsRotation: Boolean get() = !usingVlc
     private var currentRotationDegrees by mutableIntStateOf(0)
     val rotationDegrees: Int get() = currentRotationDegrees
 
@@ -206,6 +208,15 @@ internal class IosPlaybackBackend(
     private var tracksLoaded = false
     private var pendingStartMillis = 0L
     private var lastPlayCommandMark: TimeSource.Monotonic.ValueTimeMark? = null
+
+    private var vlc: IosVlcEngine? = null
+    var vlcSurface by mutableStateOf<UIView?>(null)
+        private set
+    val usingVlc: Boolean get() = vlcSurface != null
+    private var vlcTarget: PlaybackTarget? = null
+    private var triedVlc = false
+    private var vlcSeek: IosVlcSeek? = null
+    private var vlcDeadline: TimeSource.Monotonic.ValueTimeMark? = null
 
     private var currentItem: AVPlayerItem? = null
     private var wrappedUrl: WrappedAvPlayerUrl? = null
@@ -262,6 +273,14 @@ internal class IosPlaybackBackend(
             next
         }
         if (ticket < 0L) return
+        val startedVlc = withContext(Dispatchers.Main.immediate) {
+            if (released || ticket != openTicket) return@withContext true
+            vlcTarget = target
+            val localPath = (target as? PlaybackTarget.LocalFile)?.path
+            (prefersIosVlc(fileNameProvider()) || (localPath != null && prefersIosVlc(localPath))) &&
+                startVlc(ticket, pendingStartMillis)
+        }
+        if (startedVlc) return
 
         val durationHint = durationHintSecondsProvider().takeIf { it > 0L } ?: DEFAULT_DURATION_SECONDS
         var bridgeHandle: WrappedAvPlayerUrl? = null
@@ -450,6 +469,7 @@ internal class IosPlaybackBackend(
     override fun selectAudioTrack(id: String) {
         onMain {
             if (released) return@onMain
+            vlc?.let { engine -> id.toIntOrNull()?.let(engine::selectAudio); return@onMain }
             val item = currentItem ?: return@onMain
             val group = audioSelectionGroup ?: return@onMain
             val option = audioOptionsById[id] ?: return@onMain
@@ -461,6 +481,7 @@ internal class IosPlaybackBackend(
     override fun selectSubtitleTrack(id: String?) {
         onMain {
             if (released) return@onMain
+            vlc?.let { engine -> engine.selectSubtitle(id?.toIntOrNull() ?: -1); return@onMain }
             val item = currentItem ?: return@onMain
             val group = subtitleSelectionGroup ?: return@onMain
             if (id == null) {
@@ -508,7 +529,119 @@ internal class IosPlaybackBackend(
         }
     }
 
+    /** Local files and non-transcoded original streams may be handed to VLC. The session
+     * in PlayerScreenState owns the proxy; do not close or replace it here. */
+    private fun startVlc(ticket: Long, start: Long): Boolean {
+        if (triedVlc || released || ticket != openTicket || isAudioFile()) return false
+        val target = vlcTarget ?: return false
+        val engine = when (target) {
+            is PlaybackTarget.LocalFile -> IosVlcBridge.create(target.path, true)
+            is PlaybackTarget.Url -> if (target.isMpegTsTranscode) null else IosVlcBridge.create(target.url, false)
+        } ?: return false
+        triedVlc = true
+        pollJob?.cancel()
+        itemObservers.forEach { NSNotificationCenter.defaultCenter.removeObserver(it) }
+        itemObservers.clear()
+        currentItem = null
+        player.pause()
+        player.replaceCurrentItemWithPlayerItem(null)
+        wrappedUrl?.close()
+        wrappedUrl = null
+        audioTracks = emptyList()
+        subtitleTracks = emptyList()
+        selectedAudioTrackId = null
+        selectedSubtitleTrackId = null
+        rawVideoAspect = null
+        videoAspect = null
+        bufferedPositionMillis = 0L
+        durationMillis = 0L
+        readyEmitted = false
+        failureEmitted = false
+        isLoadingItem = true
+        isBuffering = true
+        isSeeking = false
+        pendingStartMillis = 0L
+        vlc = engine
+        vlcSurface = engine.surface
+        vlcSeek = start.takeIf { it > 0L }?.let { IosVlcSeek(it) }
+        vlcDeadline = TimeSource.Monotonic.markNow()
+        engine.volume(0f)
+        IosHostBridge.configurePlaybackAudioSession(TAG)
+        engine.play()
+        pollJob = scope.launch {
+            while (isActive && !released && ticket == openTicket && vlc === engine) {
+                val elapsed = vlcDeadline?.elapsedNow()?.inWholeMilliseconds ?: 0L
+                val state = engine.state
+                if (state == "error" || elapsed >= 25_000L) {
+                    failureEmitted = true
+                    desiredPlaying = false
+                    isPlaying = false
+                    isBuffering = false
+                    isLoadingItem = false
+                    isSeeking = false
+                    engine.close()
+                    vlc = null
+                    vlcSurface = null
+                    _events.tryEmit(PlaybackBackendEvent.Error("VLC compatibility playback failed or timed out"))
+                    break
+                }
+                if (state == "ended") {
+                    vlcSeek = null
+                    vlcDeadline = null
+                    isLoadingItem = false
+                    isSeeking = false
+                    desiredPlaying = false
+                    isPlaying = false
+                    isBuffering = false
+                    positionMillis = engine.positionMs
+                    _events.tryEmit(PlaybackBackendEvent.Ended)
+                    break
+                }
+                val position = engine.positionMs
+                val ready = readyEmitted || (engine.aspect > 0f && position > 0L)
+                if (ready && vlcSeek?.advance(
+                        elapsed, position, engine.durationMs, state == "playing", engine.seekable, engine::seek,
+                    ) == true
+                ) vlcSeek = null
+                if (ready && vlcSeek == null) {
+                    if (vlcDeadline != null) {
+                        vlcDeadline = null
+                        isSeeking = false
+                        feedback.restarted(feedback.generation)
+                        engine.speed(currentSpeed)
+                        if (!desiredPlaying) engine.pause()
+                        engine.volume(currentVolume)
+                    }
+                    positionMillis = position
+                    if (!readyEmitted) {
+                        readyEmitted = true
+                        isLoadingItem = false
+                        _events.tryEmit(PlaybackBackendEvent.Ready)
+                    }
+                }
+                if (engine.durationMs > 0) durationMillis = engine.durationMs
+                if (engine.aspect > 0f) {
+                    rawVideoAspect = engine.aspect
+                    updateEffectiveVideoAspect()
+                }
+                audioTracks = engine.audioTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
+                subtitleTracks = engine.subtitleTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
+                selectedAudioTrackId = engine.selectedAudio.takeIf { it >= 0 }?.toString()
+                selectedSubtitleTrackId = engine.selectedSubtitle.takeIf { it >= 0 }?.toString()
+                isPlaying = desiredPlaying && state != "paused"
+                isBuffering = !readyEmitted || isSeeking || (desiredPlaying && state == "opening")
+                if (vlcDeadline == null) {
+                    feedback.sample(feedback.generation, null, currentSpeed)
+                }
+                delay(STEADY_POLL_MS)
+            }
+        }
+        return true
+    }
+
     private fun handleItemFailure(error: NSError?) {
+        if (!failureEmitted && error != null && isIosVlcFallbackError(error.domain, error.code) &&
+            startVlc(openTicket, positionMillis.coerceAtLeast(0L))) return
         failureEmitted = true
         isLoadingItem = false
         isBuffering = false
@@ -564,6 +697,7 @@ internal class IosPlaybackBackend(
     }
 
     private fun updateBufferingState() {
+        if (vlc != null) return
         val item = currentItem
         isBuffering = when {
             item == null -> false
@@ -593,7 +727,7 @@ internal class IosPlaybackBackend(
             videoAspect = null
             return
         }
-        videoAspect = if (currentRotationDegrees % 180 != 0) 1f / base else base
+        videoAspect = if (!usingVlc && currentRotationDegrees % 180 != 0) 1f / base else base
     }
 
     private fun loadedRangeEndSeconds(item: AVPlayerItem): Double? {
@@ -609,6 +743,7 @@ internal class IosPlaybackBackend(
     }
 
     private fun applyPlaybackRate() {
+        vlc?.let { it.speed(currentSpeed); it.play(); return }
         lastPlayCommandMark = TimeSource.Monotonic.markNow()
         if (currentSpeed == 1f) {
             player.play()
@@ -623,6 +758,7 @@ internal class IosPlaybackBackend(
             desiredPlaying = true
             isPlaying = true
             IosHostBridge.configurePlaybackAudioSession(TAG)
+            vlc?.let { if (vlcDeadline == null) it.play(); return@onMain }
             if (readyEmitted && !isSeeking) {
                 applyPlaybackRate()
             }
@@ -636,6 +772,7 @@ internal class IosPlaybackBackend(
             desiredPlaying = false
             isPlaying = false
             lastPlayCommandMark = null
+            vlc?.let { if (vlcDeadline == null) it.pause(); return@onMain }
             player.pause()
             updateBufferingState()
         }
@@ -645,6 +782,18 @@ internal class IosPlaybackBackend(
         val clamped = positionMillis.coerceAtLeast(0L)
         onMain {
             if (released) return@onMain
+            vlc?.let { engine ->
+                if (!engine.seekable && readyEmitted) return@onMain
+                this.positionMillis = clamped
+                vlcSeek = IosVlcSeek(clamped, engine.positionMs.takeIf { engine.state == "paused" })
+                vlcDeadline = TimeSource.Monotonic.markNow()
+                isSeeking = true
+                isBuffering = true
+                feedback.invalidate()
+                engine.volume(0f)
+                if (engine.state == "paused") engine.play()
+                return@onMain
+            }
             this.positionMillis = clamped
             val item = currentItem ?: return@onMain
             if (!readyEmitted) {
@@ -678,6 +827,7 @@ internal class IosPlaybackBackend(
         onMain {
             if (released) return@onMain
             currentSpeed = clamped
+            vlc?.let { it.speed(clamped); return@onMain }
             if (desiredPlaying && readyEmitted && !isSeeking) {
                 player.rate = clamped
             }
@@ -710,6 +860,7 @@ internal class IosPlaybackBackend(
         onMain {
             if (released) return@onMain
             currentVolume = clamped
+            vlc?.let { if (vlcDeadline == null) it.volume(clamped); return@onMain }
             player.volume = clamped
             player.muted = clamped <= 0f
         }
@@ -752,6 +903,13 @@ internal class IosPlaybackBackend(
     private fun detachCurrentItemLocked() {
         pollJob?.cancel()
         pollJob = null
+        vlc?.close()
+        vlc = null
+        vlcSurface = null
+        vlcTarget = null
+        triedVlc = false
+        vlcSeek = null
+        vlcDeadline = null
         val center = NSNotificationCenter.defaultCenter
         itemObservers.forEach { center.removeObserver(it) }
         itemObservers.clear()
@@ -821,11 +979,18 @@ internal fun IosVideoSurface(
 ) {
     val gravity = backend.currentVideoGravity()
     val rotationDegrees = backend.rotationDegrees
+    val vlcSurface = backend.vlcSurface
     UIKitView(
         factory = { IosVideoSurfaceHostView(backend.playerLayer, gravity, rotationDegrees) },
         modifier = modifier,
-        update = { view -> view.sync(backend.playerLayer, gravity, rotationDegrees) },
-        onRelease = { view -> view.detachLayer(backend.playerLayer) },
+        update = { view ->
+            view.sync(backend.playerLayer, gravity, rotationDegrees)
+            view.syncVlcSurface(vlcSurface)
+        },
+        onRelease = { view ->
+            view.syncVlcSurface(null)
+            view.detachLayer(backend.playerLayer)
+        },
         properties = UIKitInteropProperties(
             isInteractive = false,
             isNativeAccessibilityEnabled = false,
@@ -847,8 +1012,20 @@ private class IosVideoSurfaceHostView(
         attachLayer(hostedLayer, initialGravity)
     }
 
+    private var hostedVlcSurface: UIView? = null
+
+    fun syncVlcSurface(surface: UIView?) {
+        if (hostedVlcSurface !== surface) {
+            hostedVlcSurface?.removeFromSuperview()
+            hostedVlcSurface = surface
+            surface?.let { addSubview(it) }
+        }
+        surface?.setFrame(bounds)
+    }
+
     override fun layoutSubviews() {
         super.layoutSubviews()
+        hostedVlcSurface?.setFrame(bounds)
         applyLayerGeometry()
     }
 

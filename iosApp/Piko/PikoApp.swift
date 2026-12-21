@@ -25,6 +25,7 @@ struct PikoApp: App {
 
     init() {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
+        IosVlcBridge.shared.registerFactory(factory: PikoVlcFactory())
     }
 
     var body: some Scene {
@@ -110,6 +111,9 @@ private final class PikoContainerViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+        #if DEBUG && targetEnvironment(simulator)
+        VlcBackendSimulatorCheck.start(in: view)
+        #endif
     }
 
     deinit {

@@ -108,12 +108,19 @@ jobs:
             -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
             --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
 
+      - name: Cache MobileVLCKit SDK
+        uses: actions/cache@v5
+        with:
+          path: iosApp/build/mobilevlckit-3.7.3
+          key: mobilevlckit-3.7.3-${{ hashFiles('scripts/prepare_mobile_vlc.py') }}
+
       - name: Build iOS 15 host
         shell: bash
         run: |
           set -euo pipefail
           command -v xcodegen >/dev/null || brew install xcodegen
           cd iosApp
+          python3 ../scripts/prepare_mobile_vlc.py build/mobilevlckit-3.7.3
           xcodegen generate
           # 模拟器不能传 CODE_SIGNING_ALLOWED=NO：那会跳过 ProcessProductPackaging，导致二进制缺少
           # __TEXT,__entitlements 段而在启动读 Keychain 时报 OSStatus=-34018；也不能事后用 codesign
@@ -195,6 +202,32 @@ jobs:
           ! grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log"
           xcrun simctl io "$PIKO_SIMULATOR_ID" screenshot "$RUNNER_TEMP/piko-sim-screen.png" || true
 
+      - name: Verify VLC local and loopback playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SIMCTL_CHILD_PIKO_VLC_SMOKE=1
+          xcrun simctl launch --terminate-running-process \
+            --stdout="$RUNNER_TEMP/piko-vlc-smoke.log" \
+            --stderr="$RUNNER_TEMP/piko-vlc-smoke-stderr.log" \
+            "$PIKO_SIMULATOR_ID" dev.piko.pikpak.ios
+          for check in $(seq 1 150); do
+            if grep -q 'PIKO_VLC_SMOKE_FAIL:' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 1
+            fi
+            if grep -q 'PIKO_VLC_SMOKE_PASS' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: local' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: proxy' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/piko-vlc-smoke.log" || true
+          cat "$RUNNER_TEMP/piko-vlc-smoke-stderr.log" || true
+          exit 1
+
       - name: Collect simulator diagnostics
         if: failure()
         shell: bash
@@ -240,6 +273,7 @@ jobs:
             ${{ runner.temp }}/piko-ios-build.log
             ${{ runner.temp }}/piko-ios-deployment.txt
             ${{ runner.temp }}/piko-sim-*.log
+            ${{ runner.temp }}/piko-vlc-smoke*.log
             ${{ runner.temp }}/piko-sim-screen.png
             ${{ runner.temp }}/piko-sim-diag/**
           if-no-files-found: ignore
