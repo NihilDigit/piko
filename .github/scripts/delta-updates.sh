@@ -56,9 +56,42 @@ else
     } | awk 'NF && !seen[$0]++')
 fi
 
+extract_zip() {
+    local archive=$1 dest=$2
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$dest"
+    elif command -v 7z >/dev/null 2>&1; then
+        7z x -y -bd "-o$dest" "$archive" >/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "$archive" "$dest"
+    else
+        python -m zipfile -e "$archive" "$dest"
+    fi
+}
+
+create_stored_zip() {
+    local out_zip=$1 src_dir=$2
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$src_dir" && zip -q -r -D -0 "$out_zip" .)
+    else
+        local py=python3
+        command -v python3 >/dev/null 2>&1 || py=python
+        "$py" - "$out_zip" "$src_dir" <<'PY'
+import os, sys, zipfile
+out_zip, src_dir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+    for root, _, files in os.walk(src_dir):
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
+            zf.write(full, rel)
+PY
+    fi
+}
+
 for arch in $arches; do
     mkdir -p "$work/new-$arch"
-    unzip -q "$dist/piko-windows-$arch-$version-app.zip" -d "$work/new-$arch"
+    extract_zip "$dist/piko-windows-$arch-$version-app.zip" "$work/new-$arch"
 done
 
 # 旧版里与 $1 对应的文件，相对 $2 目录；没有则输出空。
@@ -100,7 +133,7 @@ delta() {
         echo "v$base 的客户端不会用差分，跳过"
         return 0
     fi
-    unzip -q "$dir/$prefix-$base-app.zip" -d "$dir/old"
+    extract_zip "$dir/$prefix-$base-app.zip" "$dir/old"
     (cd "$new" && find . -type f -printf '%P\n') | while read -r file; do
         mkdir -p "$(dirname "$dir/out/$file")"
         local from
@@ -116,10 +149,10 @@ delta() {
         fi
     done
     # 已是 zstd，不再压缩；-D 不写目录条目
-    (cd "$dir/out" && zip -q -r -D -0 "$out" .)
+    create_stored_zip "$out" "$dir/out"
     echo "v$base -> v$version ($arch): $(stat -c %s "$out") 字节"
 }
-export -f delta base_of retry
+export -f delta base_of retry extract_zip create_stored_zip
 export version dist out_dir work
 
 # 每份差分里 AOT 缓存那一个文件就要压约一分钟，按核数并行

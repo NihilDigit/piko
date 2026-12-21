@@ -4,8 +4,6 @@ package dev.piko.shared.media.player
 
 import dev.piko.data.auth.AppLanguage
 import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.allocArray
-import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.CoreFoundation.CFRangeMake
@@ -14,7 +12,6 @@ import platform.CoreFoundation.CFStringCreateWithBytes
 import platform.CoreFoundation.CFStringEncoding
 import platform.CoreFoundation.CFStringGetCharacters
 import platform.CoreFoundation.CFStringGetLength
-import platform.CoreFoundation.UniCharVar
 import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreFoundation.kCFStringEncodingBig5
 import platform.CoreFoundation.kCFStringEncodingDOSJapanese
@@ -101,12 +98,11 @@ object IosSubtitleTextTranscoder : SubtitleTextTranscoder {
         return try {
             val length = CFStringGetLength(cfStr).toInt()
             if (length <= 0) return ""
-            memScoped {
-                val buffer = allocArray<UniCharVar>(length)
-                CFStringGetCharacters(cfStr, CFRangeMake(0, length.toLong()), buffer)
-                val chars = CharArray(length) { idx -> buffer[idx].toInt().toChar() }
-                chars.concatToString()
+            val buffer = UShortArray(length)
+            buffer.usePinned { pinned ->
+                CFStringGetCharacters(cfStr, CFRangeMake(0, length.toLong()), pinned.addressOf(0))
             }
+            CharArray(length) { idx -> buffer[idx].toInt().toChar() }.concatToString()
         } finally {
             CFRelease(cfStr)
         }
