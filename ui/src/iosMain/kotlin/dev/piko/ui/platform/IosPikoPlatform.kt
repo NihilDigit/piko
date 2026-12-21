@@ -664,7 +664,12 @@ class IosPikoPlatform(
         val trimmed = fontName.trim()
         if (trimmed.isEmpty()) return null
         val exists = runCatching {
-            org.jetbrains.skia.FontMgr.default.matchFamily(trimmed).use { it.count() > 0 }
+            val styleSet = org.jetbrains.skia.FontMgr.default.matchFamily(trimmed)
+            try {
+                styleSet.count() > 0
+            } finally {
+                styleSet.close()
+            }
         }.getOrDefault(false)
         if (!exists) return null
         return androidx.compose.ui.text.font.FontFamily(
