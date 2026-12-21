@@ -47,13 +47,16 @@ import dev.piko.shared.presentation.VaultEntryCommands
 import dev.piko.shared.presentation.localizedName
 import io.github.nihildigit.pikpak.DriveEvent
 import io.github.nihildigit.pikpak.FileStat
+import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -107,9 +110,10 @@ class DriveScreenState(
     class ArchivePasswordRequest(val archiveName: String, val incorrect: Boolean)
 
     private val browserAccount = driveRepo.currentAccount
-    private val browserGeneration = driveRepo.accountGeneration
+    @Volatile
+    private var accountLeft = false
     private val canAcceptAction: Boolean
-        get() = scope.isActive && driveRepo.currentAccount == browserAccount && driveRepo.accountGeneration == browserGeneration
+        get() = scope.isActive && !accountLeft && driveRepo.currentAccount == browserAccount
     val acceptsActions: Boolean get() = canAcceptAction
 
     val fileActions = FileCommands(driveRepo, fileWriteSession, browserAccount, folderVault, receiving) { canAcceptAction }
@@ -181,6 +185,12 @@ class DriveScreenState(
     )
 
     init {
+        // 不绑定 FolderIndexCoordinator 的异步 accountGeneration，避免首次登录建库在首帧之后递增代次导致网盘页永久拒收加载与操作；
+        // 改为订阅 accountChanges 防止退出后重新登录同一账号（ABA）时旧会话继续生效。
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driveRepo.accountChanges.first { it != browserAccount }
+            accountLeft = true
+        }
         scope.launch {
             navigation.folderStackFlow.collect { stack ->
                 val id = stack.lastOrNull()?.id.orEmpty()
