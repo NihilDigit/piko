@@ -110,6 +110,7 @@ internal fun PlayerSheetsOverlay(
     videoDurationMillis: Long = 0L,
     onMountOnlineSubtitle: ((forFileId: String, name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
+    supportsVideoSubtitleStyle: Boolean = true,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
     playbackStats: (() -> List<PlaybackStatsSection>)?,
@@ -133,6 +134,7 @@ internal fun PlayerSheetsOverlay(
     playheadMillisProvider: () -> Long = { 0L },
     onLoadCalibrationCues: () -> Unit = {},
     onRewind5sForCalibration: () -> Unit = {},
+    capturedCalibrationPlayheadMs: Long? = null,
     onAlignSubtitleToCue: (SubtitleCueItem) -> Unit = {},
     onAddSubtitleCalibrationAnchor: () -> Unit = {},
     onRemoveSubtitleCalibrationAnchor: (Int) -> Unit = {},
@@ -213,6 +215,7 @@ internal fun PlayerSheetsOverlay(
                 onSubtitleDelayChange = onSubtitleDelayChange,
                 onOpenOnlineSubtitles = onMountOnlineSubtitle?.let { { onOpenSheet(PlayerSheet.OnlineSubtitles) } },
                 onOpenSubtitleStyle = onSubtitleStyleChange?.let { { onOpenSheet(PlayerSheet.SubtitleStyle) } },
+                supportsVideoSubtitleStyle = supportsVideoSubtitleStyle,
                 originalSubtitleHints = originalSubtitleHints,
                 onSwitchToOriginalQuality = if (originalSubtitleHints.isNotEmpty() && ORIGINAL_QUALITY in qualityOptions) {
                     {
@@ -278,12 +281,16 @@ internal fun PlayerSheetsOverlay(
                     onPreview = onSubtitleStylePreview ?: onCommit,
                     onCommit = onCommit,
                     selectedSubtitleTrack = selectedSubtitleTrack,
+                    hasAnySubtitleTracks = subtitleTracks.isNotEmpty(),
+                    aiSubtitlesEnabled = aiSubtitleState.on,
+                    supportsVideoSubtitleStyle = supportsVideoSubtitleStyle,
                 )
             }
             PlayerSheet.SubtitleCalibration -> SubtitleCalibrationPanel(
                 session = calibrationSession,
                 isLandscape = isLandscape,
-                playheadMs = playheadMillisProvider(),
+                playheadMillisProvider = playheadMillisProvider,
+                capturedPlayheadMs = capturedCalibrationPlayheadMs,
                 cues = calibrationCues,
                 isLoadingCues = isLoadingCalibrationCues,
                 referenceOptions = availableReferenceSubtitles,

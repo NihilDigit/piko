@@ -34,9 +34,17 @@ import dev.piko.ui.screens.clips.BackdropBlurKernel
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Data
 import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.ImageInfo
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.platform.Typeface as ComposeDesktopTypeface
+import dev.piko.shared.PikoHome
+import dev.piko.shared.media.player.ImportedSubtitleFontStore
+import dev.piko.shared.media.player.OpenTypeFontParser
+import dev.piko.ui.platform.ExportFileResult
+import dev.piko.ui.platform.ImportedSubtitleFontInfo
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.piko.desktop.media.PreviewFrameDecoder
@@ -168,10 +176,31 @@ class DesktopPikoPlatform(
             return if (picked == null) FontFamily.Default else FontFamily(picked)
         }
 
+    private val importedFontFamilyCache = ConcurrentHashMap<String, FontFamily>()
+    private val _subtitleFontsVersion = MutableStateFlow(0L)
+    override val subtitleFontsVersion: StateFlow<Long> = _subtitleFontsVersion.asStateFlow()
+
     @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
     override fun resolveSubtitleFontFamily(fontName: String): FontFamily? {
         val trimmed = fontName.trim()
         if (trimmed.isEmpty()) return null
+        DesktopSubtitleFontStore.findEntryByFamily(trimmed)?.let { entry ->
+            val file = entry.file
+            val cacheKey = "${file.absolutePath}:${entry.ttcIndex}:${file.lastModified()}"
+            importedFontFamilyCache[cacheKey]?.let { return it }
+            // 从内存字节构造 Skia Typeface，读完即释放文件句柄，避免 Windows DirectWrite 映射锁住文件导致无法删除或覆盖重导
+            val loaded = runCatching {
+                val bytes = file.readBytes()
+                val skiaTypeface = Data.makeFromBytes(bytes).use { data ->
+                    FontMgr.default.makeFromData(data, entry.ttcIndex)
+                } ?: return@runCatching null
+                FontFamily(ComposeDesktopTypeface(skiaTypeface))
+            }.getOrNull()
+            if (loaded != null) {
+                importedFontFamilyCache[cacheKey] = loaded
+                return loaded
+            }
+        }
         val exists = runCatching {
             FontMgr.default.matchFamily(trimmed).use { it.count() > 0 }
         }.getOrDefault(false)
@@ -220,23 +249,32 @@ class DesktopPikoPlatform(
         }
     }
 
-    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean {
+    override suspend fun exportSubtitleFile(
+        fileName: String,
+        bytes: ByteArray,
+        suggestedDir: String?,
+    ): ExportFileResult {
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "subtitle.srt" }
         val owner = activeWindow()
         val initialDir = suggestedDir?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: settings.downloadDirectory
-        val ext = fileName.substringAfterLast('.', "srt").lowercase().ifBlank { "srt" }
+        val ext = safeName.substringAfterLast('.', "srt").lowercase().ifBlank { "srt" }
         val title = tr("导出字幕", "Export subtitle", "字幕をエクスポート", "자막 내보내기", "匯出字幕")
         val filterName = tr("字幕文件", "Subtitle files", "字幕ファイル", "자막 파일", "字幕檔案")
         val target = when (
-            val picked = SaveFilePicker.pickSaveFile(owner, initialDir, fileName, title, filterName, "*.$ext")
+            val picked = SaveFilePicker.pickSaveFile(owner, initialDir, safeName, title, filterName, "*.$ext")
         ) {
             is FolderPickResult.Picked -> picked.folder
-            FolderPickResult.Cancelled -> return true
-            FolderPickResult.Unavailable -> AwtDialogs.chooseSaveFile(owner, title, initialDir, fileName) ?: return true
+            FolderPickResult.Cancelled -> return ExportFileResult.Cancelled
+            FolderPickResult.Unavailable -> AwtDialogs.chooseSaveFile(owner, title, initialDir, safeName)
+                ?: return ExportFileResult.Cancelled
         }
         return withContext(Dispatchers.IO) {
             runCatching { target.writeBytes(bytes) }
                 .onFailure { PikoLog.w("Platform", "Failed to write exported subtitle file (ext=$ext)", it) }
-                .isSuccess
+                .fold(
+                    onSuccess = { ExportFileResult.Saved },
+                    onFailure = { ExportFileResult.Failed },
+                )
         }
     }
 
@@ -305,6 +343,55 @@ class DesktopPikoPlatform(
             cachedSubtitleFonts = discovered
             discovered
         }
+    }
+
+    override val canImportSubtitleFont: Boolean = true
+
+    override suspend fun listImportedSubtitleFonts(): List<ImportedSubtitleFontInfo> = withContext(Dispatchers.IO) {
+        DesktopSubtitleFontStore.listFonts().map { ImportedSubtitleFontInfo(it.familyName, it.fileName) }
+    }
+
+    @Composable
+    override fun rememberSubtitleFontImportLauncher(
+        onImported: (Result<ImportedSubtitleFontInfo>) -> Unit,
+    ): () -> Unit {
+        val scope = rememberCoroutineScope()
+        val latestOnImported by rememberUpdatedState(onImported)
+        return remember(scope) {
+            {
+                val owner = activeWindow()
+                scope.launch {
+                    val title = tr("导入字体文件", "Import font file", "フォントファイルを読み込む", "글꼴 파일 가져오기", "匯入字型檔案")
+                    val picked = AwtDialogs.chooseFiles(
+                        owner = owner,
+                        title = title,
+                        multiple = false,
+                        pattern = "*.ttf;*.otf;*.ttc",
+                        filter = { name ->
+                            OpenTypeFontParser.isSupportedFontExtension(name.substringAfterLast('.', ""))
+                        },
+                    ).firstOrNull() ?: return@launch
+                    val result = withContext(Dispatchers.IO) {
+                        DesktopSubtitleFontStore.importFromFile(picked)
+                            .map { ImportedSubtitleFontInfo(it.familyName, it.fileName) }
+                    }
+                    if (result.isSuccess) {
+                        importedFontFamilyCache.clear()
+                        _subtitleFontsVersion.value++
+                    }
+                    latestOnImported(result)
+                }
+            }
+        }
+    }
+
+    override suspend fun deleteImportedSubtitleFont(familyName: String): Boolean = withContext(Dispatchers.IO) {
+        val removed = DesktopSubtitleFontStore.deleteByFamily(familyName)
+        if (removed) {
+            importedFontFamilyCache.clear()
+            _subtitleFontsVersion.value++
+        }
+        removed
     }
 
     override fun blurCoilBitmap(input: Bitmap, radiusPx: Int): Bitmap? {
@@ -726,6 +813,10 @@ private val DESKTOP_EXCLUDED_SUBTITLE_FONTS = setOf(
     "apple color emoji",
     "noto color emoji",
 )
+
+internal val DesktopSubtitleFontStore: ImportedSubtitleFontStore by lazy {
+    ImportedSubtitleFontStore(PikoHome.root.resolve("subtitle-fonts").toFile())
+}
 
 private fun discoverDesktopSubtitleFonts(): List<String> {
     val fontMgr = FontMgr.default

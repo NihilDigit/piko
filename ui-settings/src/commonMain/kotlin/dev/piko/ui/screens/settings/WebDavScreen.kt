@@ -5,7 +5,11 @@ import dev.piko.ui.i18n.stringResource
 
 import dev.piko.shared.i18n.tr
 
+import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.ObserveMessages
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.TransientKeyFlag
+import dev.piko.ui.components.rememberTransientKeyFlag
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -88,7 +93,8 @@ fun WebDavScreen(
     val services = LocalPikoServices.current
     val platform = LocalPikoPlatform.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarHostState = LocalRootSnackbar.current
+    val copied = rememberTransientKeyFlag<String>()
     val state = remember { WebDavState(services.clientManager, scope) }
 
     LaunchedEffect(state) {
@@ -103,9 +109,9 @@ fun WebDavScreen(
     var confirmRenew by remember { mutableStateOf<WebDavClient?>(null) }
     var confirmDelete by remember { mutableStateOf<WebDavClient?>(null) }
 
-    fun copy(label: String, text: String) {
+    fun copy(key: String, label: String, text: String) {
         platform.copyToClipboard(label, text)
-        scope.launch { snackbarHostState.showSnackbar(tr("已复制$label", "Copied $label", "$label をコピーしました", "$label 복사 완료", "已複製$label"), withDismissAction = true) }
+        copied.trigger(key)
     }
 
     val framed = LocalFramed.current
@@ -114,7 +120,7 @@ fun WebDavScreen(
 
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(snackbarHostState) },
         island = IslandPage(header = {
             // 设置的下一级，侧边栏上亮的仍是设置，回到设置只能经这里
             TooltipIconButton(Icons.AutoMirrored.Outlined.ArrowBack, tr("返回", "Back", "戻る", "뒤로", "返回"), onBackClick)
@@ -164,8 +170,18 @@ fun WebDavScreen(
                         onCheckedChange = state::setEnabled,
                         enabled = !state.isToggling,
                     )
-                    AddressRow(tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"), WebDav.ENDPOINT, onCopy = { copy(tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"), WebDav.ENDPOINT) })
-                    AddressRow(tr("备用地址", "Alternative address", "代替アドレス", "대체 주소", "備用位址"), WebDav.ALTERNATIVE_ENDPOINT, onCopy = { copy(tr("备用地址", "Alternative address", "代替アドレス", "대체 주소", "備用位址"), WebDav.ALTERNATIVE_ENDPOINT) })
+                    AddressRow(
+                        title = tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"),
+                        url = WebDav.ENDPOINT,
+                        copied = copied.isActive("endpoint"),
+                        onCopy = { copy("endpoint", tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"), WebDav.ENDPOINT) },
+                    )
+                    AddressRow(
+                        title = tr("备用地址", "Alternative address", "代替アドレス", "대체 주소", "備用位址"),
+                        url = WebDav.ALTERNATIVE_ENDPOINT,
+                        copied = copied.isActive("alt-endpoint"),
+                        onCopy = { copy("alt-endpoint", tr("备用地址", "Alternative address", "代替アドレス", "대체 주소", "備用位址"), WebDav.ALTERNATIVE_ENDPOINT) },
+                    )
                 }
                 SettingsGroup(tr("应用", "Apps", "アプリ", "앱", "應用程式")) {
                     val clients = state.webDavClients
@@ -181,6 +197,7 @@ fun WebDavScreen(
                         WebDavClientCard(
                             client = client,
                             busy = client.id in state.busyIds,
+                            copied = copied,
                             onCopy = ::copy,
                             onEdit = { editing = client },
                             onRenew = { confirmRenew = client },
@@ -253,6 +270,7 @@ fun WebDavScreen(
     state.issued?.let { issued ->
         IssuedCredentialsDialog(
             issued = issued,
+            copied = copied,
             onCopy = ::copy,
             onDismiss = state::dismissIssued,
         )
@@ -260,13 +278,19 @@ fun WebDavScreen(
 }
 
 @Composable
-private fun AddressRow(title: String, url: String, onCopy: () -> Unit) {
+private fun AddressRow(title: String, url: String, copied: Boolean, onCopy: () -> Unit) {
     SettingsRow(
         title = title,
         icon = Icons.Outlined.Link,
         supporting = url,
         onClick = onCopy,
-        trailing = { Icon(Icons.Outlined.ContentCopy, contentDescription = tr("复制", "Copy", "コピー", "복사", "複製")) },
+        trailing = {
+            Icon(
+                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                contentDescription = if (copied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制", "Copy", "コピー", "복사", "複製"),
+                tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
     )
 }
 
@@ -278,13 +302,16 @@ private fun AddressRow(title: String, url: String, onCopy: () -> Unit) {
 private fun WebDavClientCard(
     client: WebDavClient,
     busy: Boolean,
-    onCopy: (label: String, text: String) -> Unit,
+    copied: TransientKeyFlag<String>,
+    onCopy: (key: String, label: String, text: String) -> Unit,
     onEdit: () -> Unit,
     onRenew: () -> Unit,
     onDelete: () -> Unit,
 ) {
     // 按 ID 记，换了密码仍保持显示；账号切换后列表整份换掉，ID 对不上自然遮回去
     var revealed by remember(client.id) { mutableStateOf(false) }
+    val userKey = "user:${client.id}"
+    val passKey = "pass:${client.id}"
     SettingsCard {
         Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -300,15 +327,27 @@ private fun WebDavClientCard(
                 TooltipIconButton(Icons.Outlined.Delete, tr("删除", "Delete", "削除", "삭제", "刪除"), onDelete, enabled = !busy, tint = MaterialTheme.colorScheme.error)
             }
             CredentialLine(tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) {
-                TooltipIconButton(Icons.Outlined.ContentCopy, tr("复制用户名", "Copy username", "ユーザー名をコピー", "사용자 이름 복사", "複製使用者名稱"), { onCopy(tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) })
+                val userCopied = copied.isActive(userKey)
+                TooltipIconButton(
+                    icon = if (userCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    label = if (userCopied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制用户名", "Copy username", "ユーザー名をコピー", "사용자 이름 복사", "複製使用者名稱"),
+                    onClick = { onCopy(userKey, tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) },
+                    tint = if (userCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             CredentialLine(tr("密码", "Password", "パスワード", "비밀번호", "密碼"), if (revealed) client.password else PasswordMask) {
+                val passCopied = copied.isActive(passKey)
                 TooltipIconButton(
                     if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                     if (revealed) tr("隐藏密码", "Hide password", "パスワードを隠す", "비밀번호 숨기기", "隱藏密碼") else tr("显示密码", "Show password", "パスワードを表示", "비밀번호 표시", "顯示密碼"),
                     { revealed = !revealed },
                 )
-                TooltipIconButton(Icons.Outlined.ContentCopy, tr("复制密码", "Copy password", "パスワードをコピー", "비밀번호 복사", "複製密碼"), { onCopy(tr("密码", "Password", "パスワード", "비밀번호", "密碼"), client.password) })
+                TooltipIconButton(
+                    icon = if (passCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    label = if (passCopied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制密码", "Copy password", "パスワードをコピー", "비밀번호 복사", "複製密碼"),
+                    onClick = { onCopy(passKey, tr("密码", "Password", "パスワード", "비밀번호", "密碼"), client.password) },
+                    tint = if (passCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -368,7 +407,8 @@ private fun WebDavClientDialog(
 @Composable
 private fun IssuedCredentialsDialog(
     issued: WebDavState.IssuedCredentials,
-    onCopy: (label: String, text: String) -> Unit,
+    copied: TransientKeyFlag<String>,
+    onCopy: (key: String, label: String, text: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val client = issued.client
@@ -379,13 +419,31 @@ private fun IssuedCredentialsDialog(
         text = {
             Column {
                 CredentialLine(tr("地址", "Address", "アドレス", "주소", "位址"), WebDav.ENDPOINT) {
-                    TooltipIconButton(Icons.Outlined.ContentCopy, tr("复制地址", "Copy address", "アドレスをコピー", "주소 복사", "複製位址"), { onCopy(tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"), WebDav.ENDPOINT) })
+                    val isCopied = copied.isActive("issued-url")
+                    TooltipIconButton(
+                        icon = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        label = if (isCopied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制地址", "Copy address", "アドレスをコピー", "주소 복사", "複製位址"),
+                        onClick = { onCopy("issued-url", tr("服务器地址", "Server address", "サーバーアドレス", "서버 주소", "伺服器位址"), WebDav.ENDPOINT) },
+                        tint = if (isCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 CredentialLine(tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) {
-                    TooltipIconButton(Icons.Outlined.ContentCopy, tr("复制用户名", "Copy username", "ユーザー名をコピー", "사용자 이름 복사", "複製使用者名稱"), { onCopy(tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) })
+                    val isCopied = copied.isActive("issued-user")
+                    TooltipIconButton(
+                        icon = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        label = if (isCopied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制用户名", "Copy username", "ユーザー名をコピー", "사용자 이름 복사", "複製使用者名稱"),
+                        onClick = { onCopy("issued-user", tr("用户名", "Username", "ユーザー名", "사용자 이름", "使用者名稱"), client.username) },
+                        tint = if (isCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 CredentialLine(tr("密码", "Password", "パスワード", "비밀번호", "密碼"), client.password) {
-                    TooltipIconButton(Icons.Outlined.ContentCopy, tr("复制密码", "Copy password", "パスワードをコピー", "비밀번호 복사", "複製密碼"), { onCopy(tr("密码", "Password", "パスワード", "비밀번호", "密碼"), client.password) })
+                    val isCopied = copied.isActive("issued-pass")
+                    TooltipIconButton(
+                        icon = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        label = if (isCopied) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制密码", "Copy password", "パスワードをコピー", "비밀번호 복사", "複製密碼"),
+                        onClick = { onCopy("issued-pass", tr("密码", "Password", "パスワード", "비밀번호", "密碼"), client.password) },
+                        tint = if (isCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(

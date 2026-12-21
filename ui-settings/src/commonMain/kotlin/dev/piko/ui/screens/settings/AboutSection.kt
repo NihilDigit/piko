@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.History
@@ -39,6 +40,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.CompactProgressIndicator
+import dev.piko.ui.components.rememberTransientFlag
+import dev.piko.ui.components.showError
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -158,34 +162,50 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
                 onCheckedChange = { scope.launch { sessionManager.setAutoCheckUpdates(it) } },
             )
         }
-        SettingsNavigationRow(
+        var exportingLogs by remember { mutableStateOf(false) }
+        SettingsRow(
             icon = Icons.Outlined.BugReport,
             title = tr("导出日志", "Export logs", "ログをエクスポート", "로그 내보내기", "匯出日誌"),
             supporting = tr("反馈问题时附上，不含文件名与账号机密", "Attach when reporting issues; file names and account secrets are excluded", "問題報告時に添付してください。ファイル名やアカウントの機密情報は含みません", "문제 보고 시 첨부하세요. 파일 이름 및 계정 비밀 정보는 포함되지 않습니다", "回報問題時附上，不含檔案名稱與帳號機密"),
+            enabled = !exportingLogs,
             onClick = {
+                if (exportingLogs) return@SettingsRow
+                exportingLogs = true
                 scope.launch {
-                    if (!exportLogs(platform)) {
-                        snackbarHostState.showSnackbar(
-                            tr("导出日志失败", "Failed to export logs", "ログのエクスポートに失敗しました", "로그 내보내기에 실패했습니다", "匯出日誌失敗"),
-                            withDismissAction = true,
-                        )
+                    try {
+                        if (!exportLogs(platform)) {
+                            snackbarHostState.showError(
+                                tr("导出日志失败", "Failed to export logs", "ログのエクスポートに失敗しました", "로그 내보내기에 실패했습니다", "匯出日誌失敗"),
+                            )
+                        }
+                    } finally {
+                        exportingLogs = false
                     }
                 }
             },
-            trailingIcon = null,
+            trailing = if (exportingLogs) {
+                { CompactProgressIndicator(size = 18.dp) }
+            } else {
+                null
+            },
         )
         // 全量日志留七天、警告与错误留三十天；这里给的是复现前手动清空一次，导出时就只含本次经过
+        val logsCleared = rememberTransientFlag()
         SettingsNavigationRow(
             icon = Icons.Outlined.History,
             title = tr("清除日志", "Clear logs", "ログを消去", "로그 지우기", "清除日誌"),
-            supporting = tr("日志保留七天，复现问题前可先清空", "Logs are kept for seven days. Clear them before reproducing an issue", "ログは7日間保持されます。問題を再現する前に消去できます", "로그는 7일간 보관됩니다. 문제 재현 전에 지울 수 있습니다", "日誌保留七天，重現問題前可先清空"),
+            supporting = if (logsCleared.active) {
+                stringResource(Res.string.text_logs_cleared)
+            } else {
+                tr("日志保留七天，复现问题前可先清空", "Logs are kept for seven days. Clear them before reproducing an issue", "ログは7日間保持されます。問題を再現する前に消去できます", "로그는 7일간 보관됩니다. 문제 재현 전에 지울 수 있습니다", "日誌保留七天，重現問題前可先清空")
+            },
             onClick = {
                 scope.launch {
                     PikoLog.clear()
-                    snackbarHostState.showSnackbar(getString(Res.string.text_logs_cleared), withDismissAction = true)
+                    logsCleared.trigger()
                 }
             },
-            trailingIcon = null,
+            trailingIcon = if (logsCleared.active) Icons.Outlined.Check else null,
         )
     }
 

@@ -25,7 +25,8 @@ class OnlineSubtitleService(
     private var createdHttp: HttpClient? = null
 
     private val http: HttpClient by lazy {
-        newHttpClient().also { createdHttp = it }
+        val base = newHttpClient().also { createdHttp = it }
+        base.config { followRedirects = false }
     }
 
     private val providerList: List<OnlineSubtitleProvider> by lazy {

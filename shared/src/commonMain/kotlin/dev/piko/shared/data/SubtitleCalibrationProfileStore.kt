@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -66,6 +68,10 @@ class SubtitleCalibrationProfileStore(
     private val scope: CoroutineScope,
     private val saveDelayMillis: Long = 500L,
 ) {
+    private val ioLock = Mutex()
+    @kotlin.concurrent.Volatile
+    private var dirtyVersion = 0L
+
     private data class StoreState(
         val account: String? = null,
         val ready: Boolean = true,
@@ -226,16 +232,20 @@ class SubtitleCalibrationProfileStore(
         state.value = StoreState(account = normalized, ready = cache == null, initialized = true)
         if (cache == null) return
         scope.launch {
-            val raw = runSuspendCatching { cache.read(keyOf(slot)) }
-                .logFailure(TAG, "Failed to read subtitle calibrations (acct=${logAccountSlot(slot)})")
-                .getOrNull()
+            val raw = ioLock.withLock {
+                runSuspendCatching { cache.read(keyOf(slot)) }
+                    .logFailure(TAG, "Failed to read subtitle calibrations (acct=${logAccountSlot(slot)})")
+                    .getOrNull()
+            }
             val stored = raw?.let(::decode)
             val storedProfiles = stored?.profiles.orEmpty().associateBy { ProfileKey(it.videoKey, it.subtitleKey) }
             val storedPreferred = stored?.preferred.orEmpty().associateBy { it.videoKey }
+            var needSaveAfterMerge = false
             state.update { current ->
                 if (current.account != normalized) {
                     current
                 } else {
+                    needSaveAfterMerge = current.profiles.isNotEmpty() || current.preferred.isNotEmpty()
                     val (mergedProfiles, mergedPreferred) = mergeMaps(
                         localProfiles = current.profiles,
                         remoteProfiles = storedProfiles,
@@ -246,6 +256,7 @@ class SubtitleCalibrationProfileStore(
                     current.copy(ready = true, profiles = mergedProfiles, preferred = mergedPreferred)
                 }
             }
+            if (needSaveAfterMerge) scheduleSave()
         }
     }
 
@@ -275,14 +286,20 @@ class SubtitleCalibrationProfileStore(
         val cache = store ?: return
         val expectedOwner = state.value.account
         val slot = slotOf(expectedOwner)
+        dirtyVersion++
         if (pendingSave?.isActive == true) return
         pendingSave = scope.launch {
-            delay(saveDelayMillis)
-            val snapshot = state.value
-            if (snapshot.account == expectedOwner) {
+            while (true) {
+                val targetVersion = dirtyVersion
+                delay(saveDelayMillis)
+                val snapshot = state.value
+                if (snapshot.account != expectedOwner || !snapshot.ready) break
                 val encoded = encode(toSnapshot(snapshot.profiles, snapshot.preferred))
-                runSuspendCatching { cache.write(keyOf(slot), encoded) }
-                    .logFailure(TAG, "Failed to persist subtitle calibrations (acct=${logAccountSlot(slot)})")
+                ioLock.withLock {
+                    runSuspendCatching { cache.write(keyOf(slot), encoded) }
+                        .logFailure(TAG, "Failed to persist subtitle calibrations (acct=${logAccountSlot(slot)})")
+                }
+                if (dirtyVersion == targetVersion) break
             }
         }
     }
@@ -304,11 +321,14 @@ class SubtitleCalibrationProfileStore(
         pending.cancel()
         val cache = store ?: return null
         val snapshot = state.value
+        if (!snapshot.ready) return null
         val slot = slotOf(snapshot.account)
         val encoded = encode(toSnapshot(snapshot.profiles, snapshot.preferred))
         return scope.launch {
-            runSuspendCatching { cache.write(keyOf(slot), encoded) }
-                .logFailure(TAG, "Failed to flush subtitle calibrations (acct=${logAccountSlot(slot)})")
+            ioLock.withLock {
+                runSuspendCatching { cache.write(keyOf(slot), encoded) }
+                    .logFailure(TAG, "Failed to flush subtitle calibrations (acct=${logAccountSlot(slot)})")
+            }
         }
     }
 

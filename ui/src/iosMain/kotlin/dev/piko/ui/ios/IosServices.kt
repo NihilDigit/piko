@@ -42,6 +42,7 @@ fun createIosServices(
     /** Keychain 的 service 名，包名变形，跨版本必须稳定，不然读不回已存的会话。 */
     keychainService: String,
 ): PikoServices {
+    dev.piko.shared.media.player.SubtitleEncoding.install(dev.piko.shared.media.player.IosSubtitleTextTranscoder)
     val preferences = createIosPreferences(directories, "$keychainService.preferences")
     val clientManager = PikoClientManager(createIosSessionStore(keychainService), appScope)
     val clipCache = IosClipCache(SandboxPaths.resolveDirectory(directories.caches, "clip-cache"))

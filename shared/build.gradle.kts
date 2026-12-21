@@ -29,6 +29,11 @@ val enableIosTargets = providers.gradleProperty("piko.enableIos")
     .get()
 val isWindowsArm64 = providers.systemProperty("os.name").map { it.startsWith("Windows", ignoreCase = true) }.get() &&
     providers.systemProperty("os.arch").map { it.equals("aarch64", ignoreCase = true) || it.equals("arm64", ignoreCase = true) }.get()
+val isMacOsX64 = providers.systemProperty("os.name").map { it.startsWith("Mac", ignoreCase = true) }.get() &&
+    (
+        providers.systemProperty("os.arch").map { !it.equals("aarch64", ignoreCase = true) && !it.equals("arm64", ignoreCase = true) }.get() ||
+            providers.gradleProperty("piko.buildSqliteMacX64").map { it.toBoolean() }.getOrElse(false)
+        )
 
 kotlin {
     if (enableAndroid) {
@@ -86,7 +91,7 @@ kotlin {
             implementation(libs.androidx.sqlite.bundled)
         }
         getByName("desktopMain").dependencies {
-            if (isWindowsArm64) {
+            if (isWindowsArm64 || isMacOsX64) {
                 runtimeOnly(project(":sqlite-woa64"))
             }
         }

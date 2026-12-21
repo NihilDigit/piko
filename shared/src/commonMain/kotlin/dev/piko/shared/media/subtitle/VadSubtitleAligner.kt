@@ -46,12 +46,15 @@ class VadSubtitleAligner(
     private val vadFactory: (() -> SileroVad?)?,
     private val openLocalRandomAccess: (suspend (String) -> RandomAccessMediaSource?)? = null,
 ) {
+    private val cacheLock = dev.piko.shared.util.PikoLock()
     private var cachedKey: VadCurveCacheKey? = null
     private val cachedCurves = ArrayList<VadSpeechCurve>(4)
 
     fun clearSessionCache() {
-        cachedKey = null
-        cachedCurves.clear()
+        dev.piko.shared.util.withPikoLock(cacheLock) {
+            cachedKey = null
+            cachedCurves.clear()
+        }
     }
 
     fun hasCachedCurveNear(
@@ -86,9 +89,11 @@ class VadSubtitleAligner(
         }
         val activeMediaId = if (isLocalPlayback || mediaInfo == null || mediaInfo.isOrigin) null else mediaInfo.mediaId
         val key = VadCurveCacheKey(fileId = fileId, mediaId = activeMediaId, audioStreamIndex = audioStreamIndex)
-        if (cachedKey != key) {
-            cachedKey = key
-            cachedCurves.clear()
+        dev.piko.shared.util.withPikoLock(cacheLock) {
+            if (cachedKey != key) {
+                cachedKey = key
+                cachedCurves.clear()
+            }
         }
 
         val curve = findCachedCurve(key, playheadMs)?.also {
@@ -107,8 +112,12 @@ class VadSubtitleAligner(
             onProgress = onProgress,
         ).also { extracted ->
             if (extracted != null) {
-                if (cachedCurves.size >= MAX_CACHED_CURVES) cachedCurves.removeAt(0)
-                cachedCurves += extracted
+                dev.piko.shared.util.withPikoLock(cacheLock) {
+                    if (cachedKey == key) {
+                        if (cachedCurves.size >= MAX_CACHED_CURVES) cachedCurves.removeAt(0)
+                        cachedCurves += extracted
+                    }
+                }
             }
         } ?: return AlignmentResult(
             confidence = AlignmentConfidence.Low,
@@ -136,12 +145,15 @@ class VadSubtitleAligner(
         return result
     }
 
-    private fun findCachedCurve(key: VadCurveCacheKey, playheadMs: Long): VadSpeechCurve? {
-        if (cachedKey != key) return null
-        return cachedCurves.firstOrNull { curve ->
-            playheadMs in (curve.windowStartMs + 5_000L)..(curve.windowEndMs - 5_000L)
+    private fun findCachedCurve(key: VadCurveCacheKey, playheadMs: Long): VadSpeechCurve? =
+        dev.piko.shared.util.withPikoLock(cacheLock) {
+            if (cachedKey != key) return@withPikoLock null
+            cachedCurves.firstOrNull { curve ->
+                val minValid = if (curve.windowStartMs <= 5_000L) curve.windowStartMs else curve.windowStartMs + 5_000L
+                val maxValid = (curve.windowEndMs - 5_000L).coerceAtLeast(minValid)
+                playheadMs in minValid..maxValid || playheadMs in curve.windowStartMs..curve.windowEndMs
+            }
         }
-    }
 
     private suspend fun extractSingleWindowCurve(
         fileId: String,
@@ -302,12 +314,16 @@ class VadSubtitleAligner(
         }
         if (cachedTimeWindows.isEmpty()) return defaultStart
 
-        // Prefer a cached time interval within ±90s of playheadMs that fits the 50s window
-        val near = cachedTimeWindows
-            .filter { abs((it.first + it.last) / 2L - playheadMs) <= CACHE_PICK_RADIUS_MS }
-            .minByOrNull { abs((it.first + it.last) / 2L - playheadMs) }
-            ?: return defaultStart
-        return defaultStart.coerceIn(near.first, (near.last - windowDurationMs).coerceAtLeast(near.first))
+        // 按区间内可容纳的 50s 子窗口距 defaultStart 的最小位移选择（全片连续缓存时位移为 0，直接贴合当前播放点）
+        val bestStart = cachedTimeWindows
+            .map { interval ->
+                val clamped = defaultStart.coerceIn(interval.first, (interval.last - windowDurationMs).coerceAtLeast(interval.first))
+                clamped to abs(clamped - defaultStart)
+            }
+            .filter { (_, shift) -> shift <= CACHE_PICK_RADIUS_MS }
+            .minByOrNull { (_, shift) -> shift }
+            ?.first
+        return bestStart ?: defaultStart
     }
 
     companion object {

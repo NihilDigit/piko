@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -65,20 +67,24 @@ internal fun SubtitleSaveDialog(
     var strategy by remember(isDriveWriteback) {
         mutableStateOf(if (isDriveWriteback) SaveConflictStrategy.ReplaceExisting else SaveConflictStrategy.SaveAsNew)
     }
-    var isProbing by remember { mutableStateOf(false) }
+    var isProbing by remember(initialFileName) { mutableStateOf(initialFileName.trim().isNotEmpty()) }
     var probeResult by remember { mutableStateOf<SaveConflictProbe?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(fileName) {
+    LaunchedEffect(fileName, initialFileName, isDriveWriteback) {
         val trimmed = fileName.trim()
+        probeResult = null
+        probeError = null
+        strategy = if (isDriveWriteback && trimmed == initialFileName.trim()) {
+            SaveConflictStrategy.ReplaceExisting
+        } else {
+            SaveConflictStrategy.SaveAsNew
+        }
         if (trimmed.isEmpty()) {
-            probeResult = null
-            probeError = null
             isProbing = false
             return@LaunchedEffect
         }
         isProbing = true
-        probeError = null
         delay(300L)
         val res = onProbeConflict(trimmed)
         isProbing = false
@@ -122,7 +128,10 @@ internal fun SubtitleSaveDialog(
         title = { Text(title) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
@@ -307,7 +316,7 @@ internal fun SubtitleSaveDialog(
                     } else {
                         tr("保存", "Save", "保存", "저장", "儲存")
                     },
-                    enabled = !isSaving && fileName.isNotBlank(),
+                    enabled = !isSaving && !isProbing && fileName.isNotBlank(),
                     onClick = { onConfirmSave(fileName.trim(), strategy) },
                 )
             }

@@ -160,6 +160,7 @@ internal class PlayerControlsUiState(
     var currentSubtitleTracks: List<MediaTrack> = emptyList()
     var currentSelectedSubtitleId: String? = null
     var currentSubtitleDelayMillis: Long = 0L
+    var currentBakedSubtitleOffsetMillis: Long = 0L
     var currentHasPrevious: Boolean = false
     var currentHasNext: Boolean = false
     var currentHasStats: Boolean = false
@@ -584,17 +585,20 @@ internal class PlayerControlsUiState(
                 if (currentSelectedSubtitleId == null && currentSubtitleDelayMillis == 0L) return false
                 val step = if (shift) 100L else 500L
                 val delta = if (event.key == Key.Z) -step else step
-                val next = clampSubtitleDelayMillis(currentSubtitleDelayMillis + delta)
-                currentSubtitleDelayMillis = next
+                val next = currentSubtitleDelayMillis + delta
+                val clampedNext = clampSubtitleDelayMillis(next)
+                currentSubtitleDelayMillis = clampedNext
                 changeDelay(next)
+                val displayDelta = if (currentBakedSubtitleOffsetMillis != 0L) next else clampedNext
+                val totalOffset = currentBakedSubtitleOffsetMillis + displayDelta
                 val hudText = when {
-                    next == 0L -> tr("字幕偏移：正常同步", "Subtitle timing: 0.0 s", "字幕タイミング：0.0 s", "자막 싱크: 0.0 s", "字幕偏移：正常同步")
-                    next > 0L -> {
-                        val formatted = formatSubtitleDelayDisplay(next)
+                    totalOffset == 0L -> tr("字幕偏移：正常同步", "Subtitle timing: 0.0 s", "字幕タイミング：0.0 s", "자막 싱크: 0.0 s", "字幕偏移：正常同步")
+                    totalOffset > 0L -> {
+                        val formatted = formatSubtitleDelayDisplay(totalOffset)
                         tr("字幕延后 $formatted", "Subtitle delayed $formatted", "字幕遅延 $formatted", "자막 지연 $formatted", "字幕延後 $formatted")
                     }
                     else -> {
-                        val formatted = formatSubtitleDelayDisplay(next)
+                        val formatted = formatSubtitleDelayDisplay(totalOffset)
                         tr("字幕提前 $formatted", "Subtitle earlier $formatted", "字幕早め $formatted", "자막 빠르게 $formatted", "字幕提前 $formatted")
                     }
                 }

@@ -24,6 +24,7 @@ import dev.piko.shared.media.cache.PikoFileCachePool
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.withPikoLock
 import io.github.nihildigit.pikpak.BandwidthLimiter
+import io.github.nihildigit.pikpak.PikPakException
 import io.github.nihildigit.pikpak.StreamRole
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
@@ -74,6 +75,8 @@ internal class DownloadTaskExecutor(
     private var maxParallel: Int = DownloadConcurrencyDefaults.sanitize(preferences.currentSnapshot.maxConcurrentDownloads)
     @kotlin.concurrent.Volatile
     internal var beforeCancellationPublish: (suspend (taskId: String, attemptId: Long) -> Unit)? = null
+    @kotlin.concurrent.Volatile
+    internal var retryBackoffMillis: LongArray = DEFAULT_AUTO_RETRY_BACKOFF_MS
 
     private fun isAttemptCurrent(taskId: String, attemptId: Long): Boolean =
         withPikoLock(attemptLock) { activeAttempts[taskId] == attemptId }
@@ -579,214 +582,273 @@ internal class DownloadTaskExecutor(
             }
             return
         }
-        var lease: PikoFileCachePool.Lease? = null
         val started = TimeSource.Monotonic.markNow()
-        try {
-            if (task.qualityCap > 0 || task.quality != null) task = chooseQuality(task, attemptId)
-            val isLeased = task.leasedSource || LeasedFile.isLeased(task.fileId)
-            val leaseParentId = if (isLeased) {
-                runSuspendCatching { mediaRepository?.leaseFolder?.invoke(client) }
-                    .logFailure(DOWNLOAD_LOG_TAG, "Failed to resolve lease folder for task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")
-                    .getOrNull()
-                    ?: task.parentId.takeIf { isDriveFolderId(it) }.orEmpty()
-            } else {
-                task.parentId
-            }
-            lease = fileCachePool.acquire(
-                client = client,
-                fileId = task.fileId,
-                gcid = task.gcid,
-                size = if (task.mediaId != null) task.fullFileSize else task.totalBytes,
-                name = task.fileName,
-                parentId = leaseParentId,
-                leased = isLeased,
-                retained = true,
-                owner = taskId,
-                mediaId = task.mediaId,
-                streamSize = task.totalBytes,
-            )
-            val entry = lease.entry
-            val importLegacyPrefix = !task.sparseCache && task.mediaId == null && task.downloadedBytes > 0L
-            task = task.copy(
-                account = client.account,
-                sparseCache = true,
-                downloadedBytes = entry.store.heldBytes.value,
-                status = DownloadStatus.DOWNLOADING,
-                errorMessage = null,
-            )
-            if (!updateTaskForAttempt(taskId, attemptId) {
-                    it.copy(
-                        account = client.account,
-                        sparseCache = true,
-                        downloadedBytes = entry.store.heldBytes.value,
-                        status = DownloadStatus.DOWNLOADING,
-                        errorMessage = null,
+        var consecutiveNoProgressRetries = 0
+        var totalAutoRetries = 0
+        while (true) {
+            var lease: PikoFileCachePool.Lease? = null
+            var heldBeforeAttempt = task.downloadedBytes
+            var retryDelayMs: Long? = null
+            try {
+                if (task.qualityCap > 0 || task.quality != null) task = chooseQuality(task, attemptId)
+                val isLeased = task.leasedSource || LeasedFile.isLeased(task.fileId)
+                val leaseParentId = if (isLeased) {
+                    runSuspendCatching { mediaRepository?.leaseFolder?.invoke(client) }
+                        .logFailure(DOWNLOAD_LOG_TAG, "Failed to resolve lease folder for task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")
+                        .getOrNull()
+                        ?: task.parentId.takeIf { isDriveFolderId(it) }.orEmpty()
+                } else {
+                    task.parentId
+                }
+                lease = fileCachePool.acquire(
+                    client = client,
+                    fileId = task.fileId,
+                    gcid = task.gcid,
+                    size = if (task.mediaId != null) task.fullFileSize else task.totalBytes,
+                    name = task.fileName,
+                    parentId = leaseParentId,
+                    leased = isLeased,
+                    retained = true,
+                    owner = taskId,
+                    mediaId = task.mediaId,
+                    streamSize = task.totalBytes,
+                )
+                val entry = lease.entry
+                val importLegacyPrefix = !task.sparseCache && task.mediaId == null && task.downloadedBytes > 0L
+                task = task.copy(
+                    account = client.account,
+                    sparseCache = true,
+                    downloadedBytes = entry.store.heldBytes.value,
+                    status = DownloadStatus.DOWNLOADING,
+                    errorMessage = null,
+                )
+                if (!updateTaskForAttempt(taskId, attemptId) {
+                        it.copy(
+                            account = client.account,
+                            sparseCache = true,
+                            downloadedBytes = entry.store.heldBytes.value,
+                            status = DownloadStatus.DOWNLOADING,
+                            errorMessage = null,
+                        )
+                    }
+                ) {
+                    throw CancellationException("Download attempt superseded")
+                }
+                val taskStorage = store.storageFor(task)
+                if (importLegacyPrefix) {
+                    val legacyPath = taskStorage.locate(task.fileName)?.takeUnless { it.startsWith("content:") }
+                        ?: if (taskStorage.existingLength(task.fileName) > 0L) taskStorage.downloadTarget(task.fileName) else null
+                    if (legacyPath != null) entry.store.importPrefix(legacyPath)
+                }
+                val heldAtStart = entry.store.heldBytes.value
+                heldBeforeAttempt = heldAtStart
+                val logEach = task.batch == null || task.totalBytes >= BATCH_LOG_MIN_BYTES
+                if (logEach && totalAutoRetries == 0) {
+                    PikoLog.d(
+                        DOWNLOAD_LOG_TAG,
+                        "Download started: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, held=$heldAtStart/${task.totalBytes} B" +
+                            (if (isLeased) ", leased=true" else "") +
+                            (limiter.bytesPerSecond?.let { ", limit=${it / 1024} KiB/s" } ?: ""),
                     )
                 }
-            ) {
-                throw CancellationException("Download attempt superseded")
-            }
-            val taskStorage = store.storageFor(task)
-            if (importLegacyPrefix) {
-                val legacyPath = taskStorage.locate(task.fileName)?.takeUnless { it.startsWith("content:") }
-                    ?: if (taskStorage.existingLength(task.fileName) > 0L) taskStorage.downloadTarget(task.fileName) else null
-                if (legacyPath != null) entry.store.importPrefix(legacyPath)
-            }
-            val heldAtStart = entry.store.heldBytes.value
-            val logEach = task.batch == null || task.totalBytes >= BATCH_LOG_MIN_BYTES
-            if (logEach) {
-                PikoLog.d(
-                    DOWNLOAD_LOG_TAG,
-                    "Download started: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, held=$heldAtStart/${task.totalBytes} B" +
-                        (if (isLeased) ", leased=true" else "") +
-                        (limiter.bytesPerSecond?.let { ", limit=${it / 1024} KiB/s" } ?: ""),
-                )
-            }
-            coroutineScope {
-                val networkStarted = TimeSource.Monotonic.markNow()
-                val missingAll = entry.store.missing(entry.handle.contentKey, downloadOrder(task.totalBytes))
-                val download = entry.cache.download(missingAll, StreamRole.BACKGROUND)
-                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-                    if (it != null) download.cancel()
+                coroutineScope {
+                    val networkStarted = TimeSource.Monotonic.markNow()
+                    val missingAll = entry.store.missing(entry.handle.contentKey, downloadOrder(task.totalBytes))
+                    val download = entry.cache.download(missingAll, StreamRole.BACKGROUND)
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                        if (it != null) download.cancel()
+                    }
+                    try {
+                        download.await()
+                    } finally {
+                        cancelHandle?.dispose()
+                        download.cancel()
+                    }
+                    val networkMs = networkStarted.elapsedNow().inWholeMilliseconds
+                    check(entry.store.heldBytes.value == task.totalBytes) {
+                        "Sparse cache still has missing blocks (${entry.store.heldBytes.value}/${task.totalBytes} B)"
+                    }
+                    val exportStarted = TimeSource.Monotonic.markNow()
+                    entry.store.flush()
+                    val target = taskStorage.downloadTarget(task.fileName)
+                    if (task.mediaId == null) entry.store.exportTo(target) else convertTranscode(task, entry.store, target, attemptId)
+                    val destination = taskStorage.commit(task.fileName, target)
+                    val exportMs = exportStarted.elapsedNow().inWholeMilliseconds
+                    val savedBytes = if (task.mediaId == null) task.totalBytes else taskStorage.existingLength(task.fileName)
+                    currentCoroutineContext().ensureActive()
+                    val completedPublished = updateTaskForAttempt(taskId, attemptId) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            totalBytes = savedBytes,
+                            downloadedBytes = savedBytes,
+                            speedBytesPerSec = 0L,
+                            destinationPath = destination,
+                            sparseCache = false,
+                            converting = false,
+                            progressFraction = null,
+                        )
+                    }
+                    if (!completedPublished) {
+                        throw CancellationException("Download attempt superseded")
+                    }
+                    withContext(NonCancellable) {
+                        fileCachePool.complete(lease, taskId)
+                    }
+                    val totalMs = started.elapsedNow().inWholeMilliseconds
+                    val fetchedBytes = (task.totalBytes - heldAtStart).coerceAtLeast(0L)
+                    val netRateSummary = if (fetchedBytes > 0L) "${fetchedBytes * 1000L / networkMs.coerceAtLeast(1L) / 1024L} KiB/s" else "cached"
+                    if (logEach) {
+                        PikoLog.i(
+                            DOWNLOAD_LOG_TAG,
+                            "Download completed: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
+                                "streamBytes=${task.totalBytes}, fetchedBytes=$fetchedBytes, networkMs=$networkMs ($netRateSummary), " +
+                                "exportMs=$exportMs, totalMs=$totalMs" +
+                                (if (totalAutoRetries > 0) ", autoRetries=$totalAutoRetries" else "") +
+                                (task.quality?.let { ", remuxedQuality=$it, savedBytes=$savedBytes" } ?: ""),
+                        )
+                    }
+                    task.batch?.let { batch ->
+                        val members = store.tasks.value.values.filter { it.batch?.id == batch.id }
+                        if (members.all { it.status == DownloadStatus.COMPLETED }) {
+                            PikoLog.i(
+                                DOWNLOAD_LOG_TAG,
+                                "Download batch completed: batch=${batch.id}, ${logFolder(batch.sourceFolderId)}, " +
+                                    "files=${members.size}, totalBytes=${members.sumOf { it.totalBytes }}",
+                            )
+                        }
+                    }
                 }
-                try {
-                    download.await()
-                } finally {
-                    cancelHandle?.dispose()
-                    download.cancel()
+                return
+            } catch (e: CancellationException) {
+                beforeCancellationPublish?.let { hook ->
+                    withContext(NonCancellable) { hook(taskId, attemptId) }
                 }
-                val networkMs = networkStarted.elapsedNow().inWholeMilliseconds
-                check(entry.store.heldBytes.value == task.totalBytes) {
-                    "Sparse cache still has missing blocks (${entry.store.heldBytes.value}/${task.totalBytes} B)"
-                }
-                val exportStarted = TimeSource.Monotonic.markNow()
-                entry.store.flush()
-                val target = taskStorage.downloadTarget(task.fileName)
-                if (task.mediaId == null) entry.store.exportTo(target) else convertTranscode(task, entry.store, target, attemptId)
-                val destination = taskStorage.commit(task.fileName, target)
-                val exportMs = exportStarted.elapsedNow().inWholeMilliseconds
-                val savedBytes = if (task.mediaId == null) task.totalBytes else taskStorage.existingLength(task.fileName)
-                currentCoroutineContext().ensureActive()
-                val completedPublished = updateTaskForAttempt(taskId, attemptId) {
+                val held = lease?.entry?.store?.heldBytes?.value
+                val updatedByAttempt = updateTaskForAttempt(taskId, attemptId) {
                     it.copy(
-                        status = DownloadStatus.COMPLETED,
-                        totalBytes = savedBytes,
-                        downloadedBytes = savedBytes,
+                        status = if (it.status == DownloadStatus.PENDING) it.status else DownloadStatus.PAUSED,
+                        downloadedBytes = held ?: it.downloadedBytes,
                         speedBytesPerSec = 0L,
-                        destinationPath = destination,
-                        sparseCache = false,
                         converting = false,
                         progressFraction = null,
                     )
                 }
-                if (!completedPublished) {
-                    throw CancellationException("Download attempt superseded")
-                }
-                withContext(NonCancellable) {
-                    fileCachePool.complete(lease, taskId)
-                }
-                val totalMs = started.elapsedNow().inWholeMilliseconds
-                val fetchedBytes = (task.totalBytes - heldAtStart).coerceAtLeast(0L)
-                val netRateSummary = if (fetchedBytes > 0L) "${fetchedBytes * 1000L / networkMs.coerceAtLeast(1L) / 1024L} KiB/s" else "cached"
-                if (logEach) {
-                    PikoLog.i(
-                        DOWNLOAD_LOG_TAG,
-                        "Download completed: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
-                            "streamBytes=${task.totalBytes}, fetchedBytes=$fetchedBytes, networkMs=$networkMs ($netRateSummary), " +
-                            "exportMs=$exportMs, totalMs=$totalMs" +
-                            (task.quality?.let { ", remuxedQuality=$it, savedBytes=$savedBytes" } ?: ""),
-                    )
-                }
-                task.batch?.let { batch ->
-                    val members = store.tasks.value.values.filter { it.batch?.id == batch.id }
-                    if (members.all { it.status == DownloadStatus.COMPLETED }) {
-                        PikoLog.i(
-                            DOWNLOAD_LOG_TAG,
-                            "Download batch completed: batch=${batch.id}, ${logFolder(batch.sourceFolderId)}, " +
-                                "files=${members.size}, totalBytes=${members.sumOf { it.totalBytes }}",
-                        )
+                if (!updatedByAttempt && held != null) {
+                    withPikoLock(attemptLock) {
+                        store.updateTask(taskId) {
+                            if (it.status == DownloadStatus.PAUSED && held > it.downloadedBytes) {
+                                it.copy(downloadedBytes = held)
+                            } else {
+                                it
+                            }
+                        }
                     }
                 }
-            }
-        } catch (e: CancellationException) {
-            beforeCancellationPublish?.let { hook ->
-                withContext(NonCancellable) { hook(taskId, attemptId) }
-            }
-            val held = lease?.entry?.store?.heldBytes?.value
-            val updatedByAttempt = updateTaskForAttempt(taskId, attemptId) {
-                it.copy(
-                    status = if (it.status == DownloadStatus.PENDING) it.status else DownloadStatus.PAUSED,
-                    downloadedBytes = held ?: it.downloadedBytes,
-                    speedBytesPerSec = 0L,
-                    converting = false,
-                    progressFraction = null,
-                )
-            }
-            if (!updatedByAttempt && held != null) {
-                withPikoLock(attemptLock) {
-                    store.updateTask(taskId) {
-                        if (it.status == DownloadStatus.PAUSED && held > it.downloadedBytes) {
-                            it.copy(downloadedBytes = held)
+                throw e
+            } catch (e: Throwable) {
+                if (isAttemptCurrent(taskId, attemptId)) {
+                    val stillCurrent = store.tasks.value[taskId]?.let(store::belongsToCurrent) ?: store.belongsToCurrent(task)
+                    if (!stillCurrent) {
+                        PikoLog.i(
+                            DOWNLOAD_LOG_TAG,
+                            "Download paused after account switch: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
+                                "held=${lease?.entry?.store?.heldBytes?.value ?: task.downloadedBytes}/${task.totalBytes} B (${e::class.simpleName})",
+                        )
+                        updateTaskForAttempt(taskId, attemptId) {
+                            it.copy(
+                                status = DownloadStatus.PAUSED,
+                                speedBytesPerSec = 0L,
+                                downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
+                                errorMessage = null,
+                                converting = false,
+                                progressFraction = null,
+                            )
+                        }
+                    } else {
+                        val converting = store.tasks.value[taskId]?.converting == true
+                        val heldNow = lease?.entry?.store?.heldBytes?.value ?: task.downloadedBytes
+                        val progressedBytes = (heldNow - heldBeforeAttempt).coerceAtLeast(0L)
+                        val schedule = retryBackoffMillis
+                        val nextConsecutive = if (progressedBytes > 0L) 1 else consecutiveNoProgressRetries + 1
+                        val canAutoRetry = !converting &&
+                            totalAutoRetries < MAX_TOTAL_AUTO_RETRIES &&
+                            nextConsecutive <= schedule.size &&
+                            isRetryableDownloadTransferError(e)
+                        if (canAutoRetry) {
+                            consecutiveNoProgressRetries = nextConsecutive
+                            totalAutoRetries++
+                            val delayMs = schedule[(nextConsecutive - 1).coerceIn(0, schedule.lastIndex)]
+                            retryDelayMs = delayMs
+                            task = task.copy(downloadedBytes = heldNow)
+                            PikoLog.w(
+                                DOWNLOAD_LOG_TAG,
+                                "Download transient failure; retrying in ${delayMs}ms " +
+                                    "(attempt=$nextConsecutive/${schedule.size}, totalRetries=$totalAutoRetries/$MAX_TOTAL_AUTO_RETRIES, " +
+                                    "progressed=$progressedBytes B): task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
+                                    "held=$heldNow/${task.totalBytes} B (${e::class.simpleName}: ${e.message})",
+                            )
+                            updateTaskForAttempt(taskId, attemptId) {
+                                it.copy(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    speedBytesPerSec = 0L,
+                                    downloadedBytes = heldNow,
+                                    errorMessage = null,
+                                    converting = false,
+                                    progressFraction = null,
+                                )
+                            }
                         } else {
-                            it
+                            PikoLog.w(
+                                DOWNLOAD_LOG_TAG,
+                                "Download failed: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
+                                    "held=${lease?.entry?.store?.heldBytes?.value ?: "?"}/${task.totalBytes} B, " +
+                                    "elapsedMs=${started.elapsedNow().inWholeMilliseconds}" +
+                                    (if (totalAutoRetries > 0) ", autoRetries=$totalAutoRetries" else "") +
+                                    (if (lease == null) ", stage=before_cache_lease" else if (converting) ", stage=remux" else ", stage=transfer"),
+                                e,
+                            )
+                            updateTaskForAttempt(taskId, attemptId) {
+                                it.copy(
+                                    status = DownloadStatus.FAILED,
+                                    speedBytesPerSec = 0L,
+                                    downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
+                                    errorMessage = e.message,
+                                    converting = false,
+                                    progressFraction = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                val currentLease = lease
+                if (currentLease != null) {
+                    val shouldPersistProgress = store.tasks.value[taskId] != null && currentLease.entry.retained
+                    currentLease.release()
+                    if (shouldPersistProgress && currentLease.entry.retained) {
+                        withContext(NonCancellable) {
+                            runCatching { currentLease.entry.store.flush() }
+                                .logFailure(DOWNLOAD_LOG_TAG, "Failed to flush sparse cache bitmap on exit: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")
                         }
                     }
                 }
             }
-            throw e
-        } catch (e: Throwable) {
-            if (isAttemptCurrent(taskId, attemptId)) {
-                val stillCurrent = store.tasks.value[taskId]?.let(store::belongsToCurrent) ?: store.belongsToCurrent(task)
-                if (!stillCurrent) {
-                    PikoLog.i(
-                        DOWNLOAD_LOG_TAG,
-                        "Download paused after account switch: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
-                            "held=${lease?.entry?.store?.heldBytes?.value ?: task.downloadedBytes}/${task.totalBytes} B (${e::class.simpleName})",
+            val waitMs = retryDelayMs ?: return
+            try {
+                if (waitMs > 0L) delay(waitMs)
+                currentCoroutineContext().ensureActive()
+            } catch (e: CancellationException) {
+                updateTaskForAttempt(taskId, attemptId) {
+                    it.copy(
+                        status = if (it.status == DownloadStatus.PENDING) it.status else DownloadStatus.PAUSED,
+                        speedBytesPerSec = 0L,
+                        converting = false,
+                        progressFraction = null,
                     )
-                    updateTaskForAttempt(taskId, attemptId) {
-                        it.copy(
-                            status = DownloadStatus.PAUSED,
-                            speedBytesPerSec = 0L,
-                            downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                            errorMessage = null,
-                            converting = false,
-                            progressFraction = null,
-                        )
-                    }
-                } else {
-                    val converting = store.tasks.value[taskId]?.converting == true
-                    PikoLog.w(
-                        DOWNLOAD_LOG_TAG,
-                        "Download failed: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
-                            "held=${lease?.entry?.store?.heldBytes?.value ?: "?"}/${task.totalBytes} B, " +
-                            "elapsedMs=${started.elapsedNow().inWholeMilliseconds}" +
-                            (if (lease == null) ", stage=before_cache_lease" else if (converting) ", stage=remux" else ", stage=transfer"),
-                        e,
-                    )
-                    updateTaskForAttempt(taskId, attemptId) {
-                        it.copy(
-                            status = DownloadStatus.FAILED,
-                            speedBytesPerSec = 0L,
-                            downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                            errorMessage = e.message,
-                            converting = false,
-                            progressFraction = null,
-                        )
-                    }
                 }
+                throw e
             }
-        } finally {
-            val currentLease = lease
-            if (currentLease != null) {
-                val shouldPersistProgress = store.tasks.value[taskId] != null && currentLease.entry.retained
-                currentLease.release()
-                if (shouldPersistProgress && currentLease.entry.retained) {
-                    withContext(NonCancellable) {
-                        runCatching { currentLease.entry.store.flush() }
-                            .logFailure(DOWNLOAD_LOG_TAG, "Failed to flush sparse cache bitmap on exit: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")
-                    }
-                }
-            }
+            if (!isAttemptCurrent(taskId, attemptId)) return
         }
     }
 
@@ -1034,5 +1096,72 @@ internal class DownloadTaskExecutor(
         private const val SPEED_WINDOW_MS = 3_000L
         private const val BATCH_PARALLEL = 3
         private const val BATCH_LOG_MIN_BYTES = 64L * 1024 * 1024
+        internal val DEFAULT_AUTO_RETRY_BACKOFF_MS = longArrayOf(3_000L, 8_000L, 20_000L)
+        internal const val MAX_TOTAL_AUTO_RETRIES = 12
     }
+}
+
+/**
+ * 判断下载传输阶段捕获的异常是否属于可恢复的瞬态网络/流截断错误，用于决定是否触发自动退避重试。
+ * 磁盘空间不足、本地文件权限拒绝、4xx 永久资源/权限错误及转码源失效等一律直接失败不重试。
+ */
+internal fun isRetryableDownloadTransferError(error: Throwable): Boolean {
+    var cursor: Throwable? = error
+    var depth = 0
+    var hasRetryableSignal = false
+    while (cursor != null && depth < 12) {
+        if (cursor is CancellationException) return false
+        if (cursor is PikPakException) {
+            val status = cursor.httpStatus
+            if (status != null) {
+                when {
+                    status == 408 || status == 429 || status >= 500 -> hasRetryableSignal = true
+                    status in 400..499 -> return false
+                }
+            } else if (cursor.errorCode == -1) {
+                // SDK 传输层包装（download failed at offset / stream failed at offset / RangeReader: no host answered）
+                hasRetryableSignal = true
+            }
+        }
+        val className = cursor::class.simpleName.orEmpty().lowercase()
+        val message = cursor.message.orEmpty().lowercase()
+        if (
+            "accessdenied" in className ||
+            "readonlyfilesystem" in className ||
+            "filenotfound" in className ||
+            "nosuchfile" in className ||
+            "no space left" in message ||
+            "enospc" in message ||
+            "not enough space" in message ||
+            "disk full" in message ||
+            "permission denied" in message ||
+            message.contains(TRANSCODE_GONE_MESSAGE.lowercase())
+        ) {
+            return false
+        }
+        if (
+            "protocolexception" in className ||
+            "closedbytechannel" in className ||
+            "closedreadchannel" in className ||
+            "eofexception" in className ||
+            "timeout" in className ||
+            "socketexception" in className ||
+            "connectexception" in className ||
+            "unknownhost" in className ||
+            "unresolvedaddress" in className ||
+            "sslexception" in className ||
+            "ioexception" in className ||
+            "unexpected end of stream" in message ||
+            "connection reset" in message ||
+            "broken pipe" in message ||
+            "stream failed at offset" in message ||
+            "download failed at offset" in message ||
+            "no host answered" in message
+        ) {
+            hasRetryableSignal = true
+        }
+        cursor = cursor.cause
+        depth++
+    }
+    return hasRetryableSignal
 }

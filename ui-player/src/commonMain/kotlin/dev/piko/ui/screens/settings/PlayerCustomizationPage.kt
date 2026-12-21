@@ -412,8 +412,10 @@ fun PlayerCustomizationPage(
         onUpdate { PlayerLayoutPrefs.Default }
     }
 
+    val rootSnackbar = dev.piko.ui.LocalRootSnackbar.current
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { dev.piko.ui.components.PikoSnackbarHost(rootSnackbar) },
         island = IslandPage(header = {
             TooltipIconButton(
                 icon = Icons.AutoMirrored.Outlined.ArrowBack,

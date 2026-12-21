@@ -387,6 +387,7 @@ internal fun <T> ConnectedChoiceRow(
     isSelected: (T) -> Boolean,
     optionLabel: (T) -> String,
     onSelect: (T) -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -396,10 +397,11 @@ internal fun <T> ConnectedChoiceRow(
             ToggleButton(
                 checked = isSelected(option),
                 onCheckedChange = { onSelect(option) },
+                enabled = enabled,
                 shapes = connectedToggleShapes(index, options.size),
                 // 六个倍速预设要在 360dp 宽的竖屏里排成一行，默认的 24dp 水平内边距放不下
                 contentPadding = PaddingValues(horizontal = 0.dp),
-                modifier = Modifier.weight(1f).handCursor(),
+                modifier = Modifier.weight(1f).handCursor(enabled),
             ) {
                 Text(optionLabel(option), maxLines = 1, style = MaterialTheme.typography.labelLarge)
             }

@@ -366,6 +366,11 @@ internal class SubtitleCalibrationController(
         val selectedTrack = selectedTrackId?.let { id -> tracks.firstOrNull { it.id == id } }
         if (selectedTrack == null) {
             if (session != null) {
+                hotSwapJob?.cancel()
+                cueLoadJob?.cancel()
+                isLoadingCues = false
+                vadJob?.cancel()
+                subToSubJob?.cancel()
                 lastSyncedTrackSignature = null
                 session = null
                 activeCues = emptyList()
@@ -393,6 +398,11 @@ internal class SubtitleCalibrationController(
     }
 
     private fun activateSessionForTrack(track: MediaTrack) {
+        hotSwapJob?.cancel()
+        cueLoadJob?.cancel()
+        isLoadingCues = false
+        vadJob?.cancel()
+        subToSubJob?.cancel()
         val mounted = resolveMountedEntry(track)
         val videoKey = currentVideoKey()
         val subtitleKey = mounted?.subtitleKey ?: SubtitleCalibrationKeys.embeddedSubtitleKey(track)
@@ -541,7 +551,10 @@ internal class SubtitleCalibrationController(
         }
         val clampedDelta = clampSubtitleDelayMillis(newDelayMillis)
         val totalOffset = current.bakedOffsetB + clampedDelta
-        if (current.hasSlope && newDelayMillis != clampedDelta && current.handle != null) {
+        if ((current.hasSlope || current.previewSource == PreviewSource.RewrittenInlineStream) &&
+            newDelayMillis != clampedDelta &&
+            current.handle != null
+        ) {
             // 超出 mpv ±600s 范围时重新烘焙
             applyLinearParameters(
                 targetScaleA = current.scaleA,
@@ -1179,11 +1192,11 @@ internal class SubtitleCalibrationController(
             bakedOffsetB = 0L,
             subDelayDeltaMs = 0L,
             anchors = emptyList(),
-            previewSource = if (prepared != null && previousSession.isCalibrated) PreviewSource.RewrittenInlineStream else PreviewSource.SubDelayOnly,
+            previewSource = if (prepared != null) PreviewSource.RewrittenInlineStream else PreviewSource.SubDelayOnly,
             isAutoRemembered = false,
         )
 
-        if (prepared != null && previousSession.isCalibrated) {
+        if (prepared != null) {
             beginHotSwap(newUrl = prepared.stream.url, replacedUrl = oldUrl, nextSession = zeroedSession)
             backend.addSubtitle(ExternalSubtitle(prepared.stream.url, saved.fileName, upgradedHandle.detectedLanguage))
         } else {
@@ -1230,15 +1243,22 @@ internal class SubtitleCalibrationController(
                     val loaded = ensureHandleUtf8Bytes(current.handle) ?: return@launch
                     val bytes = loaded.originalUtf8Bytes ?: return@launch
                     val prepared = repository.prepareInlineSubtitle(loaded.originalFileName, bytes, loaded.detectedLanguage) ?: return@launch
+                    if (session?.subtitleKey != current.subtitleKey) {
+                        runCatching { prepared.stream.close() }
+                        return@launch
+                    }
                     onRegisterStream(prepared.stream)
                     val entry = mountedByKey[loaded.subtitleKey]
                     val oldUrl = entry?.currentPreviewUrl.orEmpty()
-                    entry?.currentPreviewUrl = prepared.stream.url
-                    if (oldUrl.isNotEmpty()) mountedByUrl.remove(oldUrl)
-                    mountedByUrl[prepared.stream.url] = entry ?: return@launch
+                    if (entry != null) {
+                        entry.currentPreviewUrl = prepared.stream.url
+                        if (oldUrl.isNotEmpty()) mountedByUrl.remove(oldUrl)
+                        mountedByUrl[prepared.stream.url] = entry
+                    }
                     onUpdateManualInlineBytes(oldUrl, prepared.stream.url, bytes)
                     beginHotSwap(newUrl = prepared.stream.url, replacedUrl = oldUrl, nextSession = next.copy(handle = loaded))
-                    backend.addSubtitle(ExternalSubtitle(prepared.stream.url, entry.displayTitle, loaded.detectedLanguage))
+                    val displayTitle = entry?.displayTitle ?: loaded.originalFileName
+                    backend.addSubtitle(ExternalSubtitle(prepared.stream.url, displayTitle, loaded.detectedLanguage))
                 }
             } else {
                 session = next
@@ -1271,6 +1291,10 @@ internal class SubtitleCalibrationController(
                 utf8Bytes = rewritten.bytes,
                 knownLanguage = loadedHandle.detectedLanguage,
             ) ?: return@launch
+            if (session?.subtitleKey != current.subtitleKey) {
+                runCatching { prepared.stream.close() }
+                return@launch
+            }
             onRegisterStream(prepared.stream)
 
             val entry = mountedByKey[loadedHandle.subtitleKey]

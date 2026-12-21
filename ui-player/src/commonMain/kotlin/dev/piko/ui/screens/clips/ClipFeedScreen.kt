@@ -95,6 +95,8 @@ import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.MediaLoadingIndicator
 import dev.piko.ui.components.rememberMediaLoadingSpeedText
 import dev.piko.ui.components.pageFocusTarget
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.PreviewBackend
@@ -207,7 +209,7 @@ fun ClipFeedScreen(
 
     val actions = remember(session) {
         ClipActions(session, services.driveRepository, services.downloadManager, scope) { message ->
-            scope.launch { snackbarHostState.showSnackbar(message) }
+            scope.launch { snackbarHostState.showBrief(message) }
         }
     }
     LaunchedEffect(actions) { actions.loadStars() }
@@ -324,7 +326,7 @@ fun ClipFeedScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                     .padding(top = if (compact) 52.dp else 68.dp),
             )
-            SnackbarHost(
+            PikoSnackbarHost(
                 snackbarHostState,
                 Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = 64.dp),
             )
@@ -721,7 +723,7 @@ private fun ClipPager(
         val loading = load(settled)
         loading?.join()
         if (loaded[slotOf(settled)] != current) {
-            snackbarHostState.showSnackbar(tr("无法播放此片段，已自动跳过", "Unable to play clip; skipped", "このクリップを再生できないためスキップしました", "이 클립을 재생할 수 없어 건너뛰었습니다", "無法播放此片段，已自動略過"))
+            snackbarHostState.showBrief(tr("无法播放此片段，已自动跳过", "Unable to play clip; skipped", "このクリップを再生できないためスキップしました", "이 클립을 재생할 수 없어 건너뛰었습니다", "無法播放此片段，已自動略過"))
             go(1)
             return@LaunchedEffect
         }

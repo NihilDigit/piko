@@ -7,6 +7,10 @@ import dev.piko.ui.i18n.stringResource
 
 import dev.piko.shared.i18n.tr
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.rememberTransientFlag
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import dev.piko.ui.ObserveMessages
 
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalToggleButton
@@ -198,20 +203,20 @@ fun MySharesScreen(
 
     // 有提取码时一并复制，按钮统一叫「复制链接」：链接不带提取码发出去对方打不开，没有只要链接的时候。
     // 提取码另起一行而不拼进链接：SDK 与现有代码里都没有见到服务端认链接上的提取码参数
-    fun copy(share: ShareSummary) {
+    fun copy(share: ShareSummary, announce: Boolean = false) {
         platform.copyToClipboard(tr("分享链接", "Share link", "共有リンク", "공유 링크", "分享連結"), ShareCreateState.shareText(share.title, share.shareUrl, share.passCode))
-        scope.launch { snackbarHostState.showSnackbar(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結"), withDismissAction = true) }
+        if (announce) {
+            scope.launch { snackbarHostState.showBrief(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結")) }
+        }
     }
 
     fun copyUrlOnly(share: ShareSummary) {
         platform.copyToClipboard(tr("分享链接", "Share link", "共有リンク", "공유 링크", "分享連結"), share.shareUrl)
-        scope.launch { snackbarHostState.showSnackbar(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結"), withDismissAction = true) }
     }
 
     fun copyPassCodeOnly(share: ShareSummary) {
         if (share.passCode.isEmpty()) return
         platform.copyToClipboard(tr("提取码", "Access code", "アクセスコード", "접근 코드", "提取碼"), share.passCode)
-        scope.launch { snackbarHostState.showSnackbar(tr("已复制提取码", "Access code copied", "アクセスコードをコピーしました", "접근 코드를 복사했습니다", "已複製提取碼"), withDismissAction = true) }
     }
 
     var locatingCreatedShareId by remember { mutableStateOf<String?>(null) }
@@ -223,7 +228,7 @@ fun MySharesScreen(
         locatingCreatedShareId = share.shareId
         scope.launch {
             try {
-                if (id == null || !onLocate(id)) snackbarHostState.showSnackbar(tr("找不到源文件，可能已被移动或删除", "Source file not found; it may have moved or been deleted", "元のファイルが見つかりません。移動または削除された可能性があります", "원본 파일을 찾을 수 없습니다. 이동되거나 삭제되었을 수 있습니다", "找不到來源檔案，可能已被移動或刪除"), withDismissAction = true)
+                if (id == null || !onLocate(id)) snackbarHostState.showError(tr("找不到源文件，可能已被移动或删除", "Source file not found; it may have moved or been deleted", "元のファイルが見つかりません。移動または削除された可能性があります", "원본 파일을 찾을 수 없습니다. 이동되거나 삭제되었을 수 있습니다", "找不到來源檔案，可能已被移動或刪除"))
             } finally {
                 if (locatingCreatedShareId == share.shareId) locatingCreatedShareId = null
             }
@@ -233,7 +238,7 @@ fun MySharesScreen(
     // 一项的全部操作，卡片与右键菜单共用
     fun actionsFor(share: ShareSummary): List<SheetAction> = listOf(
         SheetAction(Icons.Outlined.FolderOpen, tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"), onClick = { locate(share) }),
-        SheetAction(Icons.Outlined.Link, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copy(share) }),
+        SheetAction(Icons.Outlined.Link, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copy(share, announce = true) }),
         SheetAction(Icons.AutoMirrored.Outlined.OpenInNew, tr("在浏览器中打开", "Open in browser", "ブラウザーで開く", "브라우저에서 열기", "在瀏覽器中開啟"), onClick = { platform.openUrl(share.shareUrl) }),
         SheetAction(Icons.Outlined.LinkOff, tr("取消分享", "Revoke share", "共有を解除", "공유 취소", "取消分享"), onClick = { confirmCancel = share }, destructive = true),
     )
@@ -243,10 +248,12 @@ fun MySharesScreen(
         if (onOpenShare != null) onOpenShare(url) else platform.openUrl(url)
     }
 
-    fun copyFollowedUrl(share: FollowedShare) {
+    fun copyFollowedUrl(share: FollowedShare, announce: Boolean = false) {
         if (share.shareUrl.isEmpty()) return
         platform.copyToClipboard(tr("分享链接", "Share link", "共有リンク", "공유 링크", "分享連結"), share.shareUrl)
-        scope.launch { snackbarHostState.showSnackbar(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結"), withDismissAction = true) }
+        if (announce) {
+            scope.launch { snackbarHostState.showBrief(tr("已复制分享链接", "Share link copied", "共有リンクをコピーしました", "공유 링크를 복사했습니다", "已複製分享連結")) }
+        }
     }
 
     fun locateFollowed(share: FollowedShare) {
@@ -256,9 +263,8 @@ fun MySharesScreen(
             try {
                 val id = followedState.locateSavedItemId(share)
                 if (id == null || !onLocate(id)) {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showError(
                         tr("网盘中未找到已转存的文件", "No saved files found in drive", "ドライブに保存済みファイルが見つかりません", "드라이브에서 저장된 파일을 찾을 수 없습니다", "雲端硬碟中找不到已轉存的檔案"),
-                        withDismissAction = true,
                     )
                 }
             } finally {
@@ -271,7 +277,7 @@ fun MySharesScreen(
         if (share.isOk) {
             add(SheetAction(Icons.Outlined.Link, tr("查看分享内容", "View share", "共有内容を見る", "공유 내용 보기", "查看分享內容"), onClick = { openShareLink(share.shareUrl) }))
             add(SheetAction(Icons.Outlined.FolderOpen, tr("在网盘中显示", "Show in drive", "ドライブで表示", "드라이브에서 보기", "在雲端硬碟中顯示"), onClick = { locateFollowed(share) }))
-            add(SheetAction(Icons.Outlined.ContentCopy, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copyFollowedUrl(share) }))
+            add(SheetAction(Icons.Outlined.ContentCopy, tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"), onClick = { copyFollowedUrl(share, announce = true) }))
             add(SheetAction(Icons.AutoMirrored.Outlined.OpenInNew, tr("在浏览器中打开", "Open in browser", "ブラウザーで開く", "브라우저에서 열기", "在瀏覽器中開啟"), onClick = { platform.openUrl(share.shareUrl) }))
         }
         add(SheetAction(Icons.Outlined.BookmarkRemove, tr("取消关注", "Unfollow", "フォロー解除", "팔로우 취소", "取消關注"), onClick = { followedState.unfollow(share) }, destructive = true))
@@ -301,7 +307,7 @@ fun MySharesScreen(
     }
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(hostState = snackbarHostState) },
         // 有外框时：页名写在岛的页眉开头；有选中项时退出多选在最左端避免贴近窗口关闭键
         island = IslandPage(
             header = {
@@ -716,18 +722,29 @@ private fun ShareCard(
                     }
                     val tonalBorder = if (isEInk) BorderStroke(1.dp, Color.Black) else null
                     val tonalElevation = if (isEInk) null else ButtonDefaults.filledTonalButtonElevation()
+                    val copied = rememberTransientFlag()
                     val menuCount = if (onCopyPassCodeOnly != null) 3 else 2
                     SplitButtonLayout(
                         leadingButton = {
                             SplitButtonDefaults.TonalLeadingButton(
-                                onClick = onCopy,
+                                onClick = {
+                                    onCopy()
+                                    copied.trigger()
+                                },
                                 colors = tonalColors,
                                 elevation = tonalElevation,
                                 border = tonalBorder,
                             ) {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = if (copied.active) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(Res.string.text_copy_link))
+                                Text(
+                                    if (copied.active) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製")
+                                    else stringResource(Res.string.text_copy_link),
+                                )
                             }
                         },
                         trailingButton = {
@@ -756,6 +773,7 @@ private fun ShareCard(
                                         onClick = {
                                             copyMenuOpen = false
                                             onCopyUrlOnly()
+                                            copied.trigger()
                                         },
                                     )
                                     if (onCopyPassCodeOnly != null) {
@@ -766,6 +784,7 @@ private fun ShareCard(
                                             onClick = {
                                                 copyMenuOpen = false
                                                 onCopyPassCodeOnly()
+                                                copied.trigger()
                                             },
                                         )
                                     }
@@ -952,10 +971,15 @@ private fun FollowedShareCard(
                     Text(tr("取消关注", "Unfollow", "フォロー解除", "팔로우 취소", "取消關注"))
                 }
                 if (share.isOk) {
+                    val copied = rememberTransientFlag()
                     TooltipIconButton(
-                        icon = Icons.Outlined.ContentCopy,
-                        label = tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"),
-                        onClick = onCopy,
+                        icon = if (copied.active) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        label = if (copied.active) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else tr("复制链接", "Copy link", "リンクをコピー", "링크 복사", "複製連結"),
+                        onClick = {
+                            onCopy()
+                            copied.trigger()
+                        },
+                        tint = if (copied.active) colors.primary else colors.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(4.dp))
                     FilledTonalButton(

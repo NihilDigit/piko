@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import dev.piko.MainActivity
 import dev.piko.ui.PikoServices
 import dev.piko.ui.WorkNotice
+import dev.piko.ui.backgroundWorkChanges
 import dev.piko.ui.hasBackgroundWork
 import dev.piko.ui.fileWorkChanges
 import dev.piko.ui.workNotices
@@ -75,7 +76,7 @@ internal class WorkResultNotifier(
             // 下载与上传的任务表是 StateFlow，snapshotFlow 看不到它们的变化，另外合进来；
             // 前台可见时不订阅高频任务流，避免每 200~500ms 无谓唤醒主线程，仅在退到后台期间挂载观察。
             val busy = combine(
-                snapshotFlow { services.hasBackgroundWork() },
+                services.backgroundWorkChanges(),
                 services.downloadManager.tasks,
                 services.uploadManager.tasks,
                 services.fileWorkChanges(),

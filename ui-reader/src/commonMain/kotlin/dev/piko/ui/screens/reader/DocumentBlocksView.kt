@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
@@ -62,7 +63,9 @@ import coil3.compose.AsyncImage
 import dev.piko.shared.media.reader.DocumentBlock
 import dev.piko.shared.media.reader.InlineSpan
 import dev.piko.shared.media.reader.TableAlignment
+import dev.piko.shared.i18n.tr
 import dev.piko.ui.components.TooltipIconButton
+import dev.piko.ui.components.rememberTransientFlag
 import dev.piko.ui.i18n.stringResource
 import dev.piko.ui.resources.Res
 import dev.piko.ui.resources.reader_action_copy_code
@@ -639,10 +642,15 @@ private fun CodeSliceView(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (style.isEInk) colors.onSurface else colors.onSurfaceVariant,
                         )
+                        val copied = rememberTransientFlag()
                         TooltipIconButton(
-                            icon = Icons.Outlined.ContentCopy,
-                            label = stringResource(Res.string.reader_action_copy_code),
-                            onClick = { onCopyCode(fullCode) },
+                            icon = if (copied.active) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            label = if (copied.active) tr("已复制", "Copied", "コピー済み", "복사됨", "已複製") else stringResource(Res.string.reader_action_copy_code),
+                            onClick = {
+                                onCopyCode(fullCode)
+                                copied.trigger()
+                            },
+                            tint = if (copied.active) colors.primary else colors.onSurfaceVariant,
                         )
                     }
                 }

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -517,7 +518,7 @@ internal fun SavingSettingsSection(
                         association = linkAssociation,
                         state = linkAssociationState,
                         onStateChange = { linkAssociationState = it },
-                        onFailure = { message -> scope.launch { snackbarHostState.showSnackbar(message, withDismissAction = true) } },
+                        onFailure = { message -> scope.launch { snackbarHostState.showError(message) } },
                     )
                 }
                 if (matchAppLinks && platform.openAppLinkSettings != null) {

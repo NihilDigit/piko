@@ -6,8 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -298,6 +299,7 @@ internal fun IosVideoPlayerScreen(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var playerBusyMessage by remember { mutableStateOf<String?>(null) }
     ObserveMessages(state.messages, snackbarHostState)
 
     val leave: () -> Unit = {
@@ -341,7 +343,7 @@ internal fun IosVideoPlayerScreen(
                         volumeControl = volume,
                         onSwitchToVideo = if (!state.isAudioFile) ({ listenMode = false }) else null,
                     )
-                    SnackbarHost(
+                    PikoSnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                     )
@@ -357,7 +359,8 @@ internal fun IosVideoPlayerScreen(
                 val fileActions = rememberPlayerFileActions(
                     fileId = state.fileId,
                     isLocalPlayback = state.isLocalPlayback,
-                    onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                    onBusyChange = { playerBusyMessage = it },
+                    onMessage = { msg -> scope.launch { snackbarHostState.showBrief(msg) } },
                 )
                 Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
                     // 保持 IosVideoSurface 在视频分支中始终稳定存在，避免进出 PiP 重建导致 AVPlayerLayer 失效
@@ -428,6 +431,7 @@ internal fun IosVideoPlayerScreen(
                         onSelectSubtitleTrack = state::selectSubtitleTrack,
                         originalSubtitleHints = state.originalSubtitleHints,
                         subtitleStyle = subtitleStyle,
+                        supportsVideoSubtitleStyle = backend.supportsSubtitleStyle,
                         onSubtitleStylePreview = { /* AI 字幕叠层实时响应 previewSubtitleStyle */ },
                         onSubtitleStyleChange = { next: SubtitleStylePrefs ->
                             val sanitized = next.sanitize()
@@ -450,7 +454,7 @@ internal fun IosVideoPlayerScreen(
                             listenMode = true
                         },
                         snackbarHost = {
-                            SnackbarHost(hostState = snackbarHostState)
+                            PikoSnackbarHost(hostState = snackbarHostState, busyMessage = playerBusyMessage)
                         },
                     )
                 }

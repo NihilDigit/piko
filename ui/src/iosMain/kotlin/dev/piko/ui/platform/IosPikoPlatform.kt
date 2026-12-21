@@ -226,32 +226,42 @@ class IosPikoPlatform(
         }
     }
 
-    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean = withContext(Dispatchers.Main) {
-        val target = Path(directories.caches, "exports/$fileName")
-        val wrote = try {
-            val parent = target.parent ?: return@withContext false
-            if (SystemFileSystem.metadataOrNull(parent) == null) {
-                SystemFileSystem.createDirectories(parent)
-            } else {
-                runCatching {
-                    SystemFileSystem.list(parent)
-                        .filter { !it.name.endsWith(".txt") }
-                        .forEach { SystemFileSystem.delete(it, mustExist = false) }
+    override suspend fun exportSubtitleFile(
+        fileName: String,
+        bytes: ByteArray,
+        suggestedDir: String?,
+    ): dev.piko.ui.platform.ExportFileResult {
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "subtitle.srt" }
+        val target = Path(directories.caches, "exports/$safeName")
+        val wrote = withContext(Dispatchers.IO) {
+            try {
+                val parent = target.parent ?: return@withContext false
+                if (SystemFileSystem.metadataOrNull(parent) == null) {
+                    SystemFileSystem.createDirectories(parent)
+                } else {
+                    runCatching {
+                        SystemFileSystem.list(parent)
+                            .filter { !it.name.endsWith(".txt") }
+                            .forEach { SystemFileSystem.delete(it, mustExist = false) }
+                    }
                 }
+                SystemFileSystem.sink(target).buffered().use { it.write(bytes) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val ext = safeName.substringAfterLast('.', "unknown").lowercase()
+                PikoLog.w(TAG, "Failed to write exported subtitle file on iOS (ext=$ext)", e)
+                false
             }
-            SystemFileSystem.sink(target).buffered().use { it.write(bytes) }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            val ext = fileName.substringAfterLast('.', "unknown").lowercase()
-            PikoLog.w(TAG, "Failed to write exported subtitle file on iOS (ext=$ext)", e)
-            false
         }
-        if (!wrote) return@withContext false
-        shareItems(listOf(NSURL.fileURLWithPath(target.toString()))).also { shared ->
-            if (!shared) PikoLog.w(TAG, "Failed to present subtitle share sheet on iOS: no active UIViewController")
+        if (!wrote) return dev.piko.ui.platform.ExportFileResult.Failed
+        val shared = withContext(Dispatchers.Main) {
+            shareItems(listOf(NSURL.fileURLWithPath(target.toString()))).also { ok ->
+                if (!ok) PikoLog.w(TAG, "Failed to present subtitle share sheet on iOS: no active UIViewController")
+            }
         }
+        return if (shared) dev.piko.ui.platform.ExportFileResult.HandedOff else dev.piko.ui.platform.ExportFileResult.Failed
     }
 
     override fun openUrl(url: String) {
@@ -647,6 +657,30 @@ class IosPikoPlatform(
                 }
             }
         }
+    }
+
+    @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+    override fun resolveSubtitleFontFamily(fontName: String): androidx.compose.ui.text.font.FontFamily? {
+        val trimmed = fontName.trim()
+        if (trimmed.isEmpty()) return null
+        val exists = runCatching {
+            org.jetbrains.skia.FontMgr.default.matchFamily(trimmed).use { it.count() > 0 }
+        }.getOrDefault(false)
+        if (!exists) return null
+        return androidx.compose.ui.text.font.FontFamily(
+            androidx.compose.ui.text.platform.SystemFont(
+                identity = trimmed,
+                weight = androidx.compose.ui.text.font.FontWeight.Normal,
+            ),
+            androidx.compose.ui.text.platform.SystemFont(
+                identity = trimmed,
+                weight = androidx.compose.ui.text.font.FontWeight.Medium,
+            ),
+            androidx.compose.ui.text.platform.SystemFont(
+                identity = trimmed,
+                weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            ),
+        )
     }
 
     override suspend fun listSubtitleFonts(): List<String> {

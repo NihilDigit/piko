@@ -70,6 +70,9 @@ import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.space.SpaceFolderSnapshot
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoBusyPill
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showError
 import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.AdaptiveBar
 import dev.piko.ui.components.BarItem
@@ -270,7 +273,7 @@ fun SpaceMapScreen(
         scope.launch {
             try {
                 if (!onLocate(itemId, knownStack)) {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showError(
                         tr(
                             "在网盘中未找到该条目，可能已被移动或删除",
                             "Item not found in drive; it may have moved or been deleted",
@@ -278,7 +281,6 @@ fun SpaceMapScreen(
                             "드라이브에서 항목을 찾을 수 없습니다. 이동되었거나 삭제되었을 수 있습니다",
                             "在雲端硬碟中找不到此項目，可能已被移動或刪除",
                         ),
-                        withDismissAction = true,
                     )
                 }
             } finally {
@@ -494,7 +496,20 @@ fun SpaceMapScreen(
     ) {
         PikoScaffold(
             modifier = Modifier.fillMaxSize(),
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                var showLocating by remember { mutableStateOf(false) }
+                LaunchedEffect(locatingItemId) {
+                    showLocating = false
+                    if (locatingItemId != null) {
+                        kotlinx.coroutines.delay(200)
+                        showLocating = true
+                    }
+                }
+                PikoSnackbarHost(
+                    hostState = snackbarHostState,
+                    busyMessage = if (showLocating) tr("正在定位文件…", "Locating file…", "ファイルを検索中…", "파일 위치 찾는 중…", "正在定位檔案…") else null,
+                )
+            },
             island = IslandPage(
                 header = {
                     AdaptiveBar(

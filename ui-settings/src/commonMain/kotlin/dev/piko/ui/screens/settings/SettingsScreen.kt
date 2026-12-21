@@ -49,9 +49,9 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -132,7 +132,7 @@ fun SettingsScreen(
     showAbout: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarHostState = LocalRootSnackbar.current
     val scrollState = rememberScrollState()
     val sections = remember(account != null, showAbout) {
         SettingsSection.entries.filter {
@@ -201,7 +201,7 @@ fun SettingsScreen(
 
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(snackbarHostState) },
         // 有外框时：不分标签（各类连着排、左栏是目录），页名写在岛的页眉里
         island = IslandPage(header = {
             IslandTitle(tr("设置", "Settings", "設定", "설정", "設定"))

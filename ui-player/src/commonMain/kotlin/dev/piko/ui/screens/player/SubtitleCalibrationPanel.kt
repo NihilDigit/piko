@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +86,8 @@ internal enum class CalibrationToolbarMode {
 internal fun SubtitleCalibrationPanel(
     session: SubtitleCalibrationSession?,
     isLandscape: Boolean,
-    playheadMs: Long,
+    playheadMillisProvider: () -> Long,
+    capturedPlayheadMs: Long? = null,
     cues: List<SubtitleCueItem>,
     isLoadingCues: Boolean,
     referenceOptions: List<ReferenceSubtitleOption>,
@@ -113,13 +115,21 @@ internal fun SubtitleCalibrationPanel(
         onLoadCues()
     }
 
-    val visibleCues = remember(cues, cueQuery, playheadMs, session?.scaleA, session?.effectiveOffsetB) {
-        if (cueQuery.isNotBlank()) {
+    val bucketedPlayheadMs by remember(capturedPlayheadMs, playheadMillisProvider) {
+        derivedStateOf {
+            capturedPlayheadMs ?: ((playheadMillisProvider() / 500L) * 500L)
+        }
+    }
+    val visibleCues = if (cueQuery.isNotBlank()) {
+        remember(cues, cueQuery) {
             SubtitleCueIndex.searchCues(cues, cueQuery, maxCount = 30)
-        } else {
+        }
+    } else {
+        val anchorPlayheadMs = bucketedPlayheadMs
+        remember(cues, anchorPlayheadMs, session?.scaleA, session?.effectiveOffsetB) {
             SubtitleCueIndex.nearbyCues(
                 cues = cues,
-                videoPosMs = playheadMs,
+                videoPosMs = anchorPlayheadMs,
                 scaleA = session?.scaleA ?: 1.0,
                 offsetB = session?.effectiveOffsetB ?: 0L,
                 maxCount = 24,

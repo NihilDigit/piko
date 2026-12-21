@@ -187,20 +187,21 @@ class PikoServices(
 
     private var taskCenterAccount: String? = null
     private var taskCenterState: dev.piko.shared.state.TransfersState? = null
-    val taskCenter: dev.piko.shared.state.TransfersState
-        get() {
-            val account = requireNotNull(driveRepository.currentAccount)
-            if (taskCenterAccount != account || taskCenterState == null) {
-                taskCenterAccount = account
-                taskCenterState = dev.piko.shared.state.TransfersState(
-                    downloadManager, taskRepository, offlinePacks, fileExecutionScopes.forAccount(account),
-                    driveRepository, uploadManager, instantSaveRecords, account, archiveExtractSession,
-                    folderVaultSession, listsServerWork = true, fileWrites = fileWrites,
-                    receiving = receivingActivity,
-                )
-            }
-            return requireNotNull(taskCenterState)
+    internal fun taskCenterFor(account: String): dev.piko.shared.state.TransfersState {
+        if (taskCenterAccount != account || taskCenterState == null) {
+            taskCenterAccount = account
+            taskCenterState = dev.piko.shared.state.TransfersState(
+                downloadManager, taskRepository, offlinePacks, fileExecutionScopes.forAccount(account),
+                driveRepository, uploadManager, instantSaveRecords, account, archiveExtractSession,
+                folderVaultSession, listsServerWork = true, fileWrites = fileWrites,
+                receiving = receivingActivity,
+            )
         }
+        return requireNotNull(taskCenterState)
+    }
+
+    val taskCenter: dev.piko.shared.state.TransfersState
+        get() = taskCenterFor(requireNotNull(driveRepository.currentAccount))
 
     val moveHistory = MoveHistory(preferences, driveRepository, backgroundScope)
 
@@ -398,33 +399,42 @@ class PikoServices(
     val uploadManager = PikoUploadCoordinator(clientManager, preferences, uploadSources, driveRepository, backgroundScope)
 
     val instantSaveRecords = InstantSaveRecords(clientManager, cacheStore, backgroundScope)
-    val receivingActivity by lazy { dev.piko.shared.presentation.ReceivingActivity(instantSaveRecords, uploadManager, instantMagnetRepository.offlineSubmissions, archiveExtractSession, offlinePacks, backgroundScope) }
+    // 主线程且与进程同寿：会话在这个作用域上改 Compose 状态，离开网盘页后解压仍要继续。
+    // 这些进程级 Compose 状态持有者须在全局快照中预创建，避免首次在 snapshotFlow 的只读快照或未提交的组合快照里惰性实例化后跨快照读取崩溃。
+    val archiveExtractSession: ArchiveExtractSession = ArchiveExtractSession(
+        clientProvider = clientManager,
+        driveRepository = driveRepository,
+        vault = archivePasswords,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    )
 
-    val instantSession: InstantSession by lazy {
-        InstantSession(
-            newScope = { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) },
-            newState = { scope, magnet ->
-                InstantSheetState(
-                    instantMagnetRepository,
-                    driveRepository,
-                    preferences,
-                    previewTempFolder,
-                    offlinePacks,
-                    instantSaveRecords,
-                    scope,
-                    magnet,
-                    saveTargetContext = saveTargets.context,
-                )
-            },
-            newStateForDraft = { scope, saveScope, magnet, target ->
-                InstantSheetState(
-                    instantMagnetRepository, driveRepository, preferences, previewTempFolder,
-                    offlinePacks, instantSaveRecords, scope, magnet,
-                    saveTargetContext = target, saveScope = saveScope,
-                )
-            },
-        )
-    }
+    val receivingActivity = dev.piko.shared.presentation.ReceivingActivity(
+        instantSaveRecords, uploadManager, instantMagnetRepository.offlineSubmissions, archiveExtractSession, offlinePacks, backgroundScope,
+    )
+
+    val instantSession: InstantSession = InstantSession(
+        newScope = { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) },
+        newState = { scope, magnet ->
+            InstantSheetState(
+                instantMagnetRepository,
+                driveRepository,
+                preferences,
+                previewTempFolder,
+                offlinePacks,
+                instantSaveRecords,
+                scope,
+                magnet,
+                saveTargetContext = saveTargets.context,
+            )
+        },
+        newStateForDraft = { scope, saveScope, magnet, target ->
+            InstantSheetState(
+                instantMagnetRepository, driveRepository, preferences, previewTempFolder,
+                offlinePacks, instantSaveRecords, scope, magnet,
+                saveTargetContext = target, saveScope = saveScope,
+            )
+        },
+    )
 
     val addLink by lazy { dev.piko.shared.presentation.AddLinkViewModel(instantSession) }
 
@@ -446,28 +456,18 @@ class PikoServices(
 
     val duplicateSession: DuplicateSession by lazy { newDuplicateSession() }
 
-    // 主线程且与进程同寿：会话在这个作用域上改 Compose 状态，离开网盘页后解压仍要继续
-    val archiveExtractSession: ArchiveExtractSession by lazy {
-        ArchiveExtractSession(
-            clientProvider = clientManager,
-            driveRepository = driveRepository,
-            vault = archivePasswords,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-        )
-    }
-
     // 网盘页重建后，进过的压缩包的密码与列过的层还在，见 ArchiveBrowser
     val archiveBrowser: ArchiveBrowser by lazy {
         ArchiveBrowser(clientManager, archivePasswords, scratchFolder = { owner -> previewTempFolder.folderId(owner) })
     }
 
-    // 主线程且与进程同寿：离开网盘页后归档仍要继续
-    val folderVaultSession: FolderVaultSession by lazy {
-        FolderVaultSession(driveRepository, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)).also { session ->
-            session.conflictReason = { targets ->
-                val commands = dev.piko.shared.presentation.FileCommands(driveRepository, fileWrites, vault = session, receiving = receivingActivity)
-                (commands.vaultAvailability(targets) as? dev.piko.shared.presentation.ActionAvailability.Blocked)?.reason
-            }
+    // 主线程且与进程同寿：离开网盘页后归档仍要继续（在全局快照中预创建，避免被 snapshotFlow 首次触发）
+    val folderVaultSession: FolderVaultSession = FolderVaultSession(
+        driveRepository, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    ).also { session ->
+        session.conflictReason = { targets ->
+            val commands = dev.piko.shared.presentation.FileCommands(driveRepository, fileWrites, vault = session, receiving = receivingActivity)
+            (commands.vaultAvailability(targets) as? dev.piko.shared.presentation.ActionAvailability.Blocked)?.reason
         }
     }
 
@@ -504,9 +504,16 @@ class PikoServices(
                 subtitleCalibrations.switchAccount(client?.account)
             }
         }
+        val mainSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        // 登录或切号瞬间在主线程全局快照里预热 taskCenter，避免首次在 snapshotFlow 的只读快照或未提交的组合快照中创建 TransfersState
+        mainSessionScope.launch {
+            clientManager.currentClient.collect { client ->
+                if (client != null) taskCenterFor(client.account)
+            }
+        }
         // 未完成的添加链接、查重、解压、片段下载、信息流与归档都属于上一个账号：保存目标、文件 ID 都是那边的。
         // 主线程上当场结束，会话的状态只在主线程上改
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launchOnAccountLeave(clientManager) { left ->
+        mainSessionScope.launchOnAccountLeave(clientManager) { left ->
             val transition = if (clientManager.currentClient.value == null) "Signed out" else "Switched account"
             PikoLog.i(TAG, "$transition: ending process-scoped sessions for previous account")
             presentationStores.leave(left)

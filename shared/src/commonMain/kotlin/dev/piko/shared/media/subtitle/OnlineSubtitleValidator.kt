@@ -12,6 +12,7 @@ object OnlineSubtitleValidator {
     private val SRT_OR_VTT_TIME_ARROW = Regex("""[0-9]{1,2}:[0-9]{2}:[0-9]{2}[,.][0-9]{2,3}\s*-->\s*[0-9]{1,2}:[0-9]{2}:[0-9]{2}[,.][0-9]{2,3}|[0-9]{2}:[0-9]{2}\.[0-9]{3}\s*-->\s*[0-9]{2}:[0-9]{2}\.[0-9]{3}""")
     private val SRT_INDEX_LINE = Regex("""^[0-9]+$""")
     private val ASS_TAG_REGEX = Regex("""\{[^}]*\}""")
+    private val ASS_DRAWING_MODE_REGEX = Regex("""\\p[1-9]""")
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
 
     fun validateAndNormalize(
@@ -109,30 +110,55 @@ object OnlineSubtitleValidator {
 
     private fun hasSubtitleMarkers(text: String): Boolean {
         if (SRT_OR_VTT_TIME_ARROW.containsMatchIn(text)) return true
-        val hasAssSection = "[Script Info]" in text || "[Events]" in text
-        val hasDialogue = "Dialogue:" in text
+        val hasAssSection = text.contains("[Script Info]", ignoreCase = true) ||
+            text.contains("[Events]", ignoreCase = true)
+        val hasDialogue = text.contains("Dialogue:", ignoreCase = true)
         return hasAssSection && hasDialogue
     }
 
     private fun extractDialogueText(text: String): String {
+        val isAss = (text.contains("[Script Info]", ignoreCase = true) || text.contains("[Events]", ignoreCase = true)) &&
+            text.contains("Dialogue:", ignoreCase = true)
         val sb = StringBuilder(minOf(text.length, 32 * 1024))
         var count = 0
+        var inAssEvents = false
         for (rawLine in text.lineSequence()) {
             if (count >= 400 || sb.length >= 16 * 1024) break
             val line = rawLine.trim()
             if (line.isEmpty()) continue
+            if (isAss) {
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    inAssEvents = line.equals("[Events]", ignoreCase = true)
+                    continue
+                }
+                if (!inAssEvents) continue
+                if (!line.startsWith("Dialogue:", ignoreCase = true)) continue
+                val parts = line.split(',', limit = 10)
+                if (parts.size < 10) continue
+                val rawBody = parts[9]
+                if (ASS_DRAWING_MODE_REGEX.containsMatchIn(rawBody)) continue
+                val cleaned = rawBody
+                    .replace(ASS_TAG_REGEX, "")
+                    .replace("\\N", " ")
+                    .replace("\\n", " ")
+                    .trim()
+                if (cleaned.isNotEmpty()) {
+                    sb.append(cleaned).append('\n')
+                    count++
+                }
+                continue
+            }
             if (SRT_INDEX_LINE.matches(line)) continue
             if (SRT_OR_VTT_TIME_ARROW.containsMatchIn(line)) continue
             if (line.equals("WEBVTT", ignoreCase = true)) continue
             if (line.startsWith("[") && line.endsWith("]")) continue
-            if (line.startsWith("Style:", ignoreCase = true) || line.startsWith("Format:", ignoreCase = true)) continue
-            val content = if (line.startsWith("Dialogue:", ignoreCase = true)) {
-                val parts = line.split(',', limit = 10)
-                if (parts.size >= 10) parts[9] else ""
-            } else {
-                line
+            if (line.startsWith("Style:", ignoreCase = true) ||
+                line.startsWith("Format:", ignoreCase = true) ||
+                line.startsWith("Comment:", ignoreCase = true)
+            ) {
+                continue
             }
-            val cleaned = content
+            val cleaned = line
                 .replace(ASS_TAG_REGEX, "")
                 .replace(HTML_TAG_REGEX, "")
                 .replace("\\N", " ")

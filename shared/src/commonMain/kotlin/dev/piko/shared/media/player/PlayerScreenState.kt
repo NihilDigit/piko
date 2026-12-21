@@ -468,6 +468,7 @@ class PlayerScreenState(
                     previewBytes = bakedBytes,
                 )
             }
+            preferredSubtitle = preferredSubtitle?.copy(title = newName)
         },
     )
 
@@ -485,7 +486,10 @@ class PlayerScreenState(
     val calibrationFeedback: SharedFlow<SubtitleCalibrationFeedback> get() = calibrationController.feedback
 
     fun loadCalibrationCues() = calibrationController.ensureCuesLoaded()
-    fun alignSubtitleToCue(cue: SubtitleCueItem) = calibrationController.alignToCue(cue)
+    fun alignSubtitleToCue(cue: SubtitleCueItem, playheadMs: Long? = null) {
+        if (playheadMs != null) calibrationController.alignToCue(cue, playheadMs = playheadMs)
+        else calibrationController.alignToCue(cue)
+    }
     fun addSubtitleCalibrationAnchor(cue: SubtitleCueItem? = null): LinearFitResult? = calibrationController.addAnchorAtPlayhead(cue)
     fun removeSubtitleCalibrationAnchor(index: Int) = calibrationController.removeAnchorAt(index)
     fun applySubtitleRatePreset(preset: SubtitleRatePreset) = calibrationController.applyRatePreset(preset)
@@ -702,7 +706,9 @@ class PlayerScreenState(
             // 外挂字幕在文件加载之后才挂上，列表会分几次变长，每次都重新套用
             snapshotFlow { Triple(backend.audioTracks, backend.subtitleTracks, backend.selectedSubtitleTrackId) }.collect { (tracksAudio, tracksSub, selectedSubId) ->
                 selectPendingManualSubtitle()
-                applyTrackPreferences()
+                if (!calibrationController.hasPendingHotSwap()) {
+                    applyTrackPreferences()
+                }
                 calibrationController.onBackendTracksUpdated(
                     tracks = backend.subtitleTracks,
                     selectedTrackId = backend.selectedSubtitleTrackId,

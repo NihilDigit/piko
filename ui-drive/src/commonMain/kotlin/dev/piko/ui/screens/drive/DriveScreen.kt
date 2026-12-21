@@ -61,6 +61,9 @@ import dev.piko.ui.LocalDetachedImageViewer
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.ObserveMessages
+import dev.piko.ui.components.showAction
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.SheetAction
@@ -199,6 +202,7 @@ internal class DriveRuntimeContext(
     val instantState: InstantSheetState?,
     val taskSlot: TaskSlot,
     val snackbarHostState: SnackbarHostState,
+    val pendingActionMessage: () -> String?,
 )
 
 /**
@@ -318,18 +322,22 @@ fun DriveScreen(
         viewModel.effects.collect { effect ->
             when (effect) {
                 is DriveUiEffect.ShowSnackbar ->
-                    snackbarHostState.showSnackbar(effect.message, withDismissAction = true)
+                    launch {
+                        if (effect.isError) snackbarHostState.showError(effect.message)
+                        else snackbarHostState.showBrief(effect.message)
+                    }
                 is DriveUiEffect.CopyToClipboard -> {
                     platform.copyToClipboard(effect.label, effect.text)
-                    snackbarHostState.showSnackbar(effect.message, withDismissAction = true)
+                    launch { snackbarHostState.showBrief(effect.message) }
                 }
                 is DriveUiEffect.OpenExternalPlayer -> {
                     val opened = platform.externalPlayer?.open(effect.url, effect.fileName) == true
                     if (!opened) {
-                        snackbarHostState.showSnackbar(
-                            tr("无法用外部播放器打开", "Unable to open in external player", "外部プレーヤーで開けません", "외부 플레이어에서 열 수 없습니다", "無法使用外部播放器開啟"),
-                            withDismissAction = true,
-                        )
+                        launch {
+                            snackbarHostState.showError(
+                                tr("无法用外部播放器打开", "Unable to open in external player", "外部プレーヤーで開けません", "외부 플레이어에서 열 수 없습니다", "無法使用外部播放器開啟"),
+                            )
+                        }
                     }
                 }
                 is DriveUiEffect.OpenLocalContainingFolder ->
@@ -524,6 +532,7 @@ fun DriveScreen(
         instantState = instantState,
         taskSlot = taskSlot,
         snackbarHostState = snackbarHostState,
+        pendingActionMessage = { viewModel.pendingActionMessage },
     )
     val snapshot = DriveViewSnapshot(
         isWorkspaceBrowser = isWorkspaceBrowser,
@@ -714,10 +723,9 @@ private fun DriveLifecycleEffects(
 ) {
     LaunchedEffect(state) {
         state.pasteNotices.collect { notice ->
-            val result = snackbarHostState.showSnackbar(
+            val result = snackbarHostState.showAction(
                 notice.message,
                 actionLabel = tr("返回原文件夹", "Return to source folder", "元のフォルダーに戻る", "원래 폴더로 돌아가기", "返回原資料夾"),
-                withDismissAction = true,
             )
             if (result == SnackbarResult.ActionPerformed && state.acceptsActions) {
                 navigation.updateFolderStack(notice.originStack)
@@ -752,15 +760,6 @@ private fun DriveLifecycleEffects(
         browserSession?.initialized = true
     }
 
-    LaunchedEffect(state.preparingEntryId) {
-        if (state.preparingEntryId == null) return@LaunchedEffect
-        delay(400)
-        snackbarHostState.showSnackbar(
-            tr("正在读取压缩包内容…", "Reading archive contents…", "圧縮ファイルの内容を読み込み中…", "압축 파일 내용 읽는 중…", "正在讀取壓縮檔內容…"),
-            duration = SnackbarDuration.Indefinite,
-        )
-    }
-
     val latestNavigateToPlayer by rememberUpdatedState(onNavigateToPlayer)
     LaunchedEffect(instantState) {
         if (instantState == null) return@LaunchedEffect
@@ -771,47 +770,12 @@ private fun DriveLifecycleEffects(
         }
         launch {
             instantState.messages.collect { msg ->
-                if (!addLink.isExpanded) snackbarHostState.showSnackbar(msg, withDismissAction = true)
+                if (!addLink.isExpanded) snackbarHostState.showBrief(msg)
             }
         }
     }
 
-    val latestAcceptsNavigation by rememberUpdatedState(acceptsNavigation)
-    val openTransfers by rememberUpdatedState(onOpenTransfers)
     val latestOnLocated by rememberUpdatedState(onLocatedFileChanged)
-    LaunchedEffect(Unit) {
-        fun announce(message: String, stillRunning: () -> Boolean) {
-            val shownJob = launch {
-                val result = snackbarHostState.showSnackbar(message, actionLabel = tr("查看", "View", "表示", "보기", "檢視"), withDismissAction = true)
-                if (result == SnackbarResult.ActionPerformed) openTransfers()
-            }
-            launch {
-                snapshotFlow { stillRunning() }.first { !it }
-                shownJob.cancel()
-            }
-        }
-        var wasExtracting = archiveSession.jobs.isNotEmpty()
-        var wasVaulting = vaultSession.isRunning
-        snapshotFlow { archiveSession.jobs.isNotEmpty() to vaultSession.isRunning }.collect { (extracting, vaulting) ->
-            if (latestAcceptsNavigation) {
-                if (extracting && !wasExtracting) {
-                    announce(tr("已开始解压", "Extraction started", "解凍を開始しました", "압축 해제 시작됨", "已開始解壓縮")) {
-                        archiveSession.jobs.isNotEmpty()
-                    }
-                }
-                if (vaulting && !wasVaulting) {
-                    val label = if (vaultSession.restoreProgress != null) {
-                        tr("已开始取消归档", "Unarchiving started", "アーカイブの解除を開始しました", "보관 해제 시작됨", "已開始取消歸檔")
-                    } else {
-                        tr("已开始归档", "Archiving started", "アーカイブを開始しました", "보관 시작됨", "已開始歸檔")
-                    }
-                    announce(label) { vaultSession.isRunning }
-                }
-            }
-            wasExtracting = extracting
-            wasVaulting = vaulting
-        }
-    }
 
     LaunchedEffect(gridState, loadedFolderId, navigation) {
         val folderId = loadedFolderId ?: return@LaunchedEffect

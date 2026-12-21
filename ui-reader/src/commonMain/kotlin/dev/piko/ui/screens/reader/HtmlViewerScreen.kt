@@ -46,6 +46,8 @@ import dev.piko.ui.components.IslandPage
 import dev.piko.ui.components.IslandTitle
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.PikoErrorState
+import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
 import dev.piko.ui.components.PikoScaffold
 import dev.piko.ui.components.PikoTopBar
 import dev.piko.ui.components.PinnedPriority
@@ -97,7 +99,7 @@ fun HtmlViewerScreen(
     val reducedMotion = LocalPikoMotion.current.reduced
     val windowVisible = LocalWindowVisible.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarHostState = LocalRootSnackbar.current
 
     var proxyHandle by remember(fileId, parentFolderId, localPath) { mutableStateOf<DocumentProxyHandle?>(null) }
     var proxyError by remember(fileId, parentFolderId, localPath) { mutableStateOf<String?>(null) }
@@ -194,14 +196,7 @@ fun HtmlViewerScreen(
             icon = Icons.Outlined.Code,
             label = jsLabel,
             onClick = {
-                val next = !javascriptEnabled
-                javascriptEnabled = next
-                scope.launch {
-                    snackbarHostState.showSnackbar(
-                        if (next) jsEnabledNotice else jsDisabledNotice,
-                        withDismissAction = true,
-                    )
-                }
+                javascriptEnabled = !javascriptEnabled
             },
             checked = javascriptEnabled,
         ),
@@ -249,7 +244,7 @@ fun HtmlViewerScreen(
                 moreActions = moreActions,
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Box(
             modifier = Modifier

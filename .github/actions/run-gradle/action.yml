@@ -57,7 +57,7 @@ runs:
       run: |
         $maxAttempts = [int]$env:MAX_ATTEMPTS
         $delay = [int]$env:DELAY_SECONDS
-        $transientPattern = 'status code 429|Too Many Requests|status code 50[234]|Could not (GET|HEAD)|Connection reset|Read timed out|Connect timed out'
+        $transientPattern = 'status code 429|Too Many Requests|status code 50[234]|Could not (GET|HEAD)|Connection reset|Read timed out|Connect timed out|UnknownHostException|No such host is known'
         for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
           $logFile = [System.IO.Path]::GetTempFileName()
           try {

@@ -44,6 +44,7 @@ import dev.piko.shared.data.DriveChangeJournal
 import dev.piko.shared.i18n.tr
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.CompactProgressIndicator
 import dev.piko.ui.components.IslandHeaderSpace
@@ -84,7 +85,7 @@ fun OperationHistoryScreen(
 
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(hostState = snackbarHostState) },
         island = IslandPage(header = {
             if (onBackClick != null) {
                 TooltipIconButton(

@@ -170,7 +170,7 @@ internal fun WorkspaceContextHost(
                                     content = {
                                         Box(Modifier.fillMaxSize()) {
                                             content()
-                                            SnackbarHost(
+                                            dev.piko.ui.components.PikoSnackbarHost(
                                                 hostState = dev.piko.ui.LocalRootSnackbar.current,
                                                 modifier = androidx.compose.ui.Alignment.BottomCenter.let { align ->
                                                     Modifier.align(align).padding(horizontal = 16.dp, vertical = 12.dp)
@@ -194,7 +194,7 @@ internal fun WorkspaceContextHost(
                                                 persistentActions = { WorkspaceControls() },
                                             )
                                         },
-                                        snackbarHost = { SnackbarHost(dev.piko.ui.LocalRootSnackbar.current) },
+                                        snackbarHost = { dev.piko.ui.components.PikoSnackbarHost(dev.piko.ui.LocalRootSnackbar.current) },
                                     ) { padding ->
                                         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { content() }
                                     }

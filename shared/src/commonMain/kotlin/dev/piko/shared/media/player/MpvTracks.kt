@@ -131,6 +131,20 @@ fun imageSubtitleFormatLabel(codec: String?): String? {
     }
 }
 
+/** 判断字幕轨是否属于 ASS / SSA 特效字幕（自带字体、字号与底色样式，需显式覆盖才会应用自定义样式）。 */
+fun isAssSubtitleTrack(track: MediaTrack): Boolean {
+    if (track.isImage) return false
+    val codec = track.codec?.trim()?.lowercase()
+    if (codec == "ass" || codec == "ssa") return true
+    val ext = track.externalFilename
+        ?.substringBefore('?')
+        ?.substringBefore('#')
+        ?.substringAfterLast('.')
+        ?.trim()
+        ?.lowercase()
+    return ext == "ass" || ext == "ssa"
+}
+
 /**
  * 两端 mpv 共用的字幕语言偏好（slang）：按当前界面语言自动切换简体/繁体优先级。
  * 繁体中文界面下繁体优先（zh-TW/zh-HK/zh-Hant/cht/tc/big5）；简体中文与其他语言默认简体优先。

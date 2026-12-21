@@ -105,10 +105,10 @@ object SubtitleTimelineRewriter {
         val rawEnd = (scaleA * endMs.toDouble() + offsetB.toDouble()).roundToLong()
         if (rawEnd <= 0L) return null
         val clampedStart = rawStart.coerceAtLeast(0L)
-        val minProtectedDuration = if (originalDuration > 0L) {
-            maxOf(minStepFloorMs, minOf(originalDuration, MIN_CUE_DURATION_MS))
-        } else {
-            0L
+        val minProtectedDuration = when {
+            originalDuration <= 0L -> 0L
+            rawStart < 0L -> maxOf(minStepFloorMs, minOf(originalDuration, MIN_CUE_DURATION_MS))
+            else -> minStepFloorMs
         }
         val safeEnd = maxOf(rawEnd, clampedStart + minProtectedDuration)
         return clampedStart to safeEnd
@@ -357,18 +357,32 @@ object SubtitleTimelineRewriter {
         clampShiftMs: Long,
     ): String {
         if ('{' !in rawText || '\\' !in rawText) return rawText
-        fun mapRelMs(rawVal: String): String {
-            val ms = rawVal.toLongOrNull() ?: return rawVal
-            val scaled = (scaleA * ms.toDouble()).roundToLong() - clampShiftMs
-            return scaled.coerceAtLeast(0L).toString()
+        fun mapRelMs(rawVal: String): Long? {
+            val ms = rawVal.toLongOrNull() ?: return null
+            return ((scaleA * ms.toDouble()).roundToLong() - clampShiftMs).coerceAtLeast(0L)
         }
         return ASS_OVERRIDE_BLOCK_REGEX.replace(rawText) { blockMatch ->
             var block = blockMatch.value
             block = ASS_T_TAG_REGEX.replace(block) { m ->
-                "${m.groupValues[1]}${mapRelMs(m.groupValues[2])}${m.groupValues[3]}${mapRelMs(m.groupValues[4])}${m.groupValues[5]}"
+                val orig1 = m.groupValues[2].toLongOrNull()
+                val orig2 = m.groupValues[4].toLongOrNull()
+                val mapped1 = mapRelMs(m.groupValues[2])
+                var mapped2 = mapRelMs(m.groupValues[4])
+                // ASS 规范中 \t(0, 0) 表示整句持续渐变；原本非 (0, 0) 经跨零截断归零后改写为 (0, 1) 保持即时完成
+                if (orig1 != null && orig2 != null && (orig1 != 0L || orig2 != 0L) && mapped1 == 0L && mapped2 == 0L) {
+                    mapped2 = 1L
+                }
+                "${m.groupValues[1]}${mapped1?.toString() ?: m.groupValues[2]}${m.groupValues[3]}${mapped2?.toString() ?: m.groupValues[4]}${m.groupValues[5]}"
             }
             block = ASS_MOVE_TIMED_REGEX.replace(block) { m ->
-                "${m.groupValues[1]}${mapRelMs(m.groupValues[2])}${m.groupValues[3]}${mapRelMs(m.groupValues[4])}${m.groupValues[5]}"
+                val orig1 = m.groupValues[2].toLongOrNull()
+                val orig2 = m.groupValues[4].toLongOrNull()
+                val mapped1 = mapRelMs(m.groupValues[2])
+                var mapped2 = mapRelMs(m.groupValues[4])
+                if (orig1 != null && orig2 != null && (orig1 != 0L || orig2 != 0L) && mapped1 == 0L && mapped2 == 0L) {
+                    mapped2 = 1L
+                }
+                "${m.groupValues[1]}${mapped1?.toString() ?: m.groupValues[2]}${m.groupValues[3]}${mapped2?.toString() ?: m.groupValues[4]}${m.groupValues[5]}"
             }
             block
         }

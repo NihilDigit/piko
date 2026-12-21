@@ -94,6 +94,7 @@ import dev.piko.ui.components.trackInputModality
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
+import dev.piko.ui.components.showError
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
 import dev.piko.ui.platform.LocalWindowResizing
@@ -878,7 +879,7 @@ fun PikoMainScaffold(
                                                 } else {
                                                     coroutineScope.launch {
                                                         val parentStack = (workspaceModel.awaitPathLookup(folderId) ?: return@launch).getOrElse {
-                                                            rootSnackbar.showSnackbar(
+                                                            rootSnackbar.showError(
                                                                 tr(
                                                                     "找不到目标文件夹，可能已被移动或删除",
                                                                     "Folder not found; it may have moved or been deleted",
@@ -886,7 +887,6 @@ fun PikoMainScaffold(
                                                                     "폴더를 찾을 수 없습니다. 이동되었거나 삭제되었을 수 있습니다",
                                                                     "找不到目標資料夾，可能已被移動或刪除",
                                                                 ),
-                                                                withDismissAction = true,
                                                             )
                                                             return@launch
                                                         }

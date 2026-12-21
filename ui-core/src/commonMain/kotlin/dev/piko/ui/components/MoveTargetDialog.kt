@@ -411,11 +411,9 @@ private fun FolderPickerContent(
     LaunchedEffect(loadError) {
         if (loadError == null) return@LaunchedEffect
         loadError = null
-        val result = snackbarHostState.showSnackbar(
+        val result = snackbarHostState.showError(
             message = tr("加载失败", "Failed to load", "読み込みに失敗しました", "불러오지 못했습니다", "載入失敗"),
             actionLabel = tr("重试", "Retry", "再試行", "다시 시도", "重試"),
-            withDismissAction = true,
-            duration = SnackbarDuration.Long,
         )
         if (result == SnackbarResult.ActionPerformed) {
             reloadTrigger++
@@ -449,7 +447,7 @@ private fun FolderPickerContent(
                 }
             },
         containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(hostState = snackbarHostState) },
         topBar = {
             PikoTopBar(
                 title = title,
@@ -632,7 +630,7 @@ private fun FolderPickerContent(
                 .onFailure { error ->
                     isCreatingFolder = false
                     showNewFolderDialog = false
-                    snackbarHostState.showSnackbar(tr("新建文件夹失败", "Failed to create folder", "フォルダーを作成できませんでした", "폴더를 만들지 못했습니다", "新增資料夾失敗"), withDismissAction = true)
+                    snackbarHostState.showError(tr("新建文件夹失败", "Failed to create folder", "フォルダーを作成できませんでした", "폴더를 만들지 못했습니다", "新增資料夾失敗"))
                 }
         }
     }

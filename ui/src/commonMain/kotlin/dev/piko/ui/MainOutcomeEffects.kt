@@ -22,6 +22,8 @@ import dev.piko.shared.state.FileWriteCompletion
 import dev.piko.shared.state.InstantSaveOutcome
 import dev.piko.shared.state.OfflineSubmitStatus
 import dev.piko.shared.state.VaultEntryEditCompletion
+import dev.piko.ui.components.showAction
+import dev.piko.ui.components.showError
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.workbench.TaskSlot
 import dev.piko.ui.workbench.WorkspaceViewModel
@@ -64,29 +66,11 @@ internal fun MainOutcomeEffects(
         if (detectClipboard && clipboardWindowFocused) {
             val links = ClipboardLinkDetection.session.detect(clipboardPlatform.readClipboardText())
             if (links != null) {
-                val result = rootSnackbar.showSnackbar(
+                val result = rootSnackbar.showAction(
                     tr("检测到剪贴板中的链接", "Link detected in clipboard", "クリップボードにリンクがあります", "클립보드에서 링크 감지됨", "偵測到剪貼簿中的連結"),
                     actionLabel = tr("解析", "Resolve", "解析", "분석", "解析"),
-                    withDismissAction = true,
                 )
                 if (result == SnackbarResult.ActionPerformed) latestOpenAddLink(links)
-            }
-        }
-    }
-
-    LaunchedEffect(services.uploadManager) {
-        services.uploadManager.enqueued.collect { event ->
-            if (event.account == services.driveRepository.currentAccount && !latestOnTransfersTab) {
-                launch {
-                    val result = rootSnackbar.showSnackbar(
-                        tr("已加入上传队列（${event.count} 项）", "Added to upload queue (${enCount(event.count, "item", "items")})", "アップロードキューに追加しました（${event.count} 項目）", "업로드 대기열에 추가했습니다 (${event.count}개 항목)", "已加入上傳佇列（${event.count} 項）"),
-                        actionLabel = tr("查看", "View", "表示", "보기", "檢視"),
-                        withDismissAction = true,
-                    )
-                    if (result == SnackbarResult.ActionPerformed && event.account == services.driveRepository.currentAccount) {
-                        latestOpenTransfers()
-                    }
-                }
             }
         }
     }
@@ -107,11 +91,17 @@ internal fun MainOutcomeEffects(
                     groups > 0 -> tr("发现 $groups 组重复文件", "Found $groups duplicate groups", "$groups 組の重複ファイルが見つかりました", "중복 파일 ${groups}개 그룹 찾음", "發現 $groups 組重複檔案")
                     else -> tr("未发现重复文件", "No duplicate files found", "重複ファイルはありません", "중복 파일이 없습니다", "未發現重複檔案")
                 }
-                val result = rootSnackbar.showSnackbar(
-                    message,
-                    actionLabel = tr("查看报告", "View report", "レポートを表示", "보고서 보기", "檢視報告"),
-                    withDismissAction = true,
-                )
+                val result = if (finder.phase == DuplicateFinderState.Phase.FAILED) {
+                    rootSnackbar.showError(
+                        message,
+                        actionLabel = tr("查看报告", "View report", "レポートを表示", "보고서 보기", "檢視報告"),
+                    )
+                } else {
+                    rootSnackbar.showAction(
+                        message,
+                        actionLabel = tr("查看报告", "View report", "レポートを表示", "보고서 보기", "檢視報告"),
+                    )
+                }
                 if (result == SnackbarResult.ActionPerformed && workspaceModel.duplicateSessions[id]?.state === finder) {
                     workspaceModel.activateContext(id, rememberOrigin = true)
                 }
@@ -119,32 +109,10 @@ internal fun MainOutcomeEffects(
         }
     }
 
-    LaunchedEffect(services.instantSession, lifecycle, account) {
-        val session = services.instantSession
-        session.acceptedSubmissions.collect { accepted ->
+    LaunchedEffect(services.instantSession, account) {
+        services.instantSession.acceptedSubmissions.collect { accepted ->
             if (accepted.isLegacySheet && services.addLink.state?.isBlank == true) {
                 services.addLink.forceDiscard()
-            }
-            kotlinx.coroutines.delay(150)
-            if (session.executingSaves.none { it.draftId == accepted.draftId }) return@collect
-            lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (session.executingSaves.none { it.draftId == accepted.draftId }) return@collect
-            val namePart = accepted.title.trim().takeIf { it.isNotEmpty() }?.let { "「$it」" }.orEmpty()
-            val message = if (accepted.isReference) {
-                tr("正在后台以引用保存$namePart", "Saving $namePart as references in background", "バックグラウンドで${namePart}を参照として保存中", "백그라운드에서 $namePart 참조로 저장 중", "正在背景以引用儲存$namePart")
-            } else {
-                tr("正在后台提交保存$namePart", "Submitting $namePart in background", "バックグラウンドで${namePart}を保存中", "백그라운드에서 $namePart 저장 제출 중", "正在背景提交儲存$namePart")
-            }
-            launch {
-                val result = rootSnackbar.showSnackbar(
-                    message,
-                    actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"),
-                    withDismissAction = true,
-                    duration = androidx.compose.material3.SnackbarDuration.Short,
-                )
-                if (result == SnackbarResult.ActionPerformed && services.driveRepository.currentAccount == account) {
-                    latestOpenTransfers()
-                }
             }
         }
     }
@@ -167,8 +135,7 @@ internal fun MainOutcomeEffects(
                     }
                     is InstantSaveOutcome.OfflineTaskCreated -> tr("已提交云端保存", "Cloud save submitted", "クラウドへの保存を送信しました", "클라우드 저장 제출 완료", "已提交雲端儲存")
                 }
-                rootSnackbar.currentSnackbarData?.dismiss()
-                val result = rootSnackbar.showSnackbar(message, actionLabel = tr("查看", "View", "表示", "보기", "檢視"), withDismissAction = true)
+                val result = rootSnackbar.showAction(message, actionLabel = tr("查看", "View", "表示", "보기", "檢視"))
                 if (session.pendingCompletions.value.none { it.id == completion.id }) return@collect
                 session.acknowledgeCompletion(completion.id)
                 if (result == SnackbarResult.ActionPerformed) {
@@ -187,7 +154,7 @@ internal fun MainOutcomeEffects(
             services.fileWrites.mutations.outcomes.filter { it.result.completion != FileWriteCompletion.SUCCEEDED }.map { it.account to it.result.message },
         ).collect { (owner, message) ->
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (owner == services.driveRepository.currentAccount) rootSnackbar.showSnackbar(message, withDismissAction = true)
+            if (owner == services.driveRepository.currentAccount) rootSnackbar.showError(message)
         }
     }
 
@@ -195,8 +162,8 @@ internal fun MainOutcomeEffects(
         services.instantSaveRecords.outcomes.collect { outcome ->
             if (outcome.account != services.driveRepository.currentAccount) return@collect
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (outcome.account != services.driveRepository.currentAccount) return@collect
-            val answer = rootSnackbar.showSnackbar(outcome.message, actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"), withDismissAction = true)
+            if (outcome.account != services.driveRepository.currentAccount || latestOnTransfersTab) return@collect
+            val answer = rootSnackbar.showAction(outcome.message, actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"))
             if (answer == SnackbarResult.ActionPerformed && outcome.account == services.driveRepository.currentAccount) latestOpenTransfers()
         }
     }
@@ -205,8 +172,8 @@ internal fun MainOutcomeEffects(
         services.uploadManager.preparationOutcomes.collect { outcome ->
             if (outcome.account != services.driveRepository.currentAccount) return@collect
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (outcome.account != services.driveRepository.currentAccount || services.uploadManager.preparations.value.none { it.id == outcome.id }) return@collect
-            val answer = rootSnackbar.showSnackbar(outcome.result?.message.orEmpty(), actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"), withDismissAction = true)
+            if (outcome.account != services.driveRepository.currentAccount || latestOnTransfersTab || services.uploadManager.preparations.value.none { it.id == outcome.id }) return@collect
+            val answer = rootSnackbar.showAction(outcome.result?.message.orEmpty(), actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"))
             if (answer == SnackbarResult.ActionPerformed && outcome.account == services.driveRepository.currentAccount) latestOpenTransfers()
         }
     }
@@ -216,8 +183,8 @@ internal fun MainOutcomeEffects(
         submissions.outcomes.collect { outcome ->
             if (outcome.account != services.driveRepository.currentAccount || outcome.status == OfflineSubmitStatus.COMPLETE) return@collect
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (outcome.account != services.driveRepository.currentAccount || submissions.works.value.none { it.id == outcome.id }) return@collect
-            val answer = rootSnackbar.showSnackbar(outcome.message, actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"), withDismissAction = true)
+            if (outcome.account != services.driveRepository.currentAccount || latestOnTransfersTab || submissions.works.value.none { it.id == outcome.id }) return@collect
+            val answer = rootSnackbar.showAction(outcome.message, actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"))
             if (answer == SnackbarResult.ActionPerformed && outcome.account == services.driveRepository.currentAccount) latestOpenTransfers()
         }
     }
@@ -231,11 +198,10 @@ internal fun MainOutcomeEffects(
             ) return@collect
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
             val work = services.fileWrites.works.value.firstOrNull { it.id == outcome.workId } ?: return@collect
-            if (outcome.account != services.driveRepository.currentAccount) return@collect
-            val answer = rootSnackbar.showSnackbar(
+            if (outcome.account != services.driveRepository.currentAccount || latestOnTransfersTab) return@collect
+            val answer = rootSnackbar.showAction(
                 "${outcome.title}：${outcome.result.message}",
                 actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"),
-                withDismissAction = true,
             )
             if (answer == SnackbarResult.ActionPerformed && outcome.account == services.driveRepository.currentAccount) latestOpenTransfers()
         }

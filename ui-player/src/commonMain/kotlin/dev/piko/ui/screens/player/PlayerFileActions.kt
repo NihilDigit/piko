@@ -22,6 +22,7 @@ import dev.piko.ui.screens.drive.DriveActions
 import dev.piko.ui.screens.share.ShareDialog
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -31,12 +32,18 @@ import kotlinx.coroutines.launch
  * 本机副本（[isLocalPlayback]）已经下过了，不给下载。分享框在这里画，提示经 [onMessage] 交给播放器的 Snackbar。
  */
 @Composable
-fun rememberPlayerFileActions(fileId: String, isLocalPlayback: Boolean, onMessage: (String) -> Unit): List<SheetAction> {
+fun rememberPlayerFileActions(
+    fileId: String,
+    isLocalPlayback: Boolean,
+    onBusyChange: (String?) -> Unit = {},
+    onMessage: (String) -> Unit,
+): List<SheetAction> {
     if (fileId.isEmpty() || dev.piko.shared.data.LocalLocation.isLocal(fileId)) return emptyList()
     val services = LocalPikoServices.current
     val platform = LocalPikoPlatform.current
     val scope = rememberCoroutineScope()
     val message by rememberUpdatedState(onMessage)
+    val setBusy by rememberUpdatedState(onBusyChange)
     var sharing by remember { mutableStateOf<FileStat?>(null) }
     val downloads = rememberDownloadLauncher()
     val isVaulted = VaultEntry.isVaulted(fileId)
@@ -107,6 +114,7 @@ fun rememberPlayerFileActions(fileId: String, isLocalPlayback: Boolean, onMessag
         )
     }
 
+    var busyToken by remember { mutableStateOf(0L) }
     val currentLanguage = dev.piko.shared.i18n.PikoLocale.effectiveLanguage
     // 名字与图标取自网盘的同名操作，两处叫法一致；下载、复制直链、星标、分享排成一排
     return remember(fileId, isLocalPlayback, isNonVaultLeased, isVaulted, isStarred, downloads, services, platform, scope, currentLanguage) {
@@ -129,9 +137,20 @@ fun rememberPlayerFileActions(fileId: String, isLocalPlayback: Boolean, onMessag
                 add(
                     DriveActions.copyDownloadLink {
                         scope.launch {
-                            val url = services.mediaRepository.fetchDownloadUrl(fileId)
-                                .logFailure(TAG, "Failed to fetch download URL in player for ${logFile(fileId, "")}")
-                                .getOrNull()
+                            val token = ++busyToken
+                            val busyLabel = tr("正在获取下载链接…", "Fetching download link…", "ダウンロードリンクを取得中…", "다운로드 링크 가져오는 중…", "正在取得下載連結…")
+                            val showBusy = launch {
+                                delay(200)
+                                if (busyToken == token) setBusy(busyLabel)
+                            }
+                            val url = try {
+                                services.mediaRepository.fetchDownloadUrl(fileId)
+                                    .logFailure(TAG, "Failed to fetch download URL in player for ${logFile(fileId, "")}")
+                                    .getOrNull()
+                            } finally {
+                                showBusy.cancel()
+                                if (busyToken == token) setBusy(null)
+                            }
                             if (!url.isNullOrBlank()) {
                                 platform.copyToClipboard(tr("下载链接", "Download link", "ダウンロードリンク", "다운로드 링크", "下載連結"), url)
                                 message(tr("已复制下载链接", "Download link copied", "ダウンロードリンクをコピーしました", "다운로드 링크를 복사했습니다", "已複製下載連結"))

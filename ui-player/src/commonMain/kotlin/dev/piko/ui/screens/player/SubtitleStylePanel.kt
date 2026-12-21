@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -41,8 +43,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -51,13 +55,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -86,12 +93,15 @@ import dev.piko.shared.media.player.SubtitleBackgroundPreset
 import dev.piko.shared.media.player.SubtitleFontPreset
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.imageSubtitleFormatLabel
+import dev.piko.shared.media.player.isAssSubtitleTrack
 import dev.piko.ui.components.MenuMotion
 import dev.piko.ui.components.PikoDropdownMenu
 import dev.piko.ui.components.menuItemShape
 import dev.piko.ui.i18n.stringResource
+import dev.piko.ui.platform.ImportedSubtitleFontInfo
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.resources.Res
+import dev.piko.ui.resources.subtitle_style_ass_notice
 import dev.piko.ui.resources.subtitle_style_background
 import dev.piko.ui.resources.subtitle_style_background_color
 import dev.piko.ui.resources.subtitle_style_background_desc
@@ -104,9 +114,14 @@ import dev.piko.ui.resources.subtitle_style_bg_espresso
 import dev.piko.ui.resources.subtitle_style_bg_forest
 import dev.piko.ui.resources.subtitle_style_bg_midnight
 import dev.piko.ui.resources.subtitle_style_bg_plum
+import dev.piko.ui.resources.subtitle_style_disabled_notice
 import dev.piko.ui.resources.subtitle_style_font
 import dev.piko.ui.resources.subtitle_style_font_choose
 import dev.piko.ui.resources.subtitle_style_font_default
+import dev.piko.ui.resources.subtitle_style_font_delete
+import dev.piko.ui.resources.subtitle_style_font_import
+import dev.piko.ui.resources.subtitle_style_font_import_failed
+import dev.piko.ui.resources.subtitle_style_font_imported_tag
 import dev.piko.ui.resources.subtitle_style_font_missing_fallback
 import dev.piko.ui.resources.subtitle_style_font_monospace
 import dev.piko.ui.resources.subtitle_style_font_serif
@@ -125,9 +140,11 @@ import dev.piko.ui.resources.subtitle_style_reset
 import dev.piko.ui.resources.subtitle_style_size
 import dev.piko.ui.resources.subtitle_style_size_decrease
 import dev.piko.ui.resources.subtitle_style_size_increase
+import dev.piko.ui.resources.subtitle_style_unsupported_player_notice
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.tabular
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -144,11 +161,13 @@ internal fun SubtitleStyledText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    fontReloadVersion: Int = 0,
 ) {
     val clean = remember(style) { style.sanitize() }
     val platform = LocalPikoPlatform.current
+    val platformFontVersion by platform.subtitleFontsVersion.collectAsState()
     val density = LocalDensity.current
-    val fontFamily = remember(platform, clean.fontPreset, clean.customFontFamily) {
+    val fontFamily = remember(platform, clean.fontPreset, clean.customFontFamily, fontReloadVersion, platformFontVersion) {
         when (clean.fontPreset) {
             SubtitleFontPreset.Default -> platform.fontFamily
             SubtitleFontPreset.Serif -> FontFamily.Serif
@@ -228,6 +247,7 @@ internal fun SubtitleCueRenderer(
     text: String,
     style: SubtitleStylePrefs,
     modifier: Modifier = Modifier,
+    fontReloadVersion: Int = 0,
 ) {
     val clean = remember(style) { style.sanitize() }
     val density = LocalDensity.current
@@ -273,6 +293,7 @@ internal fun SubtitleCueRenderer(
                 fontSize = scaledFontSp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                fontReloadVersion = fontReloadVersion,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset { IntOffset(0, yPx) }
@@ -295,12 +316,24 @@ internal fun SubtitleStylePanel(
     onCommit: (SubtitleStylePrefs) -> Unit,
     modifier: Modifier = Modifier,
     selectedSubtitleTrack: MediaTrack? = null,
+    hasAnySubtitleTracks: Boolean = selectedSubtitleTrack != null,
+    aiSubtitlesEnabled: Boolean = false,
+    supportsVideoSubtitleStyle: Boolean = true,
 ) {
     val platform = LocalPikoPlatform.current
-    var draft by remember(style) { mutableStateOf(style.sanitize()) }
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf(style.sanitize()) }
+    LaunchedEffect(style) {
+        draft = style.sanitize()
+    }
     var availableFonts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var importedFonts by remember { mutableStateOf<List<ImportedSubtitleFontInfo>>(emptyList()) }
     var fontsLoaded by remember { mutableStateOf(false) }
+    var fontReloadVersion by remember { mutableIntStateOf(0) }
+    var importFontError by remember { mutableStateOf(false) }
+
     LaunchedEffect(platform) {
+        importedFonts = platform.listImportedSubtitleFonts()
         availableFonts = platform.listSubtitleFonts()
         fontsLoaded = true
     }
@@ -309,6 +342,24 @@ internal fun SubtitleStylePanel(
         val clean = updated.sanitize()
         draft = clean
         onCommit(clean)
+    }
+
+    val launchFontImport = platform.rememberSubtitleFontImportLauncher { result ->
+        result.onSuccess { imported ->
+            importFontError = false
+            scope.launch {
+                importedFonts = platform.listImportedSubtitleFonts()
+                fontReloadVersion++
+                applyInstant(
+                    draft.copy(
+                        fontPreset = SubtitleFontPreset.Custom,
+                        customFontFamily = imported.familyName,
+                    ),
+                )
+            }
+        }.onFailure {
+            importFontError = true
+        }
     }
 
     val presetOptions = remember {
@@ -321,11 +372,34 @@ internal fun SubtitleStylePanel(
     val defaultFontLabel = stringResource(Res.string.subtitle_style_font_default)
     val serifFontLabel = stringResource(Res.string.subtitle_style_font_serif)
     val monoFontLabel = stringResource(Res.string.subtitle_style_font_monospace)
+    val importedFontNames = remember(importedFonts) {
+        importedFonts.map { it.familyName.lowercase() }.toSet()
+    }
+    val menuFontEntries = remember(importedFonts, availableFonts, importedFontNames) {
+        buildList {
+            importedFonts.forEach { add(it.familyName to true) }
+            availableFonts.forEach { family ->
+                if (family.lowercase() !in importedFontNames) {
+                    add(family to false)
+                }
+            }
+        }
+    }
     val customFontMissing = fontsLoaded &&
         draft.fontPreset == SubtitleFontPreset.Custom &&
         draft.customFontFamily != null &&
-        availableFonts.isNotEmpty() &&
-        availableFonts.none { it.equals(draft.customFontFamily, ignoreCase = true) }
+        menuFontEntries.none { (family, _) -> family.equals(draft.customFontFamily, ignoreCase = true) } &&
+        platform.resolveSubtitleFontFamily(draft.customFontFamily.orEmpty()) == null
+
+    val isImageSubtitle = supportsVideoSubtitleStyle && !aiSubtitlesEnabled && selectedSubtitleTrack?.isImage == true
+    val isAssSubtitle = supportsVideoSubtitleStyle &&
+        !aiSubtitlesEnabled &&
+        selectedSubtitleTrack != null &&
+        isAssSubtitleTrack(selectedSubtitleTrack)
+    val isAssLocked = isAssSubtitle && !draft.overrideAssStyles
+    val isVideoSubtitleUnsupported = !aiSubtitlesEnabled && !supportsVideoSubtitleStyle
+    val isSubtitleDisabled = supportsVideoSubtitleStyle && !aiSubtitlesEnabled && selectedSubtitleTrack == null && hasAnySubtitleTracks
+    val styleControlsEnabled = !isImageSubtitle && !isAssLocked
 
     Column(
         modifier = modifier
@@ -343,44 +417,48 @@ internal fun SubtitleStylePanel(
                 "夜色穿過遠山的霧，燈火在河面輕輕搖晃",
             ),
             style = draft,
+            fontReloadVersion = fontReloadVersion,
         )
 
-        if (selectedSubtitleTrack?.isImage == true) {
-            val formatLabel = imageSubtitleFormatLabel(selectedSubtitleTrack.codec)
-            val noticeText = if (formatLabel != null) {
-                stringResource(Res.string.subtitle_style_image_notice, formatLabel)
-            } else {
-                stringResource(Res.string.subtitle_style_image_notice_generic)
+        when {
+            isVideoSubtitleUnsupported -> {
+                SubtitleStyleNoticeBanner(
+                    text = stringResource(Res.string.subtitle_style_unsupported_player_notice),
+                )
             }
-            Surface(
-                shape = RoundedCornerShape(SEGMENT_OUTER_CORNER),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        modifier = Modifier.padding(top = 1.dp).size(18.dp),
-                    )
-                    Text(
-                        text = noticeText,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
+            isImageSubtitle -> {
+                val formatLabel = imageSubtitleFormatLabel(selectedSubtitleTrack?.codec)
+                val noticeText = if (formatLabel != null) {
+                    stringResource(Res.string.subtitle_style_image_notice, formatLabel)
+                } else {
+                    stringResource(Res.string.subtitle_style_image_notice_generic)
                 }
+                SubtitleStyleNoticeBanner(text = noticeText)
+            }
+            isAssSubtitle -> {
+                SubtitleStyleSwitchCard(
+                    title = stringResource(Res.string.subtitle_style_override_ass),
+                    description = stringResource(
+                        if (draft.overrideAssStyles) {
+                            Res.string.subtitle_style_override_ass_desc
+                        } else {
+                            Res.string.subtitle_style_ass_notice
+                        },
+                    ),
+                    checked = draft.overrideAssStyles,
+                    onCheckedChange = { checked -> applyInstant(draft.copy(overrideAssStyles = checked)) },
+                )
+            }
+            isSubtitleDisabled -> {
+                SubtitleStyleNoticeBanner(
+                    text = stringResource(Res.string.subtitle_style_disabled_notice),
+                )
             }
         }
 
         SubtitleBackgroundCard(
             draft = draft,
+            enabled = styleControlsEnabled,
             onToggle = { checked -> applyInstant(draft.copy(showBackground = checked)) },
             onSelectColor = { rgb -> applyInstant(draft.copy(backgroundColorRgb = rgb)) },
             onPreviewOpacity = { nextOpacity ->
@@ -411,101 +489,248 @@ internal fun SubtitleStylePanel(
                 onSelect = { preset ->
                     applyInstant(draft.copy(fontPreset = preset, customFontFamily = null))
                 },
+                enabled = styleControlsEnabled,
             )
-            if (availableFonts.isNotEmpty() || draft.fontPreset == SubtitleFontPreset.Custom) {
+            if (menuFontEntries.isNotEmpty() || platform.canImportSubtitleFont || draft.fontPreset == SubtitleFontPreset.Custom) {
                 Spacer(Modifier.height(10.dp))
                 var fontMenuExpanded by remember { mutableStateOf(false) }
+                val importedTag = stringResource(Res.string.subtitle_style_font_imported_tag)
+                val deleteFontDesc = stringResource(Res.string.subtitle_style_font_delete)
                 Surface(
                     shape = RoundedCornerShape(SEGMENT_OUTER_CORNER),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (styleControlsEnabled) 1f else DISABLED_CONTROL_ALPHA),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.subtitle_style_font_system),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box {
-                            FilledTonalButton(
-                                onClick = { if (availableFonts.isNotEmpty()) fontMenuExpanded = true },
-                                enabled = availableFonts.isNotEmpty(),
-                                shapes = ButtonDefaults.shapes(),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 36.dp).handCursor(availableFonts.isNotEmpty()),
-                            ) {
-                                Text(
-                                    text = if (draft.fontPreset == SubtitleFontPreset.Custom && !draft.customFontFamily.isNullOrBlank()) {
-                                        draft.customFontFamily.orEmpty()
-                                    } else {
-                                        stringResource(Res.string.subtitle_style_font_choose)
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 160.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowDropDown,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            MenuMotion {
-                                PikoDropdownMenu(
-                                    expanded = fontMenuExpanded,
-                                    onDismissRequest = { fontMenuExpanded = false },
-                                    modifier = Modifier.heightIn(max = SUBTITLE_FONT_MENU_MAX_HEIGHT),
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.subtitle_style_font_system),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box {
+                                val canOpenMenu = styleControlsEnabled && menuFontEntries.isNotEmpty()
+                                FilledTonalButton(
+                                    onClick = { if (canOpenMenu) fontMenuExpanded = true },
+                                    enabled = canOpenMenu,
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp).handCursor(canOpenMenu),
                                 ) {
-                                    availableFonts.forEachIndexed { index, family ->
-                                        val isChosen = draft.fontPreset == SubtitleFontPreset.Custom &&
-                                            draft.customFontFamily.equals(family, ignoreCase = true)
-                                        DropdownMenuItem(
-                                            onClick = {
-                                                fontMenuExpanded = false
+                                    Text(
+                                        text = if (draft.fontPreset == SubtitleFontPreset.Custom && !draft.customFontFamily.isNullOrBlank()) {
+                                            draft.customFontFamily.orEmpty()
+                                        } else {
+                                            stringResource(Res.string.subtitle_style_font_choose)
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 160.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowDropDown,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                MenuMotion {
+                                    PikoDropdownMenu(
+                                        expanded = fontMenuExpanded,
+                                        onDismissRequest = { fontMenuExpanded = false },
+                                        modifier = Modifier.heightIn(max = SUBTITLE_FONT_MENU_MAX_HEIGHT),
+                                    ) {
+                                        menuFontEntries.forEachIndexed { index, (family, isImported) ->
+                                            val isChosen = draft.fontPreset == SubtitleFontPreset.Custom &&
+                                                draft.customFontFamily.equals(family, ignoreCase = true)
+                                            DropdownMenuItem(
+                                                onClick = {
+                                                    fontMenuExpanded = false
+                                                    importFontError = false
+                                                    applyInstant(
+                                                        draft.copy(
+                                                            fontPreset = SubtitleFontPreset.Custom,
+                                                            customFontFamily = family,
+                                                        ),
+                                                    )
+                                                },
+                                                text = {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = family,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        if (isImported) {
+                                                            Text(
+                                                                text = importedTag,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                shape = menuItemShape(index, menuFontEntries.size),
+                                                trailingContent = if (isChosen) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Check,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (importedFonts.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                importedFonts.forEach { font ->
+                                    val isSelected = draft.fontPreset == SubtitleFontPreset.Custom &&
+                                        draft.customFontFamily.equals(font.familyName, ignoreCase = true)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(MaterialTheme.shapes.small)
+                                            .clickable(enabled = styleControlsEnabled) {
+                                                importFontError = false
                                                 applyInstant(
                                                     draft.copy(
                                                         fontPreset = SubtitleFontPreset.Custom,
-                                                        customFontFamily = family,
+                                                        customFontFamily = font.familyName,
                                                     ),
                                                 )
-                                            },
-                                            text = {
-                                                Text(
-                                                    text = family,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            },
-                                            shape = menuItemShape(index, availableFonts.size),
-                                            trailingContent = if (isChosen) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Check,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            },
+                                            }
+                                            .handCursor(styleControlsEnabled)
+                                            .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = font.familyName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    if (platform.deleteImportedSubtitleFont(font.familyName)) {
+                                                        val refreshedImported = platform.listImportedSubtitleFonts()
+                                                        importedFonts = refreshedImported
+                                                        fontReloadVersion++
+                                                        val currentCustom = draft.customFontFamily
+                                                        val stillAvailable = currentCustom != null && (
+                                                            refreshedImported.any { it.familyName.equals(currentCustom, ignoreCase = true) } ||
+                                                                availableFonts.any { it.equals(currentCustom, ignoreCase = true) }
+                                                            )
+                                                        if (draft.fontPreset == SubtitleFontPreset.Custom && !stillAvailable) {
+                                                            applyInstant(
+                                                                draft.copy(
+                                                                    fontPreset = SubtitleFontPreset.Default,
+                                                                    customFontFamily = null,
+                                                                ),
+                                                            )
+                                                        } else {
+                                                            onPreview(draft)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            enabled = styleControlsEnabled,
+                                            modifier = Modifier.size(32.dp).handCursor(styleControlsEnabled),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = deleteFontDesc,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
+                                }
+                            }
+                        }
+
+                        if (platform.canImportSubtitleFont) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        importFontError = false
+                                        launchFontImport()
+                                    },
+                                    enabled = styleControlsEnabled,
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp).handCursor(styleControlsEnabled),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.UploadFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(Res.string.subtitle_style_font_import),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
                                 }
                             }
                         }
                     }
                 }
-                if (customFontMissing) {
+                if (importFontError) {
+                    Text(
+                        text = stringResource(Res.string.subtitle_style_font_import_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 8.dp, top = 6.dp),
+                    )
+                } else if (customFontMissing) {
                     Text(
                         text = stringResource(Res.string.subtitle_style_font_missing_fallback),
                         style = MaterialTheme.typography.bodySmall,
@@ -526,7 +751,9 @@ internal fun SubtitleStylePanel(
             Surface(
                 shape = RoundedCornerShape(SEGMENT_OUTER_CORNER),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (styleControlsEnabled) 1f else DISABLED_CONTROL_ALPHA),
             ) {
                 Row(
                     modifier = Modifier
@@ -535,7 +762,7 @@ internal fun SubtitleStylePanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val canDecrease = draft.fontSize > SubtitleStylePrefs.MIN_FONT_SIZE
+                    val canDecrease = styleControlsEnabled && draft.fontSize > SubtitleStylePrefs.MIN_FONT_SIZE
                     FilledTonalIconButton(
                         onClick = {
                             applyInstant(draft.copy(fontSize = draft.fontSize - SubtitleStylePrefs.FONT_SIZE_STEP))
@@ -562,12 +789,13 @@ internal fun SubtitleStylePanel(
                             }
                         },
                         onValueChangeFinished = { onCommit(draft) },
+                        enabled = styleControlsEnabled,
                         valueRange = SubtitleStylePrefs.MIN_FONT_SIZE.toFloat()..SubtitleStylePrefs.MAX_FONT_SIZE.toFloat(),
                         modifier = Modifier
                             .weight(1f)
                             .semantics { contentDescription = sizeLabel },
                     )
-                    val canIncrease = draft.fontSize < SubtitleStylePrefs.MAX_FONT_SIZE
+                    val canIncrease = styleControlsEnabled && draft.fontSize < SubtitleStylePrefs.MAX_FONT_SIZE
                     FilledTonalIconButton(
                         onClick = {
                             applyInstant(draft.copy(fontSize = draft.fontSize + SubtitleStylePrefs.FONT_SIZE_STEP))
@@ -685,13 +913,6 @@ internal fun SubtitleStylePanel(
             }
         }
 
-        SubtitleStyleSwitchCard(
-            title = stringResource(Res.string.subtitle_style_override_ass),
-            description = stringResource(Res.string.subtitle_style_override_ass_desc),
-            checked = draft.overrideAssStyles,
-            onCheckedChange = { checked -> applyInstant(draft.copy(overrideAssStyles = checked)) },
-        )
-
         if (!draft.isDefault) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -715,10 +936,42 @@ internal fun SubtitleStylePanel(
     }
 }
 
+@Composable
+private fun SubtitleStyleNoticeBanner(
+    text: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(SEGMENT_OUTER_CORNER),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SubtitleBackgroundCard(
     draft: SubtitleStylePrefs,
+    enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onSelectColor: (Int) -> Unit,
     onPreviewOpacity: (Int) -> Unit,
@@ -728,14 +981,16 @@ private fun SubtitleBackgroundCard(
     Surface(
         shape = RoundedCornerShape(SEGMENT_OUTER_CORNER),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else DISABLED_CONTROL_ALPHA),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Switch) { onToggle(!draft.showBackground) }
-                    .handCursor()
+                    .clickable(enabled = enabled, role = Role.Switch) { onToggle(!draft.showBackground) }
+                    .handCursor(enabled)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -755,6 +1010,7 @@ private fun SubtitleBackgroundCard(
                 Switch(
                     checked = draft.showBackground,
                     onCheckedChange = null,
+                    enabled = enabled,
                 )
             }
 
@@ -793,11 +1049,12 @@ private fun SubtitleBackgroundCard(
                                     .clip(CircleShape)
                                     .selectable(
                                         selected = isSelected,
+                                        enabled = enabled,
                                         role = Role.RadioButton,
                                         onClick = { onSelectColor(preset.rgb) },
                                     )
                                     .semantics { contentDescription = swatchLabel }
-                                    .handCursor(),
+                                    .handCursor(enabled),
                             ) {
                                 Surface(
                                     shape = CircleShape,
@@ -851,7 +1108,7 @@ private fun SubtitleBackgroundCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        val canDecrease = draft.backgroundOpacity > SubtitleStylePrefs.MIN_BACKGROUND_OPACITY
+                        val canDecrease = enabled && draft.backgroundOpacity > SubtitleStylePrefs.MIN_BACKGROUND_OPACITY
                         FilledTonalIconButton(
                             onClick = {
                                 val next = (draft.backgroundOpacity - SubtitleStylePrefs.BACKGROUND_OPACITY_STEP)
@@ -884,12 +1141,13 @@ private fun SubtitleBackgroundCard(
                                 }
                             },
                             onValueChangeFinished = onCommitOpacity,
+                            enabled = enabled,
                             valueRange = SubtitleStylePrefs.MIN_BACKGROUND_OPACITY.toFloat()..SubtitleStylePrefs.MAX_BACKGROUND_OPACITY.toFloat(),
                             modifier = Modifier
                                 .weight(1f)
                                 .semantics { contentDescription = opacityLabel },
                         )
-                        val canIncrease = draft.backgroundOpacity < SubtitleStylePrefs.MAX_BACKGROUND_OPACITY
+                        val canIncrease = enabled && draft.backgroundOpacity < SubtitleStylePrefs.MAX_BACKGROUND_OPACITY
                         FilledTonalIconButton(
                             onClick = {
                                 val next = (draft.backgroundOpacity + SubtitleStylePrefs.BACKGROUND_OPACITY_STEP)
@@ -931,6 +1189,7 @@ private fun SubtitleStyleSwitchCard(
     title: String,
     description: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Surface(
@@ -938,9 +1197,10 @@ private fun SubtitleStyleSwitchCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else DISABLED_CONTROL_ALPHA)
             .clip(RoundedCornerShape(SEGMENT_OUTER_CORNER))
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
-            .handCursor(),
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .handCursor(enabled),
     ) {
         Row(
             modifier = Modifier
@@ -964,9 +1224,11 @@ private fun SubtitleStyleSwitchCard(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
             )
         }
     }
 }
 
+private const val DISABLED_CONTROL_ALPHA = 0.5f
 private val SUBTITLE_FONT_MENU_MAX_HEIGHT = 320.dp

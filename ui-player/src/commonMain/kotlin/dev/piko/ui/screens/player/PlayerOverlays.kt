@@ -4,6 +4,7 @@ import dev.piko.ui.resources.*
 import dev.piko.ui.i18n.stringResource
 
 import dev.piko.shared.i18n.tr
+import dev.piko.ui.components.PikoSnackbarCard
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -174,25 +175,12 @@ internal fun ResumeTipCapsule(
         enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it },
         exit = fadeOut(motion.fastEffectsSpec()) + slideOutVertically(motion.fastSpatialSpec()) { it },
     ) {
-        // 与 SnackbarHost 里 withDismissAction 的提示保持同一形态：操作之外再给一个关闭
-        Snackbar(
-            action = {
-                // TextButton 自带的内容色是 primary，会盖掉 Snackbar 给操作区的 inversePrimary；
-                // 在反色的提示条上要用后者，与 SnackbarHost 默认的写法一致
-                TextButton(
-                    onClick = onRestart,
-                    colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
-                ) { Text(stringResource(Res.string.text_play_from_start)) }
-            },
-            dismissAction = {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = tr("关闭", "Close", "閉じる", "닫기", "關閉"))
-                }
-            },
-            modifier = Modifier.widthIn(max = 480.dp),
-        ) {
-            Text(tr("从 ${formatTime(resumedPositionMillis)} 继续播放", "Resume at ${formatTime(resumedPositionMillis)}", "${formatTime(resumedPositionMillis)} から再生", "${formatTime(resumedPositionMillis)}부터 이어 재생", "從 ${formatTime(resumedPositionMillis)} 繼續播放"))
-        }
+        PikoSnackbarCard(
+            message = tr("从 ${formatTime(resumedPositionMillis)} 继续播放", "Resume at ${formatTime(resumedPositionMillis)}", "${formatTime(resumedPositionMillis)} から再生", "${formatTime(resumedPositionMillis)}부터 이어 재생", "從 ${formatTime(resumedPositionMillis)} 繼續播放"),
+            actionLabel = stringResource(Res.string.text_play_from_start),
+            onAction = onRestart,
+            onDismiss = onDismiss,
+        )
     }
 }
 

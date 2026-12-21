@@ -54,7 +54,7 @@ class SubtitleCalibrationSync(
                         if (SubtitleCalibrationProfileStore.encodeForCloud(snapshot) !=
                             SubtitleCalibrationProfileStore.encodeForCloud(handled)
                         ) {
-                            handled = syncSnapshot(account).getOrElse { snapshot }
+                            syncSnapshot(account).onSuccess { handled = it }
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 package dev.piko.ui.screens.drive
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Checklist
@@ -8,8 +9,9 @@ import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarResult
+import dev.piko.ui.components.PikoBusyPill
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -60,6 +62,7 @@ import dev.piko.ui.theme.frame
 import dev.piko.ui.workbench.TaskSlot
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -204,13 +207,6 @@ internal fun DriveScreenContent(
             if (sameRoot && duplicateSession.state?.isScanning == false) {
                 if (events.onOpenDuplicateReport != null) events.onOpenDuplicateReport.invoke()
                 else if (state.libraryView != DriveLibrary.DUPLICATES) navigation.updateFolderStack(listOf(DriveLibrary.DUPLICATES.crumb))
-            } else scope.launch {
-                val result = snackbarHostState.showSnackbar(
-                    tr("正在查找「${root.localizedName}」中的重复文件", "Finding duplicates in “${root.localizedName}”", "「${root.localizedName}」の重複ファイルを検索中", "“${root.localizedName}”에서 중복 파일 검색 중", "正在尋找「${root.localizedName}」中的重複檔案"),
-                    actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"),
-                    withDismissAction = true,
-                )
-                if (result == SnackbarResult.ActionPerformed) events.onOpenTransfers()
             }
         }
     }
@@ -366,20 +362,30 @@ internal fun DriveScreenContent(
         onShowProperties = ::showProperties,
     )
 
+    var locatingFromMap by remember { mutableStateOf(false) }
     fun openFromMap(parent: List<PathBreadcrumb>, file: FileStat) {
         scope.launch {
-            val folderId = parent.last().id
-            if (navigation.folderStackFlow.value.lastOrNull()?.id != folderId) navigation.updateFolderStack(parent)
-            val listed = withTimeoutOrNull(MapOpenTimeoutMs) {
-                snapshotFlow { state.files.takeIf { state.loadedFolderId == folderId && !state.isLoading }?.firstOrNull { it.id == file.id } }
-                    .first { it != null }
+            val showBusy = launch {
+                kotlinx.coroutines.delay(200)
+                locatingFromMap = true
             }
-            if (listed == null) {
-                snackbarHostState.showSnackbar(tr("在所在文件夹中未找到此文件", "File not found in its containing folder", "保存先フォルダー内にファイルが見つかりません", "해당 폴더에서 파일을 찾을 수 없습니다", "在所在資料夾中找不到此檔案"), withDismissAction = true)
-                return@launch
+            try {
+                val folderId = parent.last().id
+                if (navigation.folderStackFlow.value.lastOrNull()?.id != folderId) navigation.updateFolderStack(parent)
+                val listed = withTimeoutOrNull(MapOpenTimeoutMs) {
+                    snapshotFlow { state.files.takeIf { state.loadedFolderId == folderId && !state.isLoading }?.firstOrNull { it.id == file.id } }
+                        .first { it != null }
+                }
+                if (listed == null) {
+                    snackbarHostState.showError(tr("在所在文件夹中未找到此文件", "File not found in its containing folder", "保存先フォルダー内にファイルが見つかりません", "해당 폴더에서 파일을 찾을 수 없습니다", "在所在資料夾中找不到此檔案"))
+                    return@launch
+                }
+                state.highlight(setOf(listed.id))
+                callbacks.onOpen(listed)
+            } finally {
+                showBusy.cancel()
+                locatingFromMap = false
             }
-            state.highlight(setOf(listed.id))
-            callbacks.onOpen(listed)
         }
     }
 
@@ -589,7 +595,29 @@ internal fun DriveScreenContent(
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = if (pathInTopBar) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                snackbarHost = {
+                    var preparingArchiveBusy by remember { mutableStateOf(false) }
+                    LaunchedEffect(state.preparingEntryId) {
+                        if (state.preparingEntryId == null) {
+                            preparingArchiveBusy = false
+                        } else {
+                            delay(200)
+                            preparingArchiveBusy = true
+                        }
+                    }
+                    val pendingMessage = runtime.pendingActionMessage()
+                        ?: if (locatingFromMap) {
+                            tr("正在定位文件…", "Locating file…", "ファイルを検索中…", "파일 위치 찾는 중…", "正在定位檔案…")
+                        } else if (preparingArchiveBusy) {
+                            tr("正在读取压缩包内容…", "Reading archive contents…", "圧縮ファイルの内容を読み込み中…", "압축 파일 내용 읽는 중…", "正在讀取壓縮檔內容…")
+                        } else {
+                            null
+                        }
+                    PikoSnackbarHost(
+                        hostState = snackbarHostState,
+                        busyMessage = pendingMessage,
+                    )
+                },
                 topBar = {
                     if (pathInTopBar) {
                         DriveDesktopHeader(

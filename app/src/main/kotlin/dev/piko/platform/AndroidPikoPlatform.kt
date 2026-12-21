@@ -9,11 +9,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.compose.ui.text.font.FontFamily
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,12 +53,16 @@ import dev.piko.data.auth.AppLanguage
 import dev.piko.data.auth.SessionManager
 import dev.piko.shared.log.PikoLog
 import java.util.concurrent.ConcurrentHashMap
+import dev.piko.shared.media.player.ImportedSubtitleFontStore
+import dev.piko.shared.media.player.OpenTypeFontParser
 import dev.piko.shared.media.player.PlaybackBackend
 import dev.piko.shared.media.storyboard.StoryboardIdrDecoder
 import kotlinx.coroutines.CancellationException
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.BackgroundTransferAccess
 import dev.piko.ui.platform.DownloadLocationPicker
+import dev.piko.ui.platform.ExportFileResult
+import dev.piko.ui.platform.ImportedSubtitleFontInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -143,13 +150,26 @@ class AndroidPikoPlatform(
     override val videoRenderCompatMode: PlatformToggle by lazy {
         object : PlatformToggle {
             private val prefs = context.getSharedPreferences(PLAYER_COMPAT_PREFS, Context.MODE_PRIVATE)
-            private val state = MutableStateFlow(
+            private val state = MutableStateFlow(resolveInitialCompatMode())
+
+            private fun resolveInitialCompatMode(): Boolean {
                 if (prefs.contains(KEY_VIDEO_RENDER_COMPAT_MODE)) {
-                    prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, false)
-                } else {
-                    AndroidGpuCompat.shouldDefaultEnableRenderCompat()
-                },
-            )
+                    return prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, false)
+                }
+                val fingerprint = Build.FINGERPRINT.orEmpty()
+                if (prefs.getString(KEY_VIDEO_RENDER_COMPAT_PROBED_FP, null) == fingerprint &&
+                    prefs.contains(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE)
+                ) {
+                    return prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE, false)
+                }
+                val probed = AndroidGpuCompat.shouldDefaultEnableRenderCompat()
+                prefs.edit()
+                    .putString(KEY_VIDEO_RENDER_COMPAT_PROBED_FP, fingerprint)
+                    .putBoolean(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE, probed)
+                    .apply()
+                return probed
+            }
+
             override val enabled: StateFlow<Boolean> = state.asStateFlow()
 
             override fun set(enabled: Boolean) {
@@ -192,8 +212,98 @@ class AndroidPikoPlatform(
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
+    private val subtitleFontFamilyCache = ConcurrentHashMap<String, FontFamily>()
+    private val _subtitleFontsVersion = MutableStateFlow(0L)
+    override val subtitleFontsVersion: StateFlow<Long> = _subtitleFontsVersion.asStateFlow()
+
+    override fun resolveSubtitleFontFamily(fontName: String): FontFamily? {
+        val trimmed = fontName.trim()
+        if (trimmed.isEmpty()) return null
+        val (file, ttcIndex) = AndroidSubtitleFonts.importedStore(context).findEntryByFamily(trimmed)
+            ?.let { it.file to it.ttcIndex }
+            ?: AndroidSubtitleFonts.findSystemFontFile(trimmed)
+            ?: return null
+        val cacheKey = "${file.absolutePath}:$ttcIndex:${file.lastModified()}"
+        subtitleFontFamilyCache[cacheKey]?.let { return it }
+        val loaded = runCatching {
+            val typeface = Typeface.Builder(file).setTtcIndex(ttcIndex).build()
+                ?: Typeface.createFromFile(file)
+            FontFamily(typeface)
+        }.getOrNull() ?: return null
+        subtitleFontFamilyCache[cacheKey] = loaded
+        return loaded
+    }
+
     override suspend fun listSubtitleFonts(): List<String> = withContext(Dispatchers.IO) {
         AndroidSubtitleFonts.discoverFontFamilies()
+    }
+
+    override val canImportSubtitleFont: Boolean = true
+
+    override suspend fun listImportedSubtitleFonts(): List<ImportedSubtitleFontInfo> = withContext(Dispatchers.IO) {
+        AndroidSubtitleFonts.importedStore(context).listFonts()
+            .map { ImportedSubtitleFontInfo(it.familyName, it.fileName) }
+    }
+
+    @Composable
+    override fun rememberSubtitleFontImportLauncher(
+        onImported: (Result<ImportedSubtitleFontInfo>) -> Unit,
+    ): () -> Unit {
+        val scope = rememberCoroutineScope()
+        val latestOnImported by rememberUpdatedState(onImported)
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val displayName = context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null,
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }.orEmpty()
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            AndroidSubtitleFonts.importedStore(context)
+                                .importFromStream(displayName, stream)
+                                .getOrThrow()
+                                .let { ImportedSubtitleFontInfo(it.familyName, it.fileName) }
+                        } ?: error("Unable to open selected font file")
+                    }
+                }
+                if (result.isSuccess) {
+                    subtitleFontFamilyCache.clear()
+                    _subtitleFontsVersion.value++
+                }
+                latestOnImported(result)
+            }
+        }
+        return remember(launcher) {
+            {
+                launcher.launch(
+                    arrayOf(
+                        "font/ttf",
+                        "font/otf",
+                        "font/collection",
+                        "application/x-font-ttf",
+                        "application/x-font-otf",
+                        "application/octet-stream",
+                        "*/*",
+                    ),
+                )
+            }
+        }
+    }
+
+    override suspend fun deleteImportedSubtitleFont(familyName: String): Boolean = withContext(Dispatchers.IO) {
+        val removed = AndroidSubtitleFonts.importedStore(context).deleteByFamily(familyName)
+        if (removed) {
+            subtitleFontFamilyCache.clear()
+            _subtitleFontsVersion.value++
+        }
+        removed
     }
 
     override val localFiles: LocalFileActions = AndroidLocalFiles()
@@ -699,18 +809,22 @@ class AndroidPikoPlatform(
         false
     }
 
-    override suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String?): Boolean = try {
-        val ext = fileName.substringAfterLast('.', "srt").lowercase().ifBlank { "srt" }
+    override suspend fun exportSubtitleFile(
+        fileName: String,
+        bytes: ByteArray,
+        suggestedDir: String?,
+    ): ExportFileResult = try {
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "subtitle.srt" }
         val file = withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "exports").apply { mkdirs() }
             dir.listFiles { existing -> existing.isFile }?.forEach { it.delete() }
-            dir.resolve(fileName).apply { writeBytes(bytes) }
+            dir.resolve(safeName).apply { writeBytes(bytes) }
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri(fileName, uri)
+            clipData = ClipData.newRawUri(safeName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(
@@ -719,13 +833,13 @@ class AndroidPikoPlatform(
                 tr("导出字幕", "Export subtitle", "字幕をエクスポート", "자막 내보내기", "匯出字幕"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-        true
+        ExportFileResult.HandedOff
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (e: Exception) {
         val ext = fileName.substringAfterLast('.', "unknown").lowercase()
         PikoLog.w(TAG, "Failed to export subtitle file (ext=$ext)", e)
-        false
+        ExportFileResult.Failed
     }
 
     private fun startActivity(intent: Intent) {
@@ -1009,6 +1123,8 @@ class AndroidPikoPlatform(
         const val TAG = "Platform"
         const val PLAYER_COMPAT_PREFS = "piko_android_player_compat"
         const val KEY_VIDEO_RENDER_COMPAT_MODE = "video_render_compat_mode"
+        private const val KEY_VIDEO_RENDER_COMPAT_PROBED_FP = "video_render_compat_probed_fp"
+        private const val KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE = "video_render_compat_probed_value"
     }
 }
 
@@ -1079,6 +1195,12 @@ internal object AndroidSubtitleFonts {
     @Volatile
     private var cachedFamilies: List<String>? = null
 
+    @Volatile
+    private var cachedFilesByFamily: Map<String, Pair<File, Int>> = emptyMap()
+
+    @Volatile
+    private var cachedImportedStore: ImportedSubtitleFontStore? = null
+
     private val FONT_DIRS = listOf("/system/fonts", "/product/fonts")
     private val PRIORITY_FONTS = listOf(
         "Noto Sans CJK SC",
@@ -1098,33 +1220,48 @@ internal object AndroidSubtitleFonts {
         "Roboto Mono",
     )
 
+    fun importedStore(context: Context): ImportedSubtitleFontStore {
+        cachedImportedStore?.let { return it }
+        return synchronized(this) {
+            cachedImportedStore?.let { return@synchronized it }
+            val appContext = context.applicationContext ?: context
+            ImportedSubtitleFontStore(File(appContext.filesDir, "subtitle-fonts")).also {
+                cachedImportedStore = it
+            }
+        }
+    }
+
     fun discoverFontFamilies(): List<String> {
         cachedFamilies?.let { return it }
         return synchronized(this) {
             cachedFamilies?.let { return@synchronized it }
             val seen = LinkedHashMap<String, String>()
+            val fileMap = LinkedHashMap<String, Pair<File, Int>>()
             for (dirPath in FONT_DIRS) {
                 val dir = File(dirPath)
                 val files = dir.listFiles() ?: continue
                 for (file in files) {
                     if (!file.isFile) continue
-                    val ext = file.extension.lowercase()
-                    if (ext != "ttf" && ext != "otf" && ext != "ttc") continue
-                    runCatching { extractOpenTypeFamilyNames(file) }
-                        .getOrDefault(emptyList())
-                        .forEach { raw ->
-                            val name = raw.trim()
-                            val key = name.lowercase()
-                            if (name.isEmpty() || name.startsWith(".")) return@forEach
-                            if ("emoji" in key || "clock" in key || "symbol" in key || "signwriting" in key || "math" in key) return@forEach
-                            seen.putIfAbsent(key, name)
+                    if (!OpenTypeFontParser.isSupportedFontExtension(file.extension)) continue
+                    OpenTypeFontParser.extractFontFaces(file).forEach { face ->
+                        val name = face.familyName.trim()
+                        val key = name.lowercase()
+                        if (name.isEmpty() || name.startsWith(".")) return@forEach
+                        if ("emoji" in key || "clock" in key || "symbol" in key || "signwriting" in key || "math" in key) return@forEach
+                        seen.putIfAbsent(key, name)
+                        fileMap.putIfAbsent(key, file to face.ttcIndex)
+                        face.aliases.forEach { alias ->
+                            val aliasKey = alias.trim().lowercase()
+                            if (aliasKey.isNotEmpty()) fileMap.putIfAbsent(aliasKey, file to face.ttcIndex)
                         }
+                    }
                 }
             }
             val priority = PRIORITY_FONTS.withIndex().associate { it.value.lowercase() to it.index }
             val sorted = seen.values.sortedWith(
                 compareBy<String>({ priority[it.lowercase()] ?: Int.MAX_VALUE }, { it.lowercase() }),
             )
+            cachedFilesByFamily = fileMap
             cachedFamilies = sorted
             sorted
         }
@@ -1142,92 +1279,11 @@ internal object AndroidSubtitleFonts {
         return discoverFontFamilies().firstOrNull { it.equals(target, ignoreCase = true) }
     }
 
-    private fun extractOpenTypeFamilyNames(file: File): List<String> {
-        java.io.RandomAccessFile(file, "r").use { raf ->
-            val fileLen = raf.length()
-            if (fileLen < 12L) return emptyList()
-            val tag = raf.readInt()
-            if (tag == 0x74746366) { // 'ttcf' TrueType Collection
-                raf.skipBytes(4) // version
-                val numFonts = raf.readInt().coerceIn(0, 64)
-                val offsets = IntArray(numFonts) { raf.readInt() }
-                val names = LinkedHashSet<String>()
-                for (offset in offsets) {
-                    if (offset > 0 && offset.toLong() + 12L <= fileLen) {
-                        readSfntFamilyName(raf, offset.toLong(), fileLen)?.let(names::add)
-                    }
-                }
-                return names.toList()
-            }
-            return listOfNotNull(readSfntFamilyName(raf, 0L, fileLen))
-        }
-    }
-
-    private fun readSfntFamilyName(raf: java.io.RandomAccessFile, baseOffset: Long, fileLen: Long): String? {
-        raf.seek(baseOffset)
-        val sfntVersion = raf.readInt()
-        if (sfntVersion != 0x00010000 && sfntVersion != 0x4F54544F && sfntVersion != 0x74727565) return null
-        val numTables = raf.readUnsignedShort().coerceAtMost(256)
-        raf.skipBytes(6) // searchRange, entrySelector, rangeShift
-        var nameTableOffset = -1L
-        var nameTableLength = 0
-        for (i in 0 until numTables) {
-            if (raf.filePointer + 16L > fileLen) break
-            val tableTag = raf.readInt()
-            raf.skipBytes(4) // checksum
-            val offset = raf.readInt().toLong() and 0xFFFFFFFFL
-            val length = raf.readInt()
-            if (tableTag == 0x6E616D65) { // 'name'
-                nameTableOffset = offset
-                nameTableLength = length
-                break
-            }
-        }
-        if (nameTableOffset <= 0L || nameTableLength <= 6 || nameTableOffset + nameTableLength > fileLen) return null
-        // Limit single name table read to 256 KiB to avoid excessive allocation on malformed files.
-        val readLen = minOf(nameTableLength, 256 * 1024)
-        val bytes = ByteArray(readLen)
-        raf.seek(nameTableOffset)
-        raf.readFully(bytes)
-        val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.BIG_ENDIAN)
-        buf.short // format
-        val count = buf.short.toInt() and 0xFFFF
-        val stringOffset = buf.short.toInt() and 0xFFFF
-        var bestTypographic: String? = null
-        var bestFamily: String? = null
-        var bestTypographicScore = -1
-        var bestFamilyScore = -1
-        for (i in 0 until count) {
-            if (buf.remaining() < 12) break
-            val platformId = buf.short.toInt() and 0xFFFF
-            val encodingId = buf.short.toInt() and 0xFFFF
-            val languageId = buf.short.toInt() and 0xFFFF
-            val nameId = buf.short.toInt() and 0xFFFF
-            val length = buf.short.toInt() and 0xFFFF
-            val offset = buf.short.toInt() and 0xFFFF
-            if (nameId != 1 && nameId != 16) continue
-            val start = stringOffset + offset
-            if (start < 0 || length <= 0 || start + length > bytes.size) continue
-            val decoded = when (platformId) {
-                3, 0 -> String(bytes, start, length, Charsets.UTF_16BE)
-                1 -> if (encodingId == 0) String(bytes, start, length, Charsets.ISO_8859_1) else null
-                else -> null
-            }?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val score = when {
-                platformId == 3 && languageId == 0x0409 -> 4 // Windows English US
-                platformId == 3 -> 3
-                platformId == 0 -> 2
-                platformId == 1 && languageId == 0 -> 1
-                else -> 0
-            }
-            if (nameId == 16 && score > bestTypographicScore) {
-                bestTypographic = decoded
-                bestTypographicScore = score
-            } else if (nameId == 1 && score > bestFamilyScore) {
-                bestFamily = decoded
-                bestFamilyScore = score
-            }
-        }
-        return bestTypographic ?: bestFamily
+    fun findSystemFontFile(requested: String): Pair<File, Int>? {
+        val target = requested.trim().lowercase()
+        if (target.isEmpty()) return null
+        cachedFilesByFamily[target]?.takeIf { it.first.isFile }?.let { return it }
+        discoverFontFamilies()
+        return cachedFilesByFamily[target]?.takeIf { it.first.isFile }
     }
 }

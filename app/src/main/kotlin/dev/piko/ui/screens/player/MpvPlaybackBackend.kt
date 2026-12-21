@@ -181,6 +181,8 @@ internal class MpvPlaybackBackend(
     @Volatile private var stopping = false
     private var transcodeProbeTightened = false
     @Volatile private var currentSubtitleStyle: SubtitleStylePrefs = initialSubtitleStyle.sanitize()
+    @Volatile private var appliedImportedFontsVersion: Long = -1L
+    private val appContext: Context = context.applicationContext ?: context
     private val hwdecFallback = AndroidHwdecFallbackState(hardwareDecoding)
     @Volatile private var lastLoadTarget: PlaybackTarget? = null
     @Volatile private var lastLoadPlayWhenReady: Boolean = true
@@ -743,11 +745,14 @@ internal class MpvPlaybackBackend(
         onMpv { mpv.command(arrayOf("sub-remove", id)) }
     }
 
+    override val supportsSubtitleStyle: Boolean get() = !preview
+
     override fun setSubtitleStyle(style: SubtitleStylePrefs) {
         if (released || preview) return
         val sanitized = style.sanitize()
         currentSubtitleStyle = sanitized
         onMpv {
+            syncImportedFontsDir()
             sanitized.toMpvProperties(
                 platformDefaultFont = ANDROID_DEFAULT_SUBTITLE_FONT,
                 resolveFontFamily = { resolveAndroidSubtitleFont(it, allowDiskScan = true) },
@@ -755,6 +760,23 @@ internal class MpvPlaybackBackend(
                 runCatching { mpv.setPropertyString(key, value) }
             }
         }
+    }
+
+    private fun syncImportedFontsDir() {
+        val store = AndroidSubtitleFonts.importedStore(appContext)
+        val version = store.version
+        if (version == appliedImportedFontsVersion) return
+        val importedFonts = store.listFonts()
+        val updatedVersion = store.version
+        if (importedFonts.isNotEmpty()) {
+            if (appliedImportedFontsVersion >= 0L) {
+                runCatching { mpv.setPropertyString("sub-fonts-dir", "") }
+            }
+            runCatching { mpv.setPropertyString("sub-fonts-dir", store.dir.absolutePath) }
+        } else if (appliedImportedFontsVersion >= 0L) {
+            runCatching { mpv.setPropertyString("sub-fonts-dir", "") }
+        }
+        appliedImportedFontsVersion = updatedVersion
     }
 
     override val supportsSubtitleDelay: Boolean get() = !preview
@@ -770,9 +792,10 @@ internal class MpvPlaybackBackend(
         SubtitleFontPreset.Default -> ANDROID_DEFAULT_SUBTITLE_FONT
         SubtitleFontPreset.Serif -> "serif"
         SubtitleFontPreset.Monospace -> "monospace"
-        SubtitleFontPreset.Custom -> style.customFontFamily
-            ?.let { if (allowDiskScan) AndroidSubtitleFonts.findInstalledFamily(it) else AndroidSubtitleFonts.findCachedFamily(it) }
-            ?: ANDROID_DEFAULT_SUBTITLE_FONT
+        SubtitleFontPreset.Custom -> style.customFontFamily?.let { requested ->
+            (if (allowDiskScan) AndroidSubtitleFonts.importedStore(appContext).findFamily(requested) else null)
+                ?: (if (allowDiskScan) AndroidSubtitleFonts.findInstalledFamily(requested) else AndroidSubtitleFonts.findCachedFamily(requested))
+        } ?: ANDROID_DEFAULT_SUBTITLE_FONT
     }
 
     override val supportsRotation: Boolean = true
@@ -1241,19 +1264,21 @@ internal object MpvConfig {
             val appContext = context.applicationContext ?: context
             val dir = File(appContext.filesDir, "mpv").apply { mkdirs() }
             val cacheDir = File(appContext.cacheDir, "fontconfig").apply { mkdirs() }
+            val customFontsDir = AndroidSubtitleFonts.importedStore(appContext).dir.apply { mkdirs() }
             val fontsConf = File(dir, "fonts.conf")
-            val content = fontsConfig(cacheDir)
+            val content = fontsConfig(cacheDir, customFontsDir)
             if (!fontsConf.exists() || fontsConf.readText() != content) fontsConf.writeText(content)
             dir.also { preparedDir = it }
         }
     }
 
-    private fun fontsConfig(cacheDir: File) = """
+    private fun fontsConfig(cacheDir: File, customFontsDir: File) = """
         <?xml version="1.0"?>
         <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
         <fontconfig>
           <dir>/system/fonts</dir>
           <dir>/product/fonts</dir>
+          <dir>${customFontsDir.absolutePath}</dir>
           <cachedir>${cacheDir.absolutePath}</cachedir>
           <alias>
             <family>sans-serif</family>

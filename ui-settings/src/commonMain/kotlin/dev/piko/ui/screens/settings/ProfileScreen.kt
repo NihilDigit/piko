@@ -104,6 +104,7 @@ import dev.piko.ui.screens.drive.icon
 import dev.piko.ui.screens.drive.selectedIcon
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
 import dev.piko.ui.adaptive.readableSidePadding
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.toReadableSize
@@ -155,7 +156,7 @@ fun ProfileScreen(
         modifier = modifier
             .fillMaxSize()
             .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(snackbarHostState) },
         // 有外框时（恢复旧版存下的返回栈才会在宽窗口里打开这一页）与别的页同一副骨架，页名是账号名
         island = IslandPage(header = {
             IslandTitle(saved?.displayName ?: tr("PikPak 用户", "PikPak user", "PikPakユーザー", "PikPak 사용자", "PikPak 使用者"))

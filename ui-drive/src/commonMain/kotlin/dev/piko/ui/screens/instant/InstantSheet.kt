@@ -75,6 +75,7 @@ import dev.piko.shared.state.ShareTreeBrowser
 import dev.piko.shared.state.VaultArchiveOptions
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.showBrief
 import dev.piko.ui.components.CompactProgressIndicator
 import dev.piko.ui.components.FileNameField
 import dev.piko.ui.components.FolderPickerDialog
@@ -638,7 +639,7 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
                 checked = browser.isFollowed,
                 onCheckedChange = {
                     browser.toggleFollow { message ->
-                        scope.launch { snackbarHostState.showSnackbar(message, withDismissAction = true) }
+                        scope.launch { snackbarHostState.showBrief(message) }
                     }
                 },
                 enabled = !browser.isFollowBusy,

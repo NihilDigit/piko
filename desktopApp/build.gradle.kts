@@ -231,9 +231,9 @@ val bundledAppResources = tasks.register<Sync>("bundledAppResources") {
             includeEmptyDirs = false
         }
     }
-    // 桌面五架构统一将 androidx.sqlite:sqlite-bundled 的原生库（含 WoA64 自编 sqliteJni.dll）
+    // 桌面五架构统一将 androidx.sqlite:sqlite-bundled 的原生库（含 WoA64 自编 sqliteJni.dll 与 macOS x64 自编 libsqliteJni.dylib）
     // 预提取至单一规范路径 appResources/common/sqlite/，避免运行期释放临时文件，并供 Linux 规范路径 dlopen 预加载。
-    val sqliteJarRegex = if (isWindowsHost && hostArch == "arm64") {
+    val sqliteJarRegex = if ((isWindowsHost && hostArch == "arm64") || (isMacHost && hostArch == "x64")) {
         Regex("""sqlite-woa64.*\.jar""")
     } else {
         Regex("""sqlite-bundled-jvm-[0-9].*\.jar""")

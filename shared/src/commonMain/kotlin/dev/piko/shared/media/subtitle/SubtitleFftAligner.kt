@@ -36,6 +36,10 @@ data class AlignmentResult(
 object SubtitleFftAligner {
     const val DEFAULT_BIN_MS = 32
     const val FINE_BIN_MS = 10
+    private const val MAX_TIMELINE_SPAN_MS = 21_600_000L // 6 hours cap against sentinel timestamps like 99:59:59
+    private const val MAX_COARSE_BINS = 200_000
+    private const val MAX_FINE_SPAN_MS = 9_000_000L // 150 minutes
+    private const val MAX_FINE_BINS = 900_000
     const val MIN_ACTIVE_RATIO = 0.02f
     const val MIN_ACCEPTED_SCORE = 0.12
     const val HIGH_CONFIDENCE_SCORE = 0.24
@@ -100,11 +104,22 @@ object SubtitleFftAligner {
                 reason = tr("字幕内容为空，无法对齐", "Subtitle has no dialogue cues", "字幕に対話行がありません", "자막에 대사가 없습니다", "字幕內容為空，無法對齊"),
             )
         }
-        val refMaxMs = referenceCues.maxOf { it.endMs }.coerceAtLeast(1_000L)
-        val targetMaxMs = targetCues.maxOf { it.endMs }.coerceAtLeast(1_000L)
-        val maxSpanMs = max(refMaxMs, (targetMaxMs * 1.10).roundToLong()) + 5_000L
-        val lengthBins = ((maxSpanMs + binMs - 1) / binMs).toInt().coerceAtLeast(64)
-        val refSignal = rasterizeCues(referenceCues, binMs = binMs, scaleA = 1.0, originMs = 0L, lengthBins = lengthBins)
+        val validRefCues = referenceCues.filter { it.startMs >= 0L && it.endMs <= MAX_TIMELINE_SPAN_MS }
+        val validTargetCues = targetCues.filter { it.startMs >= 0L && it.endMs <= MAX_TIMELINE_SPAN_MS }
+        if (validRefCues.isEmpty() || validTargetCues.isEmpty()) {
+            return AlignmentResult(
+                confidence = AlignmentConfidence.Low,
+                best = null,
+                reason = tr("字幕内容为空，无法对齐", "Subtitle has no dialogue cues", "字幕に対話行がありません", "자막에 대사가 없습니다", "字幕內容為空，無法對齊"),
+            )
+        }
+        val refMaxMs = validRefCues.maxOf { it.endMs }.coerceAtLeast(1_000L)
+        val targetMaxMs = validTargetCues.maxOf { it.endMs }.coerceAtLeast(1_000L)
+        val maxSpanMs = (max(refMaxMs, (targetMaxMs * 1.10).roundToLong()) + 5_000L)
+            .coerceAtMost(MAX_TIMELINE_SPAN_MS + 5_000L)
+        val effectiveBinMs = maxOf(binMs, ((maxSpanMs + MAX_COARSE_BINS - 1L) / MAX_COARSE_BINS).toInt().coerceAtLeast(1))
+        val lengthBins = ((maxSpanMs + effectiveBinMs - 1) / effectiveBinMs).toInt().coerceIn(64, MAX_COARSE_BINS)
+        val refSignal = rasterizeCues(validRefCues, binMs = effectiveBinMs, scaleA = 1.0, originMs = 0L, lengthBins = lengthBins)
         val refRatio = activeRatio(refSignal)
         if (refRatio < MIN_ACTIVE_RATIO) {
             return AlignmentResult(
@@ -122,12 +137,12 @@ object SubtitleFftAligner {
 
         for (scale in scales) {
             if (scale < SubtitleCalibrationMath.MIN_SCALE_A || scale > SubtitleCalibrationMath.MAX_SCALE_A) continue
-            val targetSignal = rasterizeCues(targetCues, binMs = binMs, scaleA = scale, originMs = 0L, lengthBins = lengthBins)
+            val targetSignal = rasterizeCues(validTargetCues, binMs = effectiveBinMs, scaleA = scale, originMs = 0L, lengthBins = lengthBins)
             if (activeRatio(targetSignal) < MIN_ACTIVE_RATIO) continue
             val corr = correlateNormalized(
                 reference = refSignal,
                 target = targetSignal,
-                binMs = binMs,
+                binMs = effectiveBinMs,
                 referenceOriginMs = 0L,
                 targetOriginMs = 0L,
                 minLagMs = -maxLagMs,
@@ -164,10 +179,10 @@ object SubtitleFftAligner {
             )
         }
 
-        val refinedBest = if (refineFineWindow && binMs > FINE_BIN_MS) {
+        val refinedBest = if (refineFineWindow && effectiveBinMs > FINE_BIN_MS) {
             refineLocalPeak(
-                referenceCues = referenceCues,
-                targetCues = targetCues,
+                referenceCues = validRefCues,
+                targetCues = validTargetCues,
                 scaleA = top.scaleA,
                 coarseOffsetB = top.offsetB,
                 searchHalfWindowMs = 1_500L,
@@ -177,10 +192,10 @@ object SubtitleFftAligner {
             top
         }
 
-        val peakRatio = refinedBest.score / max(winningSecondScore, 1e-6)
+        val peakRatio = top.score / max(winningSecondScore, 1e-6)
         val confidence = when {
-            refinedBest.score >= HIGH_CONFIDENCE_SCORE && peakRatio >= HIGH_CONFIDENCE_PEAK_RATIO -> AlignmentConfidence.High
-            refinedBest.score >= MIN_ACCEPTED_SCORE -> AlignmentConfidence.Medium
+            top.score >= HIGH_CONFIDENCE_SCORE && peakRatio >= HIGH_CONFIDENCE_PEAK_RATIO -> AlignmentConfidence.High
+            top.score >= MIN_ACCEPTED_SCORE -> AlignmentConfidence.Medium
             else -> AlignmentConfidence.Low
         }
         val finalCandidates = buildList {
@@ -409,6 +424,10 @@ object SubtitleFftAligner {
         return CorrelationSummary(peaks = chosen, secondPeakScore = secondPeakOutsideMain)
     }
 
+    /**
+     * 在粗搜最优偏移 `coarseOffsetB ± searchHalfWindowMs` 内按 `fineBinMs`（默认 10ms，仅 ~301 个滞后点）
+     * 直接对有序区间做双指针重叠相关性精修，零大数组分配，避免 90~150 分钟长片在 Android 端触发 OOM。
+     */
     private fun refineLocalPeak(
         referenceCues: List<SubtitleCueItem>,
         targetCues: List<SubtitleCueItem>,
@@ -417,26 +436,83 @@ object SubtitleFftAligner {
         searchHalfWindowMs: Long,
         fineBinMs: Int,
     ): AlignmentCandidate? {
-        val minT = 0L
-        val maxT = minOf(
-            referenceCues.maxOf { it.endMs },
-            (targetCues.maxOf { it.endMs } * scaleA).roundToLong() + abs(coarseOffsetB) + searchHalfWindowMs,
-        ).coerceAtMost(7_200_000L)
-        val bins = ((maxT - minT) / fineBinMs).toInt()
-        if (bins <= 32 || bins > 400_000) return null
-        val refSig = rasterizeCues(referenceCues, binMs = fineBinMs, scaleA = 1.0, originMs = 0L, lengthBins = bins)
-        val tgtSig = rasterizeCues(targetCues, binMs = fineBinMs, scaleA = scaleA, originMs = 0L, lengthBins = bins)
-        val corr = correlateNormalized(
-            reference = refSig,
-            target = tgtSig,
-            binMs = fineBinMs,
-            referenceOriginMs = 0L,
-            targetOriginMs = 0L,
-            minLagMs = coarseOffsetB - searchHalfWindowMs,
-            maxLagMs = coarseOffsetB + searchHalfWindowMs,
-        )
-        val best = corr.peaks.firstOrNull() ?: return null
-        return AlignmentCandidate(scaleA = scaleA, offsetB = best.offsetB, score = best.score)
+        val refIntervals = mergeCueIntervals(referenceCues, scaleA = 1.0)
+        val tgtIntervals = mergeCueIntervals(targetCues, scaleA = scaleA)
+        if (refIntervals.isEmpty() || tgtIntervals.isEmpty()) return null
+        var refTotalMs = 0L
+        for (i in refIntervals.indices step 2) refTotalMs += (refIntervals[i + 1] - refIntervals[i])
+        var tgtTotalMs = 0L
+        for (i in tgtIntervals.indices step 2) tgtTotalMs += (tgtIntervals[i + 1] - tgtIntervals[i])
+        if (refTotalMs <= 0L || tgtTotalMs <= 0L) return null
+        val denom = kotlin.math.sqrt(refTotalMs.toDouble() * tgtTotalMs.toDouble())
+        if (denom <= 1e-6) return null
+
+        val step = fineBinMs.toLong().coerceAtLeast(1L)
+        val minOffset = coarseOffsetB - searchHalfWindowMs
+        val maxOffset = coarseOffsetB + searchHalfWindowMs
+        var bestOffset = coarseOffsetB
+        var bestScore = -1.0
+        var lag = minOffset
+        while (lag <= maxOffset) {
+            val overlap = computeOverlapMillis(refIntervals, tgtIntervals, lag)
+            val score = overlap.toDouble() / denom
+            if (score > bestScore) {
+                bestScore = score
+                bestOffset = lag
+            }
+            lag += step
+        }
+        return if (bestScore > 0.0) {
+            AlignmentCandidate(scaleA = scaleA, offsetB = bestOffset, score = bestScore)
+        } else {
+            null
+        }
+    }
+
+    private fun mergeCueIntervals(cues: List<SubtitleCueItem>, scaleA: Double): LongArray {
+        val pairs = ArrayList<Pair<Long, Long>>(cues.size)
+        for (cue in cues) {
+            val s = (cue.startMs * scaleA).roundToLong().coerceAtLeast(0L)
+            val e = (cue.endMs * scaleA).roundToLong()
+            if (e > s) pairs += (s to e)
+        }
+        if (pairs.isEmpty()) return LongArray(0)
+        pairs.sortBy { it.first }
+        val merged = LongArray(pairs.size * 2)
+        var size = 0
+        var curS = pairs[0].first
+        var curE = pairs[0].second
+        for (i in 1 until pairs.size) {
+            val (s, e) = pairs[i]
+            if (s <= curE) {
+                if (e > curE) curE = e
+            } else {
+                merged[size++] = curS
+                merged[size++] = curE
+                curS = s
+                curE = e
+            }
+        }
+        merged[size++] = curS
+        merged[size++] = curE
+        return if (size == merged.size) merged else merged.copyOf(size)
+    }
+
+    private fun computeOverlapMillis(ref: LongArray, tgt: LongArray, offsetB: Long): Long {
+        var i = 0
+        var j = 0
+        var overlap = 0L
+        while (i < ref.size && j < tgt.size) {
+            val rs = ref[i]
+            val re = ref[i + 1]
+            val ts = tgt[j] + offsetB
+            val te = tgt[j + 1] + offsetB
+            val start = max(rs, ts)
+            val end = minOf(re, te)
+            if (end > start) overlap += (end - start)
+            if (re < te) i += 2 else j += 2
+        }
+        return overlap
     }
 
     private fun deduplicateCandidates(list: List<AlignmentCandidate>): List<AlignmentCandidate> {

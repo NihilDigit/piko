@@ -123,6 +123,7 @@ internal fun TracksPanel(
     onSubtitleDelayChange: ((Long) -> Unit)? = null,
     onOpenOnlineSubtitles: (() -> Unit)? = null,
     onOpenSubtitleStyle: (() -> Unit)? = null,
+    supportsVideoSubtitleStyle: Boolean = true,
     originalSubtitleHints: List<OriginalSubtitleTrackInfo> = emptyList(),
     onSwitchToOriginalQuality: (() -> Unit)? = null,
     aiSubtitleState: AiSubtitleUiState = AiSubtitleUiState(),
@@ -141,7 +142,16 @@ internal fun TracksPanel(
     val subtitleLabels = trackDisplayNames(subtitleTracks)
     val showOriginalHint = originalSubtitleHints.isNotEmpty() && onSwitchToOriginalQuality != null
     val subtitleStyleLabel = stringResource(Res.string.subtitle_style_title)
-    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenOnlineSubtitles, onOpenSubtitleStyle, subtitleStyleLabel) {
+    val showSubtitleStyleEntry = onOpenSubtitleStyle != null &&
+        ((supportsVideoSubtitleStyle && subtitleTracks.isNotEmpty()) || aiSubtitleState.on)
+    val subtitleToolActions = remember(
+        onPickLocalSubtitle,
+        onPickDriveSubtitle,
+        onOpenOnlineSubtitles,
+        onOpenSubtitleStyle,
+        showSubtitleStyleEntry,
+        subtitleStyleLabel,
+    ) {
         buildList {
             if (onPickLocalSubtitle != null) {
                 add(
@@ -170,7 +180,7 @@ internal fun TracksPanel(
                     ),
                 )
             }
-            if (onOpenSubtitleStyle != null) {
+            if (showSubtitleStyleEntry) {
                 add(
                     SheetAction(
                         icon = Icons.Outlined.Tune,
@@ -402,16 +412,16 @@ private fun SubtitleDelayCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SubtitleDelayStepButton("-1s", modifier = Modifier.weight(1f)) {
-                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 1_000L))
+                    onDelayChange(delayMillis - 1_000L)
                 }
                 SubtitleDelayStepButton("-0.2s", modifier = Modifier.weight(1f)) {
-                    onDelayChange(clampSubtitleDelayMillis(delayMillis - 200L))
+                    onDelayChange(delayMillis - 200L)
                 }
                 SubtitleDelayStepButton("+0.2s", modifier = Modifier.weight(1f)) {
-                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 200L))
+                    onDelayChange(delayMillis + 200L)
                 }
                 SubtitleDelayStepButton("+1s", modifier = Modifier.weight(1f)) {
-                    onDelayChange(clampSubtitleDelayMillis(delayMillis + 1_000L))
+                    onDelayChange(delayMillis + 1_000L)
                 }
             }
             if (openCalibration != null || saveOrExport != null) {

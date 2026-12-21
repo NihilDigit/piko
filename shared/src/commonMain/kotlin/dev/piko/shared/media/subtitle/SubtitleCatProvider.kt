@@ -117,26 +117,48 @@ class SubtitleCatProvider(
             throw IllegalArgumentException("Blocked unsafe SubtitleCat URL")
         }
         val body = withTimeoutOrNull(timeoutMillis) {
-            http.prepareGet(url) {
-                applyBrowserHeaders()
-                configure()
-            }.execute { response ->
-                val finalUrl = response.request.url.toString()
-                if (!isSafeExternalHttpUrl(finalUrl, allowedDomain)) {
+            var currentUrl = url
+            var redirects = 0
+            while (true) {
+                if (!isSafeExternalHttpUrl(currentUrl, allowedDomain)) {
                     throw IllegalStateException("Blocked unsafe SubtitleCat redirect")
                 }
-                val cfMitigated = response.headers["cf-mitigated"]
-                val bytes = readBoundedBytes(response, maxBytes = MAX_ONLINE_SEARCH_TEXT_BYTES)
-                    ?: throw IllegalStateException("SubtitleCat HTML exceeds size limit")
-                val text = bytes.decodeToString()
-                if (isBlockedResponse(response.status, cfMitigated, text)) {
-                    throw AntiBotChallengeException("Blocked by anti-bot protection (HTTP ${response.status.value})")
+                var nextUrl: String? = null
+                val hopText: String? = http.prepareGet(currentUrl) {
+                    applyBrowserHeaders()
+                    if (redirects == 0) configure()
+                }.execute { response ->
+                    val finalUrl = response.request.url.toString()
+                    if (!isSafeExternalHttpUrl(finalUrl, allowedDomain)) {
+                        throw IllegalStateException("Blocked unsafe SubtitleCat redirect")
+                    }
+                    val cfMitigated = response.headers["cf-mitigated"]
+                    val code = response.status.value
+                    if (code in REDIRECT_STATUS_CODES) {
+                        val loc = response.headers[HttpHeaders.Location]?.trim()
+                        if (!loc.isNullOrEmpty() && redirects < MAX_SUBTITLECAT_REDIRECTS) {
+                            nextUrl = resolveUrl(finalUrl, loc)
+                            return@execute null
+                        }
+                        throw IllegalStateException("Too many SubtitleCat redirects")
+                    }
+                    val bytes = readBoundedBytes(response, maxBytes = MAX_ONLINE_SEARCH_TEXT_BYTES)
+                        ?: throw IllegalStateException("SubtitleCat HTML exceeds size limit")
+                    val text = bytes.decodeToString()
+                    if (isBlockedResponse(response.status, cfMitigated, text)) {
+                        throw AntiBotChallengeException("Blocked by anti-bot protection (HTTP $code)")
+                    }
+                    if (!response.status.isSuccess()) {
+                        throw IllegalStateException("HTTP $code")
+                    }
+                    text
                 }
-                if (!response.status.isSuccess()) {
-                    throw IllegalStateException("HTTP ${response.status.value}")
-                }
-                text
+                if (hopText != null) return@withTimeoutOrNull hopText
+                currentUrl = nextUrl ?: throw IllegalStateException("Invalid SubtitleCat redirect")
+                redirects++
             }
+            @Suppress("UNREACHABLE_CODE")
+            throw IllegalStateException("SubtitleCat redirect loop")
         } ?: throw IllegalStateException("SubtitleCat request timed out")
         body
     }
@@ -159,14 +181,13 @@ class SubtitleCatProvider(
     internal fun parseSearchResults(html: String): List<SearchEntry> {
         val results = ArrayList<SearchEntry>()
         val seenPaths = HashSet<String>()
-        val rows = ROW_REGEX.findAll(html).toList()
+        val rows = extractTagBlocks(html, "tr")
         if (rows.isNotEmpty()) {
-            for (rowMatch in rows) {
-                val rowHtml = rowMatch.groupValues[1]
-                val linkMatch = DETAIL_LINK_REGEX.find(rowHtml) ?: continue
-                val path = linkMatch.groupValues[1].trim()
+            for (rowHtml in rows) {
+                val anchor = extractAnchors(rowHtml).firstOrNull { isDetailLinkHref(it.href) } ?: continue
+                val path = anchor.href
                 if (!seenPaths.add(path)) continue
-                val title = stripHtml(linkMatch.groupValues[2]).ifBlank { path.substringAfterLast('/') }
+                val title = stripHtml(anchor.innerHtml).ifBlank { path.substringAfterLast('/') }
                 val plainRow = stripHtml(rowHtml)
                 val langCount = LANG_COUNT_REGEX.find(plainRow)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 val dlCount = DOWNLOAD_COUNT_REGEX.find(plainRow)
@@ -182,10 +203,11 @@ class SubtitleCatProvider(
             }
         }
         if (results.isEmpty()) {
-            for (linkMatch in DETAIL_LINK_REGEX.findAll(html)) {
-                val path = linkMatch.groupValues[1].trim()
+            for (anchor in extractAnchors(html)) {
+                if (!isDetailLinkHref(anchor.href)) continue
+                val path = anchor.href
                 if (!seenPaths.add(path)) continue
-                val title = stripHtml(linkMatch.groupValues[2]).ifBlank { path.substringAfterLast('/') }
+                val title = stripHtml(anchor.innerHtml).ifBlank { path.substringAfterLast('/') }
                 results += SearchEntry(detailPath = path, title = title, languageCount = 0, downloadCount = 0)
             }
         }
@@ -200,20 +222,19 @@ class SubtitleCatProvider(
     ): List<OnlineSubtitleCandidate> {
         val out = ArrayList<OnlineSubtitleCandidate>()
         val seenUrls = HashSet<String>()
-        val links = DOWNLOAD_LINK_REGEX.findAll(html).toList()
-        for ((linkIdx, match) in links.withIndex()) {
-            val href = match.groupValues[1].trim()
+        val links = extractAnchors(html)
+        for ((linkIdx, anchor) in links.withIndex()) {
+            val href = anchor.href
+            val ext = href.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+            if (ext !in SUPPORTED_ONLINE_SUBTITLE_FORMATS) continue
             val fullUrl = resolveUrl(pageBaseUrl, href)
             if (!isSafeExternalHttpUrl(fullUrl, allowedDomain)) continue
             if (!seenUrls.add(fullUrl)) continue
 
-            val ext = href.substringBefore('?').substringAfterLast('.', "").lowercase()
-            if (ext !in SUPPORTED_ONLINE_SUBTITLE_FORMATS) continue
-
-            val contextStart = maxOf(0, match.range.first - 220)
-            val contextEnd = minOf(html.length, match.range.last + 120)
+            val contextStart = maxOf(0, anchor.startOffset - 220)
+            val contextEnd = minOf(html.length, anchor.endOffset + 120)
             val context = html.substring(contextStart, contextEnd)
-            val linkText = stripHtml(match.groupValues[2])
+            val linkText = stripHtml(anchor.innerHtml)
             val langTag = detectLanguageTag(href, linkText, context)
             if (langTag != null && langTag !in ALLOWED_LANGUAGES) continue
 
@@ -276,12 +297,118 @@ class SubtitleCatProvider(
     }
 
     private fun resolveUrl(base: String, href: String): String {
-        val trimmed = href.trim()
+        val trimmed = href.replace("&amp;", "&").trim()
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
             return trimmed
         }
+        if (trimmed.startsWith("//")) {
+            val scheme = base.substringBefore("://", "https")
+            return "$scheme:$trimmed"
+        }
         val cleanBase = base.trimEnd('/')
         return if (trimmed.startsWith('/')) "$cleanBase$trimmed" else "$cleanBase/$trimmed"
+    }
+
+    private data class HtmlAnchor(
+        val href: String,
+        val innerHtml: String,
+        val startOffset: Int,
+        val endOffset: Int,
+    )
+
+    private fun isDetailLinkHref(href: String): Boolean {
+        val clean = href.substringBefore('#').substringBefore('?').lowercase()
+        val hasSubs = clean.startsWith("/subs/") || clean.startsWith("subs/") || "/subs/" in clean
+        return hasSubs && (clean.endsWith(".html") || clean.endsWith(".htm"))
+    }
+
+    /** 线性提取指定标签内容，替代跨行 `(.*?)` 正则，避免 Kotlin/Native (iOS) 512 KiB 线程栈回溯溢出。 */
+    private fun extractTagBlocks(html: String, tag: String): List<String> {
+        val openNeedle = "<$tag"
+        val closeNeedle = "</$tag>"
+        val out = ArrayList<String>()
+        var cursor = 0
+        while (cursor < html.length) {
+            val openStart = html.indexOf(openNeedle, cursor, ignoreCase = true)
+            if (openStart < 0) break
+            val nextIdx = openStart + openNeedle.length
+            if (nextIdx < html.length && html[nextIdx].isLetterOrDigit()) {
+                cursor = nextIdx
+                continue
+            }
+            val openEnd = html.indexOf('>', nextIdx)
+            if (openEnd < 0) break
+            val closeStart = html.indexOf(closeNeedle, openEnd + 1, ignoreCase = true)
+            if (closeStart < 0) break
+            val sliceLen = closeStart - (openEnd + 1)
+            if (sliceLen in 1..MAX_HTML_SLICE_CHARS) {
+                out += html.substring(openEnd + 1, closeStart)
+            }
+            cursor = closeStart + closeNeedle.length
+        }
+        return out
+    }
+
+    private fun extractAnchors(html: String): List<HtmlAnchor> {
+        val out = ArrayList<HtmlAnchor>()
+        var cursor = 0
+        while (cursor < html.length) {
+            val openStart = html.indexOf("<a", cursor, ignoreCase = true)
+            if (openStart < 0) break
+            val afterTag = openStart + 2
+            if (afterTag >= html.length || (!html[afterTag].isWhitespace() && html[afterTag] != '>')) {
+                cursor = afterTag
+                continue
+            }
+            val openEnd = html.indexOf('>', afterTag)
+            if (openEnd < 0) break
+            val closeStart = html.indexOf("</a>", openEnd + 1, ignoreCase = true)
+            if (closeStart < 0) break
+            val tagHeader = html.substring(openStart, openEnd + 1)
+            val href = extractHrefAttribute(tagHeader)
+            val bodyLen = closeStart - (openEnd + 1)
+            if (!href.isNullOrEmpty() && bodyLen in 0..MAX_HTML_SLICE_CHARS) {
+                out += HtmlAnchor(
+                    href = href.replace("&amp;", "&").trim(),
+                    innerHtml = html.substring(openEnd + 1, closeStart),
+                    startOffset = openStart,
+                    endOffset = closeStart + 4,
+                )
+            }
+            cursor = closeStart + 4
+        }
+        return out
+    }
+
+    private fun extractHrefAttribute(tagHeader: String): String? {
+        var searchFrom = 0
+        while (searchFrom < tagHeader.length) {
+            val hrefIdx = tagHeader.indexOf("href", searchFrom, ignoreCase = true)
+            if (hrefIdx < 0) return null
+            val prevOk = hrefIdx == 0 || tagHeader[hrefIdx - 1].isWhitespace() || tagHeader[hrefIdx - 1] == '"' || tagHeader[hrefIdx - 1] == '\''
+            if (!prevOk) {
+                searchFrom = hrefIdx + 4
+                continue
+            }
+            var i = hrefIdx + 4
+            while (i < tagHeader.length && tagHeader[i].isWhitespace()) i++
+            if (i >= tagHeader.length || tagHeader[i] != '=') {
+                searchFrom = hrefIdx + 4
+                continue
+            }
+            i++
+            while (i < tagHeader.length && tagHeader[i].isWhitespace()) i++
+            if (i >= tagHeader.length) return null
+            val quote = tagHeader[i]
+            if (quote != '"' && quote != '\'') {
+                searchFrom = i
+                continue
+            }
+            val end = tagHeader.indexOf(quote, i + 1)
+            if (end < 0) return null
+            return tagHeader.substring(i + 1, end).trim()
+        }
+        return null
     }
 
     private fun alternateWwwUrl(url: String): String? = when {
@@ -317,16 +444,10 @@ class SubtitleCatProvider(
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val ALLOWED_LANGUAGES = setOf("zh-CN", "zh-TW", "zh", "ja", "en")
+        private const val MAX_HTML_SLICE_CHARS = 16 * 1024
+        private const val MAX_SUBTITLECAT_REDIRECTS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
-        private val ROW_REGEX = Regex("""<tr\b[^>]*>(.*?)</tr>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private val DETAIL_LINK_REGEX = Regex(
-            """<a\b[^>]*href\s*=\s*["']((?:https?://[^"']*)?/?subs/[^"'#?]+\.html?)["'][^>]*>(.*?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
-        private val DOWNLOAD_LINK_REGEX = Regex(
-            """<a\b[^>]*href\s*=\s*["']([^"']+\.(?:srt|ass|ssa|vtt)(?:\?[^"']*)?)["'][^>]*>(.*?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
         private val LANG_COUNT_REGEX = Regex("""([0-9]+)\s*languages?""", RegexOption.IGNORE_CASE)
         private val DOWNLOAD_COUNT_REGEX = Regex("""([0-9,]+)\s*downloads?""", RegexOption.IGNORE_CASE)
         private val HTML_TAG_REGEX = Regex("""<[^>]+>""")

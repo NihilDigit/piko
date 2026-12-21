@@ -118,6 +118,8 @@ import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.MediaLoadingIndicator
 import dev.piko.ui.components.PikoSheet
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.components.rememberDownloadLauncher
@@ -235,8 +237,7 @@ fun ImageViewerSurface(
 
     fun showMessage(text: String) {
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(text, withDismissAction = true)
+            snackbarHostState.showBrief(text)
         }
     }
 
@@ -445,7 +446,7 @@ fun ImageViewerSurface(
                     onRotate = { viewerCommand?.invoke(ViewerCommand.RotateCw) },
                 )
             }
-            SnackbarHost(
+            PikoSnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

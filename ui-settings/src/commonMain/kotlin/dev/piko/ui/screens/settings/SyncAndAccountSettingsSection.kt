@@ -13,6 +13,8 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import dev.piko.ui.platform.LocalPikoPlatform
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,29 +157,20 @@ internal fun SyncAndDataSettingsSection(
                         when (outcome) {
                             PassphraseUpdateResult.SavedAndSynced -> {
                                 showEncryptedSyncDialog = false
-                                snackbarHostState.showSnackbar(
-                                    tr(
-                                        "已保存同步口令并完成加密同步",
-                                        "Sync passphrase saved and synced",
-                                        "同期パスフレーズを保存して同期しました",
-                                        "동기화 암호문구를 저장하고 동기화했습니다",
-                                        "已儲存同步口令並完成加密同步",
-                                    ),
-                                    withDismissAction = true,
-                                )
                             }
                             PassphraseUpdateResult.SavedOffline -> {
                                 showEncryptedSyncDialog = false
-                                snackbarHostState.showSnackbar(
-                                    tr(
-                                        "已保存同步口令，待网络恢复后自动同步",
-                                        "Sync passphrase saved; will sync when online",
-                                        "同期パスフレーズを保存しました（オンライン時に同期）",
-                                        "동기화 암호문구 저장됨 (온라인 상태 시 동기화)",
-                                        "已儲存同步口令，待網路恢復後自動同步",
-                                    ),
-                                    withDismissAction = true,
-                                )
+                                scope.launch {
+                                    snackbarHostState.showBrief(
+                                        tr(
+                                            "口令已保存，将在网络恢复后自动同步",
+                                            "Passphrase saved; will sync when back online",
+                                            "パスフレーズを保存しました。オンライン復帰後に同期されます",
+                                            "암호문구가 저장되었습니다. 네트워크 복구 후 자동 동기화됩니다",
+                                            "口令已儲存，將於網路恢復後自動同步",
+                                        ),
+                                    )
+                                }
                             }
                             PassphraseUpdateResult.KeyMismatch -> {
                                 encryptedSyncMismatchError = tr(
@@ -190,16 +183,17 @@ internal fun SyncAndDataSettingsSection(
                             }
                             PassphraseUpdateResult.Failed -> {
                                 showEncryptedSyncDialog = false
-                                snackbarHostState.showSnackbar(
-                                    tr(
-                                        "同步口令保存失败",
-                                        "Failed to save sync passphrase",
-                                        "同期パスフレーズの保存に失敗しました",
-                                        "동기화 암호문구 저장 실패",
-                                        "同步口令儲存失敗",
-                                    ),
-                                    withDismissAction = true,
-                                )
+                                scope.launch {
+                                    snackbarHostState.showError(
+                                        tr(
+                                            "同步口令保存失败",
+                                            "Failed to save sync passphrase",
+                                            "同期パスフレーズの保存に失敗しました",
+                                            "동기화 암호문구 저장 실패",
+                                            "同步口令儲存失敗",
+                                        ),
+                                    )
+                                }
                             }
                         }
                     } finally {
@@ -227,24 +221,29 @@ internal fun SyncAndDataSettingsSection(
                     try {
                         val ok = services.resetEncryptedSyncRemote()
                         showEncryptedSyncDialog = false
-                        val msg = if (ok) {
-                            tr(
-                                "已备份旧云端密文并用本机数据重置",
-                                "Backed up old ciphertext and reset cloud copy",
-                                "旧暗号化データをバックアップしてリセットしました",
-                                "기존 암호문을 백업하고 클라우드 데이터를 초기화했습니다",
-                                "已備份舊雲端密文並以本機資料重設",
-                            )
-                        } else {
-                            tr(
-                                "云端重置未完成，请检查网络或先设置口令",
-                                "Cloud reset failed. Check connection or set a passphrase first.",
-                                "リセットできませんでした。通信環境またはパスフレーズを確認してください",
-                                "초기화하지 못했습니다. 네트워크 또는 암호문구를 확인해 주세요",
-                                "雲端重設未完成，請檢查網路或先設定口令",
-                            )
+                        scope.launch {
+                            if (ok) {
+                                snackbarHostState.showBrief(
+                                    tr(
+                                        "已备份旧云端密文并用本机数据重置",
+                                        "Backed up old ciphertext and reset cloud copy",
+                                        "旧暗号化データをバックアップしてリセットしました",
+                                        "기존 암호문을 백업하고 클라우드 데이터를 초기화했습니다",
+                                        "已備份舊雲端密文並以本機資料重設",
+                                    ),
+                                )
+                            } else {
+                                snackbarHostState.showError(
+                                    tr(
+                                        "云端重置未完成，请检查网络或先设置口令",
+                                        "Cloud reset failed. Check connection or set a passphrase first.",
+                                        "リセットできませんでした。通信環境またはパスフレーズを確認してください",
+                                        "초기화하지 못했습니다. 네트워크 또는 암호문구를 확인해 주세요",
+                                        "雲端重設未完成，請檢查網路或先設定口令",
+                                    ),
+                                )
+                            }
                         }
-                        snackbarHostState.showSnackbar(msg, withDismissAction = true)
                     } finally {
                         encryptedSyncBusy = false
                     }
@@ -421,7 +420,7 @@ internal fun SyncAndDataSettingsSection(
                                     val ok = appSecurity.setAppLockEnabled(enabled)
                                     if (enabled && !ok) {
                                         scope.launch {
-                                            snackbarHostState.showSnackbar(
+                                            snackbarHostState.showError(
                                                 tr(
                                                     "请先在系统设置中开启锁屏密码或生物识别",
                                                     "Set up a device screen lock or biometrics in system settings first",

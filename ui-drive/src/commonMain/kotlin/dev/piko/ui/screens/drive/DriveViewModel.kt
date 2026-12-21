@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -148,7 +149,7 @@ internal sealed interface DriveSheet {
 
 /** 由 ViewModel 发往 View 层执行的一次性宿主副作用（剪贴板、外部进程、页面跳转、Snackbar）。 */
 internal sealed interface DriveUiEffect {
-    data class ShowSnackbar(val message: String) : DriveUiEffect
+    data class ShowSnackbar(val message: String, val isError: Boolean = false) : DriveUiEffect
 
     data class CopyToClipboard(
         val label: String,
@@ -429,7 +430,7 @@ internal class DriveViewModel(
         if (folders.isEmpty()) return
         val blocked = folderStructureBlockReason(activeFolderId, folders)
         if (blocked != null) {
-            _effects.tryEmit(DriveUiEffect.ShowSnackbar(blocked))
+            _effects.tryEmit(DriveUiEffect.ShowSnackbar(blocked, isError = true))
             return
         }
         activeDialog = DriveDialog.FolderStructure(folders, initialMode)
@@ -566,11 +567,33 @@ internal class DriveViewModel(
         )
     }
 
+    var pendingActionMessage by mutableStateOf<String?>(null)
+        private set
+    private var pendingActionToken = 0L
+
+    private suspend fun <T> withPendingAction(message: String, block: suspend () -> T): T {
+        val token = ++pendingActionToken
+        val showJob = viewModelScope.launch {
+            delay(200)
+            if (pendingActionToken == token) pendingActionMessage = message
+        }
+        return try {
+            block()
+        } finally {
+            showJob.cancel()
+            if (pendingActionToken == token) pendingActionMessage = null
+        }
+    }
+
     fun copyDownloadLink(file: FileStat) {
         viewModelScope.launch {
-            val url = mediaRepository.fetchDownloadUrl(file.id)
-                .logFailure("Drive", "Failed to fetch download URL for ${logFile(file.id, file.name)}")
-                .getOrNull()
+            val url = withPendingAction(
+                tr("正在获取下载链接…", "Fetching download link…", "ダウンロードリンクを取得中…", "다운로드 링크 가져오는 중…", "正在取得下載連結…"),
+            ) {
+                mediaRepository.fetchDownloadUrl(file.id)
+                    .logFailure("Drive", "Failed to fetch download URL for ${logFile(file.id, file.name)}")
+                    .getOrNull()
+            }
             if (!url.isNullOrBlank()) {
                 _effects.emit(
                     DriveUiEffect.CopyToClipboard(
@@ -583,6 +606,7 @@ internal class DriveViewModel(
                 _effects.emit(
                     DriveUiEffect.ShowSnackbar(
                         tr("未能获取下载链接", "Failed to get download link", "ダウンロードリンクを取得できませんでした", "다운로드 링크를 가져오지 못했습니다", "無法取得下載連結"),
+                        isError = true,
                     ),
                 )
             }
@@ -591,20 +615,25 @@ internal class DriveViewModel(
 
     fun openInExternalPlayer(file: FileStat, requiresDirectUrl: Boolean = false) {
         viewModelScope.launch {
-            val source = if (requiresDirectUrl) mediaRepository.fetchDownloadUrl(file.id)
+            val url = withPendingAction(
+                tr("正在获取播放链接…", "Fetching playback link…", "再生リンクを取得中…", "재생 링크 가져오는 중…", "正在取得播放連結…"),
+            ) {
+                val source = if (requiresDirectUrl) mediaRepository.fetchDownloadUrl(file.id)
                 else mediaRepository.openForExternalPlayer(file.id)
-            val url = source
-                .logFailure(
-                    "Drive",
-                    "Failed to resolve playback URL for external player (direct=$requiresDirectUrl, ${logFile(file.id, file.name)})",
-                )
-                .getOrNull()
+                source
+                    .logFailure(
+                        "Drive",
+                        "Failed to resolve playback URL for external player (direct=$requiresDirectUrl, ${logFile(file.id, file.name)})",
+                    )
+                    .getOrNull()
+            }
             if (url != null) {
                 _effects.emit(DriveUiEffect.OpenExternalPlayer(url, file.name))
             } else {
                 _effects.emit(
                     DriveUiEffect.ShowSnackbar(
                         tr("无法用外部播放器打开", "Unable to open in external player", "外部プレーヤーで開けません", "외부 플레이어에서 열 수 없습니다", "無法使用外部播放器開啟"),
+                        isError = true,
                     ),
                 )
             }
@@ -620,7 +649,7 @@ internal class DriveViewModel(
         val unavailable = state.fileActions.receivingAvailability(activeFolder.id) as? ActionAvailability.Blocked
         if (unavailable != null) {
             uploadManager.request(selection)
-            _effects.tryEmit(DriveUiEffect.ShowSnackbar(unavailable.reason))
+            _effects.tryEmit(DriveUiEffect.ShowSnackbar(unavailable.reason, isError = true))
             return
         }
         if (uploadManager.enqueue(selection, activeFolder.id, activeFolder.localizedName) is UploadEnqueueResult.Rejected) {
@@ -675,6 +704,7 @@ internal class DriveViewModel(
                 _effects.emit(
                     DriveUiEffect.ShowSnackbar(
                         tr("本地文件夹操作失败", "Local folder action failed", "ローカルフォルダーの操作に失敗しました", "로컬 폴더 작업에 실패했습니다", "本機資料夾操作失敗"),
+                        isError = true,
                     ),
                 )
             }

@@ -85,6 +85,9 @@ import dev.piko.shared.state.TransfersState
 import dev.piko.shared.upload.UploadStatus
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import dev.piko.ui.ObserveMessages
 import dev.piko.ui.adaptive.isDesktopLayout
 import dev.piko.ui.components.DetailHost
@@ -141,9 +144,8 @@ fun TransfersScreen(
     val openCloudFileById: (String, String) -> Unit = { fileId, fileName ->
         scope.launch {
             if (!onOpenCloudFile(fileId, fileName)) {
-                snackbarHostState.showSnackbar(
+                snackbarHostState.showError(
                     tr("文件已不存在", "File no longer exists", "ファイルは存在しません", "파일이 더 이상 존재하지 않습니다", "檔案已不存在"),
-                    withDismissAction = true,
                 )
             }
         }
@@ -161,17 +163,8 @@ fun TransfersScreen(
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.whileVisible() }
     }
     ObserveMessages(state.messages, snackbarHostState)
-    if (!desktop) {
-        LaunchedEffect(services, lifecycleOwner) {
-            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                services.serverWorkNotices(withUndoable = false).collect {
-                    snackbarHostState.showSnackbar("${it.title}\n${it.message}", withDismissAction = true)
-                }
-            }
-        }
-    }
     LaunchedEffect(services) {
-        services.transfersNotice.collect { snackbarHostState.showSnackbar(it, withDismissAction = true) }
+        services.transfersNotice.collect { snackbarHostState.showBrief(it) }
     }
 
     var deletedExpanded by rememberSaveable { mutableStateOf(false) }
@@ -185,10 +178,9 @@ fun TransfersScreen(
     fun copySourceUrl(url: String) {
         platform.copyToClipboard(tr("来源链接", "Source link", "ソースリンク", "출처 링크", "來源連結"), url)
         scope.launch {
-            snackbarHostState.showSnackbar(
+            snackbarHostState.showBrief(
                 if (url.startsWith("magnet:", true)) tr("已复制磁力链接", "Magnet link copied", "マグネットリンクをコピーしました", "마그넷 링크를 복사했습니다", "已複製磁力連結")
                 else tr("已复制来源链接", "Source link copied", "ソースリンクをコピーしました", "출처 링크를 복사했습니다", "已複製來源連結"),
-                withDismissAction = true,
             )
         }
     }
@@ -410,6 +402,7 @@ fun TransfersScreen(
     val inlineIslandFilter = with(density) { taskContentWidth.toDp() } >= 820.dp
     PikoScaffold(
         modifier = modifier.fillMaxSize().onPreviewKeyEvent(detailState::handleKey),
+        snackbarHost = { PikoSnackbarHost(hostState = snackbarHostState) },
         topBar = { TaskPageHeader(state, bulkSelected.size, headerActions) },
         island = IslandPage(
             header = { TaskIslandHeader(state, bulkSelected.size, headerActions, inlineFilter = inlineIslandFilter) },

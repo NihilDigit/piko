@@ -86,6 +86,9 @@ interface PlaybackBackend {
     /** 移除指定的外挂字幕轨（热替换防轨道堆积）；不支持的后端安全空实现。 */
     fun removeSubtitle(id: String) = Unit
 
+    /** 是否支持实时自定义视频内嵌/外挂字幕外观（mpv 后端为 true，系统原生 AVPlayer 等为 false）。 */
+    val supportsSubtitleStyle: Boolean get() = false
+
     /** 实时更新字幕外观（底色、字体、字号、纵向位置与 ASS 覆盖），播放期间即时生效。 */
     fun setSubtitleStyle(style: SubtitleStylePrefs) = Unit
 

@@ -33,6 +33,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -270,7 +271,7 @@ internal fun AppearanceSettingsSection(
                                     scope.launch {
                                         busy = true
                                         if (!startup.setEnabled(value)) {
-                                            snackbarHostState.showSnackbar(
+                                            snackbarHostState.showError(
                                                 tr("无法更改开机启动设置", "Unable to change startup setting", "起動設定を変更できません", "시작 설정을 변경할 수 없습니다", "無法變更開機啟動設定"),
                                             )
                                         }

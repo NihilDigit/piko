@@ -40,8 +40,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -178,6 +180,7 @@ fun MediampVideoPlayerScreen(
     val brightness = rememberWindowBrightness()
     val mediaVolume = rememberMediaVolume()
     val snackbarHostState = remember { SnackbarHostState() }
+    var playerBusyMessage by remember { mutableStateOf<String?>(null) }
     val isSpoilerBlurEnabled by app.sessionManager.spoilerBlurFlow.collectAsStateWithLifecycle(
         initialValue = app.sessionManager.currentSnapshot.spoilerBlurEnabled,
     )
@@ -227,8 +230,8 @@ fun MediampVideoPlayerScreen(
         scope.launch {
             when (val copied = withContext(Dispatchers.IO) { copySubtitleToCache(context, uri) }) {
                 is LocalSubtitle.Copied -> state.addLocalSubtitle(videoFileId, copied.file.absolutePath, copied.file.name)
-                LocalSubtitle.Unsupported -> snackbarHostState.showSnackbar(tr("不支持此字幕格式", "Unsupported subtitle format", "未対応の字幕形式です", "지원하지 않는 자막 형식입니다", "不支援此字幕格式"), withDismissAction = true)
-                LocalSubtitle.Unreadable -> snackbarHostState.showSnackbar(tr("无法读取字幕文件", "Unable to read subtitle file", "字幕ファイルを読み込めません", "자막 파일을 읽을 수 없습니다", "無法讀取字幕檔案"), withDismissAction = true)
+                LocalSubtitle.Unsupported -> snackbarHostState.showError(tr("不支持此字幕格式", "Unsupported subtitle format", "未対応の字幕形式です", "지원하지 않는 자막 형식입니다", "不支援此字幕格式"))
+                LocalSubtitle.Unreadable -> snackbarHostState.showError(tr("无法读取字幕文件", "Unable to read subtitle file", "字幕ファイルを読み込めません", "자막 파일을 읽을 수 없습니다", "無法讀取字幕檔案"))
             }
         }
     }
@@ -580,7 +583,7 @@ fun MediampVideoPlayerScreen(
                     onSwitchToVideo = if (!state.isAudioFile) ({ listenMode = false }) else null,
                     modifier = Modifier.fillMaxSize(),
                 )
-                SnackbarHost(
+                PikoSnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                 )
@@ -659,9 +662,13 @@ fun MediampVideoPlayerScreen(
                     onSelectSubtitleTrack = state::selectSubtitleTrack,
                     brightness = brightness,
                     volume = mediaVolume,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    fileActions = rememberPlayerFileActions(state.fileId, state.isLocalPlayback) { message ->
-                        scope.launch { snackbarHostState.showSnackbar(message, withDismissAction = true) }
+                    snackbarHost = { PikoSnackbarHost(snackbarHostState, busyMessage = playerBusyMessage) },
+                    fileActions = rememberPlayerFileActions(
+                        fileId = state.fileId,
+                        isLocalPlayback = state.isLocalPlayback,
+                        onBusyChange = { playerBusyMessage = it },
+                    ) { message ->
+                        scope.launch { snackbarHostState.showBrief(message) }
                     },
                     rotationDegrees = state.rotationDegrees.takeIf { state.supportsRotation },
                     onRotationChange = handleRotationChange,
@@ -672,6 +679,7 @@ fun MediampVideoPlayerScreen(
                     videoGcid = state.currentGcid,
                     onMountOnlineSubtitle = mountOnlineSubtitle.takeIf { state.canAddSubtitle && app.services.onlineSubtitles != null },
                     subtitleStyle = subtitleStyle,
+                    supportsVideoSubtitleStyle = backend.supportsSubtitleStyle,
                     onSubtitleStylePreview = handleSubtitleStylePreview,
                     onSubtitleStyleChange = handleSubtitleStyleChange,
                     onSwitchToListen = {

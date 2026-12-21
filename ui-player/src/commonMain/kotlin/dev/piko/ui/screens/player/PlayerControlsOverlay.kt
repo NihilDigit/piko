@@ -169,6 +169,7 @@ fun MobilePlayerControls(
     videoGcid: String? = null,
     onMountOnlineSubtitle: ((forFileId: String, name: String, utf8Bytes: ByteArray, language: String?) -> Unit)? = null,
     subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT,
+    supportsVideoSubtitleStyle: Boolean = true,
     onSubtitleStylePreview: ((SubtitleStylePrefs) -> Unit)? = null,
     onSubtitleStyleChange: ((SubtitleStylePrefs) -> Unit)? = null,
     seekStepSeconds: Int = PlayerGestureDefaults.SEEK_STEP_SECONDS,
@@ -202,7 +203,7 @@ fun MobilePlayerControls(
     subToSubState: SubToSubAlignmentUiState = SubToSubAlignmentUiState(),
     vadAlignmentState: VadAlignmentUiState = VadAlignmentUiState(),
     onLoadCalibrationCues: () -> Unit = {},
-    onAlignSubtitleToCue: (SubtitleCueItem) -> Unit = {},
+    onAlignSubtitleToCue: (SubtitleCueItem, Long?) -> Unit = { _, _ -> },
     onAddSubtitleCalibrationAnchor: () -> Unit = {},
     onRemoveSubtitleCalibrationAnchor: (Int) -> Unit = {},
     onApplySubtitleRatePreset: (SubtitleRatePreset) -> Unit = {},
@@ -231,8 +232,10 @@ fun MobilePlayerControls(
     var subtreeHasFocus by remember { mutableStateOf(false) }
     var rootSelfFocused by remember { mutableStateOf(false) }
     var calibrationToolbarMode by remember { mutableStateOf(CalibrationToolbarMode.None) }
+    var capturedCalibrationPlayheadMs by remember { mutableStateOf<Long?>(null) }
     if (calibrationSession == null || calibrationSession.isImageTrack) {
         calibrationToolbarMode = CalibrationToolbarMode.None
+        capturedCalibrationPlayheadMs = null
     }
 
     val latestFallbackPositionMillis by rememberUpdatedState(positionMillis)
@@ -317,10 +320,23 @@ fun MobilePlayerControls(
         ui.currentSubtitleTracks = subtitleTracks
         ui.currentSelectedSubtitleId = selectedSubtitleTrackId
         ui.currentSubtitleDelayMillis = subtitleDelayMillis
+        ui.currentBakedSubtitleOffsetMillis = calibrationSession?.bakedOffsetB ?: 0L
         ui.currentHasPrevious = hasPrevious
         ui.currentHasNext = hasNext
         ui.currentHasStats = playbackStats != null
         ui.currentIsAlwaysOnTop = windowActions?.isAlwaysOnTop ?: framelessWindow?.isAlwaysOnTop
+    }
+    if ((calibrationSession == null || calibrationSession.isImageTrack) && ui.openSheet == PlayerSheet.SubtitleCalibration) {
+        ui.openSheet = PlayerSheet.Tracks
+    }
+    if (ui.openSheet != PlayerSheet.SubtitleCalibration && calibrationToolbarMode == CalibrationToolbarMode.None) {
+        capturedCalibrationPlayheadMs = null
+    }
+    LaunchedEffect(currentFileId, calibrationSession?.subtitleKey, isPlaying) {
+        if (isPlaying) capturedCalibrationPlayheadMs = null
+    }
+    LaunchedEffect(currentFileId, calibrationSession?.subtitleKey) {
+        capturedCalibrationPlayheadMs = null
     }
 
     val latestOnPlayPause by rememberUpdatedState(onPlayPause)
@@ -640,6 +656,8 @@ fun MobilePlayerControls(
                     onPrimaryAction = {
                         when (calibrationToolbarMode) {
                             CalibrationToolbarMode.CuePicker -> {
+                                capturedCalibrationPlayheadMs = readPositionMillis()
+                                if (latestIsPlaying) latestOnPausePlayback?.invoke()
                                 calibrationToolbarMode = CalibrationToolbarMode.None
                                 ui.openSheet = PlayerSheet.SubtitleCalibration
                             }
@@ -1173,6 +1191,7 @@ fun MobilePlayerControls(
                 videoDurationMillis = durationMillis,
                 onMountOnlineSubtitle = onMountOnlineSubtitle,
                 subtitleStyle = subtitleStyle,
+                supportsVideoSubtitleStyle = supportsVideoSubtitleStyle,
                 onSubtitleStylePreview = { preview ->
                     previewSubtitleStyle = preview
                     onSubtitleStylePreview?.invoke(preview)
@@ -1203,8 +1222,16 @@ fun MobilePlayerControls(
                 vadAlignmentState = vadAlignmentState,
                 playheadMillisProvider = readPositionMillis,
                 onLoadCalibrationCues = onLoadCalibrationCues,
-                onRewind5sForCalibration = { onSeek((readPositionMillis() - 5_000L).coerceAtLeast(0L)) },
-                onAlignSubtitleToCue = onAlignSubtitleToCue,
+                onRewind5sForCalibration = {
+                    capturedCalibrationPlayheadMs = null
+                    onSeek((readPositionMillis() - 5_000L).coerceAtLeast(0L))
+                },
+                capturedCalibrationPlayheadMs = capturedCalibrationPlayheadMs,
+                onAlignSubtitleToCue = { cue ->
+                    val captured = capturedCalibrationPlayheadMs
+                    capturedCalibrationPlayheadMs = null
+                    onAlignSubtitleToCue(cue, captured)
+                },
                 onAddSubtitleCalibrationAnchor = onAddSubtitleCalibrationAnchor,
                 onRemoveSubtitleCalibrationAnchor = onRemoveSubtitleCalibrationAnchor,
                 onApplySubtitleRatePreset = onApplySubtitleRatePreset,

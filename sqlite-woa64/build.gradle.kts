@@ -48,13 +48,20 @@ val bindingSha256 = "f9f4747111a6635dffd5991126247ca0f2f6c851de1eaf4add3866a0518
 val isWindowsHost = providers.systemProperty("os.name")
     .map { it.startsWith("Windows", ignoreCase = true) }
     .get()
+val isMacHost = providers.systemProperty("os.name")
+    .map { it.startsWith("Mac", ignoreCase = true) }
+    .get()
 val isArm64Host = providers.systemProperty("os.arch")
     .map { it.equals("aarch64", ignoreCase = true) || it.equals("arm64", ignoreCase = true) }
     .get()
 val forceBuildWoa64 = providers.gradleProperty("piko.buildSqliteWoa64")
     .map { it.toBoolean() }
     .getOrElse(false)
+val forceBuildMacX64 = providers.gradleProperty("piko.buildSqliteMacX64")
+    .map { it.toBoolean() }
+    .getOrElse(false)
 val shouldBuildWoa64 = isWindowsHost && (isArm64Host || forceBuildWoa64)
+val shouldBuildMacX64 = isMacHost && (!isArm64Host || forceBuildMacX64)
 val msvcVcvarsArch = if (isArm64Host) "arm64" else "amd64_arm64"
 
 /**
@@ -315,10 +322,142 @@ val compileSqliteWoa64 = tasks.register<CompileSqliteWoa64>("compileSqliteWoa64"
     outputDll.set(layout.buildDirectory.file("sqlite-woa64/out/sqliteJni.dll"))
 }
 
+abstract class CompileSqliteMacOsX64 : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val amalgamationDir: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val bindingSource: RegularFileProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val jdkIncludeDir: DirectoryProperty
+
+    @get:Input
+    abstract val sqliteVersion: Property<String>
+
+    @get:OutputDirectory
+    abstract val workDir: DirectoryProperty
+
+    @get:OutputFile
+    abstract val outputDylib: RegularFileProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @TaskAction
+    fun compile() {
+        val amalgDir = amalgamationDir.get().asFile
+        val sqliteC = File(amalgDir, "sqlite3.c")
+        val sqliteH = File(amalgDir, "sqlite3.h")
+        val bindingCpp = bindingSource.get().asFile
+        val jniInclude = jdkIncludeDir.get().asFile
+        val jniDarwin = File(jniInclude, "darwin")
+        val outDir = workDir.get().asFile.apply { mkdirs() }
+        val dylibFile = outputDylib.get().asFile.apply { parentFile.mkdirs() }
+
+        require(sqliteC.isFile && sqliteH.isFile) { "Missing sqlite3.c / sqlite3.h in $amalgDir" }
+        require(bindingCpp.isFile) { "Missing sqlite_bindings.cpp at $bindingCpp" }
+        require(File(jniInclude, "jni.h").isFile && File(jniDarwin, "jni_md.h").isFile) {
+            "JDK JNI headers not found under $jniInclude"
+        }
+        val expectedVersion = sqliteVersion.get()
+        val headerText = sqliteH.readText(Charsets.UTF_8)
+        val versionRegex = Regex("""#define\s+SQLITE_VERSION\s+"${Regex.escape(expectedVersion)}"""")
+        if (!versionRegex.containsMatchIn(headerText)) {
+            throw GradleException("Downloaded SQLite amalgamation header does not match expected version $expectedVersion")
+        }
+
+        val sqliteObj = File(outDir, "sqlite3.o")
+        val bindingObj = File(outDir, "sqlite_bindings.o")
+        // 与 androidx/sqlite/sqlite-bundled/build.gradle (2.7.1) 及上游 osx_arm64/libsqliteJni.dylib 保持逐项一致
+        val commonDefs = listOf(
+            "-DHAVE_USLEEP=1",
+            "-DSQLITE_DEFAULT_AUTOVACUUM=1",
+            "-DSQLITE_DEFAULT_MEMSTATUS=0",
+            "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1",
+            "-DSQLITE_ENABLE_COLUMN_METADATA",
+            "-DSQLITE_ENABLE_FTS3",
+            "-DSQLITE_ENABLE_FTS3_PARENTHESIS",
+            "-DSQLITE_ENABLE_FTS4",
+            "-DSQLITE_ENABLE_FTS5",
+            "-DSQLITE_ENABLE_JSON1",
+            "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+            "-DSQLITE_ENABLE_NORMALIZE",
+            "-DSQLITE_ENABLE_RTREE",
+            "-DSQLITE_ENABLE_STAT4",
+            "-DSQLITE_HAVE_ISNAN",
+            "-DSQLITE_MAX_MMAP_SIZE=0",
+            "-DSQLITE_OMIT_BUILTIN_TEST",
+            "-DSQLITE_OMIT_DEPRECATED",
+            "-DSQLITE_OMIT_PROGRESS_CALLBACK",
+            "-DSQLITE_OMIT_SHARED_CACHE",
+            "-DSQLITE_SECURE_DELETE",
+            "-DSQLITE_TEMP_STORE=3",
+            "-DSQLITE_THREADSAFE=2",
+        )
+        execOperations.exec {
+            commandLine(
+                listOf("clang", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-O2", "-fPIC", "-fvisibility=hidden", "-c") +
+                    commonDefs +
+                    listOf("-I${amalgDir.absolutePath}", sqliteC.absolutePath, "-o", sqliteObj.absolutePath),
+            )
+        }
+        execOperations.exec {
+            commandLine(
+                listOf("clang++", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-std=c++17", "-O2", "-fPIC", "-fvisibility=hidden", "-c") +
+                    commonDefs +
+                    listOf(
+                        "-I${amalgDir.absolutePath}",
+                        "-I${jniInclude.absolutePath}",
+                        "-I${jniDarwin.absolutePath}",
+                        bindingCpp.absolutePath,
+                        "-o",
+                        bindingObj.absolutePath,
+                    ),
+            )
+        }
+        execOperations.exec {
+            commandLine(
+                "clang++",
+                "-arch", "x86_64",
+                "-mmacosx-version-min=12.0",
+                "-dynamiclib",
+                "-Wl,-install_name,@rpath/libsqliteJni.dylib",
+                sqliteObj.absolutePath,
+                bindingObj.absolutePath,
+                "-o", dylibFile.absolutePath,
+            )
+        }
+        if (!dylibFile.isFile || dylibFile.length() == 0L) {
+            throw GradleException("Expected compiled dylib at $dylibFile")
+        }
+    }
+}
+
+val compileSqliteMacOsX64 = tasks.register<CompileSqliteMacOsX64>("compileSqliteMacOsX64") {
+    description = "Compiles natives/osx_x64/libsqliteJni.dylib for androidx.sqlite:sqlite-bundled:$bindingSqliteVersion"
+    amalgamationDir.set(layout.dir(unzipSqliteAmalgamation.map { it.destinationDir }))
+    bindingSource.set(downloadSqliteBinding.flatMap { it.outputFile })
+    jdkIncludeDir.set(jniIncludeDirProvider)
+    sqliteVersion.set(expectedSqliteVersion)
+    workDir.set(layout.buildDirectory.dir("sqlite-macos-x64/obj"))
+    outputDylib.set(layout.buildDirectory.file("sqlite-macos-x64/out/libsqliteJni.dylib"))
+}
+
 if (shouldBuildWoa64) {
     tasks.named<ProcessResources>("processResources") {
         from(compileSqliteWoa64.flatMap { it.outputDll }) {
             into("natives/windows_arm64")
+        }
+    }
+}
+if (shouldBuildMacX64) {
+    tasks.named<ProcessResources>("processResources") {
+        from(compileSqliteMacOsX64.flatMap { it.outputDylib }) {
+            into("natives/osx_x64")
         }
     }
 }

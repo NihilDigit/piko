@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.SnackbarHostState
+import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -114,9 +115,8 @@ internal fun rememberDriveItemCallbacks(
         val currentFiles = latestIntents.displayedFiles
         when {
             file.isImportPreview && file.hash.isBlank() -> scope.launch {
-                snackbarHostState.showSnackbar(
+                snackbarHostState.showError(
                     tr("未收录的链接项目需先通过离线下载保存至网盘", "Save unindexed link items via cloud download before opening", "未収録のリンク項目は、先にクラウドダウンロードでドライブに保存してください", "미등록 링크 항목은 먼저 클라우드 다운로드로 드라이브에 저장해 주세요", "未收錄的連結項目需先透過離線下載儲存至雲端硬碟"),
-                    withDismissAction = true,
                 )
             }
             file.isPlayableVideo() -> latestEvents.onNavigateToPlayer(
@@ -143,7 +143,7 @@ internal fun rememberDriveItemCallbacks(
                     state.libraryView == DriveLibrary.TRASH -> latestEvents.onOpenSingleItemSheet(file)
                     file.isFolder -> state.openFolder(file.id, file.name)
                     file.isUploading -> scope.launch {
-                        snackbarHostState.showSnackbar(tr("文件仍在上传", "File is still uploading", "ファイルはアップロード中です", "파일 업로드 중입니다", "檔案仍在上傳"), withDismissAction = true)
+                        snackbarHostState.showError(tr("文件仍在上传", "File is still uploading", "ファイルはアップロード中です", "파일 업로드 중입니다", "檔案仍在上傳"))
                     }
                     file.isExtractableArchive && !file.isLocal && !file.isVaulted && !ArchiveEntryId.isEntry(file.id) ->
                         taskSlot.claim(tr("打开压缩包", "Open archive", "圧縮ファイルを開く", "압축 파일 열기", "開啟壓縮檔"), tr("打开压缩包", "Open archive", "圧縮ファイルを開く", "압축 파일 열기", "開啟壓縮檔"), task = null, conflictsWith = setOf(TaskSlot.Task.FEED)) { state.openArchive(file) }

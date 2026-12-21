@@ -578,12 +578,9 @@ internal fun CacheSectionContent(
                                                         enabled = !busy && !item.isActive,
                                                         onClick = {
                                                             scope.launch {
-                                                                val freed = cacheManager.deletePlaybackEntry(item.cachePath)
+                                                                cacheManager.deletePlaybackEntry(item.cachePath)
                                                                 playbackEntries = loadResolvedPlaybackEntries()
                                                                 if (playbackEntries.isEmpty()) playbackExpanded = false
-                                                                if (freed > 0L) {
-                                                                    snackbarHostState.showSnackbar(freedNoticeText(freed))
-                                                                }
                                                             }
                                                         },
                                                     )
@@ -642,15 +639,11 @@ internal fun CacheSectionContent(
                                                             enabled = !busy && legacyDeletablePaths.isNotEmpty(),
                                                             onClick = {
                                                                 scope.launch {
-                                                                    var freed = 0L
                                                                     for (path in legacyDeletablePaths) {
-                                                                        freed += cacheManager.deletePlaybackEntry(path)
+                                                                        cacheManager.deletePlaybackEntry(path)
                                                                     }
                                                                     playbackEntries = loadResolvedPlaybackEntries()
                                                                     if (playbackEntries.isEmpty()) playbackExpanded = false
-                                                                    if (freed > 0L) {
-                                                                        snackbarHostState.showSnackbar(freedNoticeText(freed))
-                                                                    }
                                                                 }
                                                             },
                                                         )
@@ -680,8 +673,7 @@ internal fun CacheSectionContent(
                                 label = tr("清理", "Clear", "消去", "지우기", "清理"),
                                 onClick = {
                                     scope.launch {
-                                        val freed = cacheManager.clearCategory(category)
-                                        snackbarHostState.showSnackbar(freedNoticeText(freed))
+                                        cacheManager.clearCategory(category)
                                     }
                                 },
                                 enabled = !busy && stats.bytes > 0L,
@@ -751,8 +743,7 @@ internal fun CacheSectionContent(
                     onClick = {
                         showClearAllDialog = false
                         scope.launch {
-                            val freed = cacheManager.clearAll()
-                            snackbarHostState.showSnackbar(freedNoticeText(freed))
+                            cacheManager.clearAll()
                         }
                     },
                 )
@@ -791,8 +782,7 @@ internal fun CacheSectionContent(
                         playbackExpanded = false
                         playbackEntries = emptyList()
                         scope.launch {
-                            val freed = cacheManager.clearCategory(CacheCategory.PLAYBACK)
-                            snackbarHostState.showSnackbar(freedNoticeText(freed))
+                            cacheManager.clearCategory(CacheCategory.PLAYBACK)
                         }
                     },
                 )

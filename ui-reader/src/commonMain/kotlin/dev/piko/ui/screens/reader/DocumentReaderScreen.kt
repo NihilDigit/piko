@@ -99,7 +99,10 @@ import dev.piko.ui.components.BarItem
 import dev.piko.ui.components.FullScreenLoading
 import dev.piko.ui.components.IslandPage
 import dev.piko.ui.components.IslandTitle
+import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.components.PikoSnackbarHost
 import dev.piko.ui.components.PikoScaffold
+import dev.piko.ui.components.showBrief
 import dev.piko.ui.components.PikoSheet
 import dev.piko.ui.components.PikoTopBar
 import dev.piko.ui.components.PinnedPriority
@@ -185,7 +188,7 @@ fun DocumentReaderScreen(
     val isEInk = appearance.isEInk
     val reducedMotion = LocalPikoMotion.current.reduced
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarHostState = LocalRootSnackbar.current
 
     val defaultMonospace = remember(fileName) {
         fileName.substringAfterLast('.', "").lowercase() in CODE_LIKE_EXTENSIONS
@@ -393,7 +396,7 @@ fun DocumentReaderScreen(
                     label = copyAllLabel,
                     onClick = {
                         platform.copyToClipboard(fileName, doc.rawText)
-                        scope.launch { snackbarHostState.showSnackbar(copiedNotice, withDismissAction = true) }
+                        scope.launch { snackbarHostState.showBrief(copiedNotice) }
                     },
                 ),
             )
@@ -467,7 +470,7 @@ fun DocumentReaderScreen(
                 scrollBehavior = scrollBehavior,
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PikoSnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -585,9 +588,6 @@ fun DocumentReaderScreen(
                                                 },
                                                 onCopyCode = { code ->
                                                     platform.copyToClipboard(fileName, code)
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(copiedNotice, withDismissAction = true)
-                                                    }
                                                 },
                                             )
                                         }

@@ -119,16 +119,18 @@ class DriveSubtitleSaver(
         parentId: String,
         desiredFileName: String,
     ): Result<SaveConflictProbe> {
-        val cleanName = desiredFileName.trim()
+        val cleanName = sanitizeFileName(desiredFileName)
         val children = gateway.presentRealChildren(parentId).getOrElse { return Result.failure(it) }
         val existingNames = children.mapTo(HashSet()) { it.name }
-        val existing = children.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+        val existingFile = children.firstOrNull {
+            it.kind == FileKind.FILE && it.name.equals(cleanName, ignoreCase = true)
+        }
         val suggestedNew = nextAvailableFileName(cleanName, existingNames)
         return Result.success(
             SaveConflictProbe(
                 parentId = parentId,
-                existingFileId = existing?.id,
-                existingFileName = existing?.name,
+                existingFileId = existingFile?.id,
+                existingFileName = existingFile?.name,
                 suggestedNewName = suggestedNew,
             ),
         )
@@ -192,7 +194,7 @@ class DriveSubtitleSaver(
         }
         val gcid = PikPakHash.fromSource(Buffer().apply { write(bakedBytes) }, bakedBytes.size.toLong())
         val conflict = children.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
-        if (conflict == null || conflictStrategy == SaveConflictStrategy.SaveAsNew) {
+        if (conflict == null || conflict.kind != FileKind.FILE || conflictStrategy == SaveConflictStrategy.SaveAsNew) {
             val finalName = if (conflict == null) {
                 targetName
             } else {
@@ -381,6 +383,7 @@ class DriveSubtitleSaver(
         private const val RENAME_ATTEMPTS = 3
         private val RENAME_RETRY_DELAYS_MS = longArrayOf(200L, 600L)
         private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
+        private val CONTROL_CHARS_REGEX = Regex("""[\u0000-\u001F\u007F]""")
 
         fun canSaveToDrive(
             videoFileId: String,
@@ -476,7 +479,7 @@ class DriveSubtitleSaver(
         }
 
         private fun sanitizeFileName(name: String): String =
-            name.trim().replace(INVALID_FILENAME_CHARS, "_")
+            name.trim().replace(INVALID_FILENAME_CHARS, "_").replace(CONTROL_CHARS_REGEX, "")
 
         private fun generateSuffix(): String {
             val value = Random.nextInt(100_000, 999_999)

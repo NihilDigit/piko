@@ -101,8 +101,12 @@ interface PikoPlatform {
      */
     suspend fun exportLog(fileName: String, content: String): Boolean
 
-    /** 导出字幕文件到本机（保存框或系统分享）；返回 false 表示写盘或唤起失败，用户取消视为已处理返回 true。 */
-    suspend fun exportSubtitleFile(fileName: String, bytes: ByteArray, suggestedDir: String? = null): Boolean = false
+    /** 导出字幕文件到本机（保存框或系统分享），区分已保存、用户取消与失败。 */
+    suspend fun exportSubtitleFile(
+        fileName: String,
+        bytes: ByteArray,
+        suggestedDir: String? = null,
+    ): ExportFileResult = ExportFileResult.Failed
 
     fun openUrl(url: String)
 
@@ -255,6 +259,27 @@ interface PikoPlatform {
      */
     suspend fun listSubtitleFonts(): List<String> = emptyList()
 
+    /** 当前平台是否支持导入本地字体文件（`.ttf` / `.otf` / `.ttc`）供字幕渲染。 */
+    val canImportSubtitleFont: Boolean get() = false
+
+    /** 列出用户已导入到应用持久化目录的本地字幕字体。 */
+    suspend fun listImportedSubtitleFonts(): List<ImportedSubtitleFontInfo> = emptyList()
+
+    /**
+     * 记住一个调起系统文件选择器导入本地字幕字体的启动器；导入完成或失败后通过 [onImported] 回调结果，
+     * 用户主动取消时不触发回调。
+     */
+    @Composable
+    fun rememberSubtitleFontImportLauncher(
+        onImported: (Result<ImportedSubtitleFontInfo>) -> Unit,
+    ): () -> Unit = { {} }
+
+    /** 已导入或可用字幕字体发生增删变化时递增的版本号，供 Compose 预览与画面 AI 字幕浮层即时重载字体。 */
+    val subtitleFontsVersion: StateFlow<Long> get() = StaticZeroVersionFlow
+
+    /** 删除已导入的本地字幕字体，成功移除至少一个文件时返回 true。 */
+    suspend fun deleteImportedSubtitleFont(familyName: String): Boolean = false
+
     /**
      * 异步播放一段纯波形合成的泛音（用于彩蛋交互）；不支持或无音频设备的平台为空实现。
      */
@@ -278,6 +303,23 @@ data class PlayerSystemStatusInfo(
 )
 
 enum class PlayerNetworkType { Wifi, Cellular, Ethernet, Offline }
+
+/** 用户已导入的本地字幕字体元信息。 */
+@Immutable
+data class ImportedSubtitleFontInfo(
+    val familyName: String,
+    val fileName: String,
+)
+
+/** 本地文件导出结果：移动端拉起系统分享面板后无法得知最终去向，返回 [HandedOff]（不弹虚假「已保存」提示）。 */
+enum class ExportFileResult {
+    Saved,
+    HandedOff,
+    Cancelled,
+    Failed,
+}
+
+private val StaticZeroVersionFlow: StateFlow<Long> = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
 /** 已下载到本机的文件的外部动作。路径可能是普通路径，也可能是 Android SAF 的 content: URI。 */
 interface LocalFileActions {

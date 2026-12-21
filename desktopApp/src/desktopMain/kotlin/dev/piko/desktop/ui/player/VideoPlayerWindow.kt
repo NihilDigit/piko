@@ -111,6 +111,9 @@ import dev.piko.ui.screens.player.playlistOf
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.Appearance
 import dev.piko.ui.theme.LocalWindowVisible
+import dev.piko.ui.components.PikoSnackbarHost
+import dev.piko.ui.components.showBrief
+import dev.piko.ui.components.showError
 import dev.piko.ui.theme.PikoTheme
 import dev.piko.shared.media.player.PLAYER_SUBTITLE_EXTENSIONS
 import dev.piko.shared.media.player.isPlayerSubtitleName
@@ -543,6 +546,7 @@ private fun VideoPlayerContent(
         backend.setSubtitleStyle(subtitleStyle)
     }
     val snackbarHostState = remember { SnackbarHostState() }
+    var playerBusyMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(request, requestGeneration) {
         // 主界面给的只有视频，字幕文件总要自己列一次目录取；传入 currentFileId 以在单文件队列时回落到当前文件夹队列
@@ -582,7 +586,7 @@ private fun VideoPlayerContent(
             delay(2_000)
             if (window.renderApi.name.startsWith("SOFTWARE") && !hasActiveLinuxVideoSurface(backend.player)) {
                 PikoLog.w("Player", "Skiko is using ${window.renderApi} and GLX fallback surface is unavailable; unable to render video on Linux")
-                snackbarHostState.showSnackbar(tr("未检测到可用的硬件 OpenGL，无法渲染视频画面。请检查显卡驱动程序。", "Hardware OpenGL is unavailable; unable to render video. Check your graphics driver.", "利用可能なハードウェアOpenGLがないため映像を描画できません。グラフィックスドライバーを確認してください。", "사용 가능한 하드웨어 OpenGL이 없어 동영상을 렌더링할 수 없습니다. 그래픽 드라이버를 확인해 주세요.", "未偵測到可用的硬體 OpenGL，無法繪製影片畫面。請檢查顯示卡驅動程式。"), withDismissAction = true)
+                snackbarHostState.showError(tr("未检测到可用的硬件 OpenGL，无法渲染视频画面。请检查显卡驱动程序。", "Hardware OpenGL is unavailable; unable to render video. Check your graphics driver.", "利用可能なハードウェアOpenGLがないため映像を描画できません。グラフィックスドライバーを確認してください。", "사용 가능한 하드웨어 OpenGL이 없어 동영상을 렌더링할 수 없습니다. 그래픽 드라이버를 확인해 주세요.", "未偵測到可用的硬體 OpenGL，無法繪製影片畫面。請檢查顯示卡驅動程式。"))
             }
         }
     }
@@ -735,7 +739,7 @@ private fun VideoPlayerContent(
                 registerKeyFallback = registerKeyFallback,
                 modifier = Modifier.fillMaxSize(),
             )
-            SnackbarHost(
+            PikoSnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             )
@@ -769,7 +773,7 @@ private fun VideoPlayerContent(
                         if (isPlayerSubtitleName(file.name)) {
                             state.addLocalSubtitle(videoFileId, file.absolutePath, file.name)
                         } else {
-                            snackbarHostState.showSnackbar(tr("不支持此字幕格式", "Unsupported subtitle format", "未対応の字幕形式です", "지원하지 않는 자막 형식입니다", "不支援此字幕格式"), withDismissAction = true)
+                            snackbarHostState.showError(tr("不支持此字幕格式", "Unsupported subtitle format", "未対応の字幕形式です", "지원하지 않는 자막 형식입니다", "不支援此字幕格式"))
                         }
                     }
                 }
@@ -858,9 +862,13 @@ private fun VideoPlayerContent(
                 volume = volume,
                 seekThumbOnHoverOnly = true,
                 idleCursor = BlankPointerIcon,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                fileActions = rememberPlayerFileActions(state.fileId, state.isLocalPlayback) { message ->
-                    scope.launch { snackbarHostState.showSnackbar(message, withDismissAction = true) }
+                snackbarHost = { PikoSnackbarHost(snackbarHostState, busyMessage = playerBusyMessage) },
+                fileActions = rememberPlayerFileActions(
+                    fileId = state.fileId,
+                    isLocalPlayback = state.isLocalPlayback,
+                    onBusyChange = { playerBusyMessage = it },
+                ) { message ->
+                    scope.launch { snackbarHostState.showBrief(message) }
                 },
                 rotationDegrees = state.rotationDegrees.takeIf { state.supportsRotation },
                 onRotationChange = handleRotationChange,
@@ -871,6 +879,7 @@ private fun VideoPlayerContent(
                 videoGcid = state.currentGcid,
                 onMountOnlineSubtitle = mountOnlineSubtitle.takeIf { state.canAddSubtitle && services.onlineSubtitles != null },
                 subtitleStyle = subtitleStyle,
+                supportsVideoSubtitleStyle = backend.supportsSubtitleStyle,
                 onSubtitleStylePreview = handleSubtitleStylePreview,
                 onSubtitleStyleChange = handleSubtitleStyleChange,
                 registerKeyFallback = registerKeyFallback,

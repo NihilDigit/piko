@@ -182,16 +182,30 @@ fun ArchiveJob.workProgress(): WorkProgress {
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 fun PikoServices.fileWorkChanges(): Flow<Unit> = clientManager.currentClient.flatMapLatest { client ->
-    if (client == null) flowOf(Unit) else snapshotFlow { taskCenter.activity }.map { Unit }
+    if (client == null) {
+        flowOf(Unit)
+    } else {
+        // 先在 snapshotFlow 的只读快照之外取好 TransfersState，避免在只读快照内首次创建 MutableState 后跨快照读取崩溃
+        val center = taskCenterFor(client.account)
+        snapshotFlow { center.activity }.map { Unit }
+    }
 }
 
 fun PikoServices.hasBackgroundWork(): Boolean =
     dev.piko.shared.media.proxy.ExternalPlayerStreams.active.value ||
-        (driveRepository.currentAccount != null && taskCenter.activity.executionRequired)
+        (driveRepository.currentAccount?.let { taskCenterFor(it).activity.executionRequired } == true)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 fun PikoServices.backgroundWorkChanges(): Flow<Boolean> = clientManager.currentClient.flatMapLatest { client ->
-    if (client == null) flowOf(false) else snapshotFlow { hasBackgroundWork() }
+    if (client == null) {
+        snapshotFlow { dev.piko.shared.media.proxy.ExternalPlayerStreams.active.value }
+    } else {
+        val center = taskCenterFor(client.account)
+        snapshotFlow {
+            dev.piko.shared.media.proxy.ExternalPlayerStreams.active.value ||
+                (driveRepository.currentAccount == client.account && center.activity.executionRequired)
+        }
+    }
 }.distinctUntilChanged()
 
 data class WorkNotificationContent(

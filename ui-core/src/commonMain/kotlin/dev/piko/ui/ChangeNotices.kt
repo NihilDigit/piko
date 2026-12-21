@@ -2,13 +2,14 @@ package dev.piko.ui
 
 import dev.piko.shared.i18n.tr
 
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import dev.piko.shared.data.DriveChangeJournal
+import dev.piko.ui.components.showAction
+import dev.piko.ui.components.showBrief
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 
@@ -16,16 +17,15 @@ import kotlinx.coroutines.flow.collectLatest
 fun ObserveMessages(messages: Flow<String>, snackbarHostState: SnackbarHostState) {
     LaunchedEffect(messages, snackbarHostState) {
         messages.collectLatest {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Short, withDismissAction = false)
+            snackbarHostState.showBrief(it)
         }
     }
 }
 
 /**
- * 根页面（网盘、传输、「我的」）共用的 Snackbar 队列，由主界面提供。各页照旧在自己的 Scaffold 里摆 SnackbarHost，
- * 位置与对 FAB 的避让不变；队列只有一个，主界面发的提示在哪一页都弹得出，也不与页内的提示叠在一起。
- * 压栈页盖住根页面时没有宿主，提示排着，回到根页面再弹。
+ * 主窗口内全部页面（网盘、传输、「我的」、设置、阅读器、分享、空间分布、信息流等）共用的 Snackbar 队列，
+ * 由主界面统一提供。各页在自己的 Scaffold 或根容器里放置 `PikoSnackbarHost(LocalRootSnackbar.current)`，
+ * 位置与对底栏/FAB 的避让随当前页面自适应，队列全局唯一。
  */
 val LocalRootSnackbar = staticCompositionLocalOf<SnackbarHostState> {
     error("LocalRootSnackbar 只在 PikoMainScaffold 里提供")
@@ -49,13 +49,14 @@ suspend fun showChangeNotices(
         awaitVisible()
         if (!isCurrent(event)) return@collectLatest
         val change = event.change
-        host.currentSnackbarData?.dismiss()
-        val result = host.showSnackbar(
-            message = event.message,
-            actionLabel = if (change != null) tr("撤销", "Undo", "元に戻す", "실행 취소", "復原") else null,
-            withDismissAction = false,
-            duration = SnackbarDuration.Short,
-        )
+        val result = if (change != null) {
+            host.showAction(
+                message = event.message,
+                actionLabel = tr("撤销", "Undo", "元に戻す", "실행 취소", "復原"),
+            )
+        } else {
+            host.showBrief(event.message)
+        }
         if (change != null && result == SnackbarResult.ActionPerformed && isCurrent(event)) undo(change)
     }
 }

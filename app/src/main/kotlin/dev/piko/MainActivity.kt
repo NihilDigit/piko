@@ -73,6 +73,7 @@ import dev.piko.shared.state.extractLinks
 import dev.piko.shared.upload.UploadSelection
 import dev.piko.ui.PikoApp
 import dev.piko.ui.PikoServices
+import dev.piko.ui.backgroundWorkChanges
 import dev.piko.ui.hasBackgroundWork
 import dev.piko.ui.fileWorkChanges
 import dev.piko.ui.VideoPlayerHost
@@ -505,7 +506,7 @@ private fun AskForNotificationsOnFirstWork(services: PikoServices) {
             return@LaunchedEffect
         }
         // 与拉起前台服务同一个判断（hasBackgroundWork）；任务表是 StateFlow，snapshotFlow 看不到，另外合进来
-        combine(snapshotFlow { services.hasBackgroundWork() }, services.downloadManager.tasks, services.uploadManager.tasks,
+        combine(services.backgroundWorkChanges(), services.downloadManager.tasks, services.uploadManager.tasks,
             services.fileWorkChanges()) { _, _, _, _ ->
             services.hasBackgroundWork()
         }.first { it }
