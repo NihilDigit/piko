@@ -153,4 +153,34 @@ class LibraryUiModelTest {
             }
         }
     }
+
+    @Test
+    fun unitDisplayTitleAvoidsDuplicateBadgeText() {
+        val dupE01 = LibraryWorkUnitItem(unitKey = "E01", title = "E01")
+        assertEquals("E01", formatUnitBadge(dupE01))
+        assertEquals(null, resolveUnitDisplayTitle(dupE01))
+
+        val dupCaseInsensitive = LibraryWorkUnitItem(unitKey = "E01", title = "e01")
+        assertEquals(null, resolveUnitDisplayTitle(dupCaseInsensitive, badge = "E01"))
+
+        val blankTitle = LibraryWorkUnitItem(unitKey = "S01E01", episodeNumber = 1, title = "   ")
+        assertEquals(null, resolveUnitDisplayTitle(blankTitle))
+
+        val namedEpisode = LibraryWorkUnitItem(unitKey = "S01E01", episodeNumber = 1, title = "冒险的终点")
+        assertEquals("冒险的终点", resolveUnitDisplayTitle(namedEpisode))
+    }
+
+    @Test
+    fun detailMetadataChipsDeduplicateReleaseYearAndTagsCaseInsensitively() {
+        val detail = LibraryWorkDetail(
+            workKey = "bgm:38162",
+            title = "胜者即是正义",
+            category = LibraryCategory.MOVIE_TV,
+            releaseYear = "2015",
+            studio = "Fuji TV",
+            tags = listOf("2015", "日剧", "fuji tv", "喜剧", "律政", "2015"),
+        )
+        val chips = buildDetailMetadataChipLabels(detail)
+        assertEquals(listOf("2015", "Fuji TV", "日剧", "喜剧", "律政"), chips)
+    }
 }

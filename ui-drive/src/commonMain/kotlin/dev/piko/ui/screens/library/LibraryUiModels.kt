@@ -286,6 +286,50 @@ fun formatUnitBadge(unit: LibraryWorkUnitItem): String = when {
 }
 
 /**
+ * 解析分集卡片的副标题文本：若标题为空或与编号标签重复（忽略大小写），返回 null 以避免重复显示。
+ */
+fun resolveUnitDisplayTitle(
+    unit: LibraryWorkUnitItem,
+    badge: String = formatUnitBadge(unit),
+): String? {
+    val trimmedTitle = unit.title.trim()
+    val trimmedBadge = badge.trim()
+    if (trimmedTitle.isEmpty()) return null
+    if (trimmedTitle.equals(trimmedBadge, ignoreCase = true)) return null
+    return trimmedTitle
+}
+
+/**
+ * 构建详情页 Hero 区域的元数据标签芯片列表，按忽略大小写规则去重，避免年份与标签重复显示。
+ */
+fun buildDetailMetadataChipLabels(detail: LibraryWorkDetail): List<String> {
+    val seen = HashSet<String>()
+    val out = ArrayList<String>()
+    fun addUnique(raw: String?) {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (seen.add(trimmed.lowercase())) {
+            out.add(trimmed)
+        }
+    }
+    addUnique(detail.releaseYear)
+    addUnique(detail.studio)
+    addUnique(detail.series)
+    if (detail.isUnscrapedCollection) {
+        formatCollectionMediaParts(detail.videoCount, detail.imageCount).forEach(::addUnique)
+    }
+    var addedTags = 0
+    for (tag in detail.tags) {
+        if (addedTags >= 6) break
+        val trimmed = tag.trim()
+        if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase())) {
+            out.add(trimmed)
+            addedTags++
+        }
+    }
+    return out
+}
+
+/**
  * 生成季号标签。
  */
 fun formatSeasonLabel(seasonNumber: Int): String = tr(

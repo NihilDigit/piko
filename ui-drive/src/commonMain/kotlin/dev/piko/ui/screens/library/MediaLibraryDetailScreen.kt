@@ -385,19 +385,7 @@ private fun HeroTitleAndMeta(detail: LibraryWorkDetail) {
         )
     }
 
-    val chipLabels = remember(detail) {
-        buildList {
-            detail.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
-            detail.studio?.takeIf { it.isNotBlank() }?.let { add(it) }
-            detail.series?.takeIf { it.isNotBlank() }?.let { add(it) }
-            if (detail.isUnscrapedCollection) {
-                addAll(formatCollectionMediaParts(detail.videoCount, detail.imageCount))
-            }
-            detail.tags.take(6).forEach { tag ->
-                if (tag.isNotBlank()) add(tag)
-            }
-        }
-    }
+    val chipLabels = remember(detail) { buildDetailMetadataChipLabels(detail) }
     if (chipLabels.isNotEmpty()) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -554,26 +542,52 @@ private fun WorkUnitSelectorSection(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             val badge = remember(unit) { formatUnitBadge(unit) }
-                            MetaRow(
-                                parts = listOfNotNull(badge, unit.durationLabel),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected && !isEInk) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            Text(
-                                text = unit.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (isSelected && !isEInk) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            val displayTitle = remember(unit, badge) { resolveUnitDisplayTitle(unit, badge) }
+                            if (displayTitle != null) {
+                                MetaRow(
+                                    parts = listOfNotNull(badge, unit.durationLabel),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected && !isEInk) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isSelected && !isEInk) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isSelected && !isEInk) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!unit.durationLabel.isNullOrBlank()) {
+                                    MetaRow(
+                                        parts = listOf(unit.durationLabel),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected && !isEInk) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
