@@ -161,7 +161,7 @@ class PikoServices(
         driveRepository = driveRepository,
         preferences = preferences,
         cacheStore = cacheStore,
-        metaTubeService = metaTube,
+        metaTubeService = this.metaTube,
         scope = backgroundScope,
         metadataHttp = libraryMetadataHttp,
     )

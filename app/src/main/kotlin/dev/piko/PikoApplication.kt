@@ -217,6 +217,9 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
                         engine {
                             config {
                                 proxySelector(PikoProxySelector)
+                                connectTimeout(java.time.Duration.ofSeconds(15))
+                                readTimeout(java.time.Duration.ofSeconds(30))
+                                writeTimeout(java.time.Duration.ofSeconds(15))
                                 dispatcher(okhttp3.Dispatcher().apply {
                                     maxRequests = 64
                                     maxRequestsPerHost = 16
