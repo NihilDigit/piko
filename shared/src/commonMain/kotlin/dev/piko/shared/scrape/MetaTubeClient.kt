@@ -172,12 +172,12 @@ data class MetaTubeMovie(
         val hasProxyIdentity = cleanBase != null && provider.isNotBlank() && id.isNotBlank()
         val rawPoster = thumbUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
         val rawBackdrop = bigCoverUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
-        val poster = if (hasProxyIdentity) {
+        val poster = if (hasProxyIdentity && (rawPoster != null || rawBackdrop != null)) {
             "$cleanBase/v1/images/primary/${provider.encodeURLPathPart()}/${id.encodeURLPathPart()}"
         } else {
             rawPoster
         }
-        val backdrop = if (hasProxyIdentity) {
+        val backdrop = if (hasProxyIdentity && (rawBackdrop != null || rawPoster != null)) {
             "$cleanBase/v1/images/backdrop/${provider.encodeURLPathPart()}/${id.encodeURLPathPart()}"
         } else {
             rawBackdrop
