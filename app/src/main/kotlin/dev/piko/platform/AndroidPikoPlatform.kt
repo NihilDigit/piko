@@ -84,7 +84,6 @@ import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
 import dev.piko.ui.theme.PikoMotionScale
-import dev.piko.ui.screens.player.AndroidGpuCompat
 import dev.piko.ui.screens.player.MpvPlaybackBackend
 import dev.piko.ui.screens.player.MpvVideoSurface
 import dev.piko.ui.screens.player.findActivity
@@ -147,28 +146,12 @@ class AndroidPikoPlatform(
 
     override val supportsBlur: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
+    // 默认关闭并由用户按需在设置页手动开启；不在启动阶段建离屏 EGL 或读取 Build.FINGERPRINT 探测 GPU，
+    // 该组合与反沙箱指纹采集特征高度重合，会触发 Google Play Protect 误报。
     override val videoRenderCompatMode: PlatformToggle by lazy {
         object : PlatformToggle {
             private val prefs = context.getSharedPreferences(PLAYER_COMPAT_PREFS, Context.MODE_PRIVATE)
-            private val state = MutableStateFlow(resolveInitialCompatMode())
-
-            private fun resolveInitialCompatMode(): Boolean {
-                if (prefs.contains(KEY_VIDEO_RENDER_COMPAT_MODE)) {
-                    return prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, false)
-                }
-                val fingerprint = Build.FINGERPRINT.orEmpty()
-                if (prefs.getString(KEY_VIDEO_RENDER_COMPAT_PROBED_FP, null) == fingerprint &&
-                    prefs.contains(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE)
-                ) {
-                    return prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE, false)
-                }
-                val probed = AndroidGpuCompat.shouldDefaultEnableRenderCompat()
-                prefs.edit()
-                    .putString(KEY_VIDEO_RENDER_COMPAT_PROBED_FP, fingerprint)
-                    .putBoolean(KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE, probed)
-                    .apply()
-                return probed
-            }
+            private val state = MutableStateFlow(prefs.getBoolean(KEY_VIDEO_RENDER_COMPAT_MODE, false))
 
             override val enabled: StateFlow<Boolean> = state.asStateFlow()
 
@@ -1123,8 +1106,6 @@ class AndroidPikoPlatform(
         const val TAG = "Platform"
         const val PLAYER_COMPAT_PREFS = "piko_android_player_compat"
         const val KEY_VIDEO_RENDER_COMPAT_MODE = "video_render_compat_mode"
-        private const val KEY_VIDEO_RENDER_COMPAT_PROBED_FP = "video_render_compat_probed_fp"
-        private const val KEY_VIDEO_RENDER_COMPAT_PROBED_VALUE = "video_render_compat_probed_value"
     }
 }
 

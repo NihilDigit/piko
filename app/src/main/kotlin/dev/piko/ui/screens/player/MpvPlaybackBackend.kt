@@ -210,7 +210,7 @@ internal class MpvPlaybackBackend(
         if (loggedDeviceRenderConfig.compareAndSet(false, true)) {
             PikoLog.d(
                 "Player",
-                "mpv render config (sdk=${Build.VERSION.SDK_INT}, hw=${Build.HARDWARE}, board=${Build.BOARD}, " +
+                "mpv render config (sdk=${Build.VERSION.SDK_INT}, " +
                     "vd-lavc-dr=no, gpu-dumb-mode=${if (gpuCompatMode && !headless) "yes" else "no"})",
             )
         }
