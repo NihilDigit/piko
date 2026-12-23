@@ -653,4 +653,126 @@ class LibraryProjectionTest {
             MultiVersionGroup(workKey = "tmdb:movie:1", versions = emptyList(), isReadOnly = false)
         }
     }
+
+    @Test
+    fun `multi-folder sections isolate sectionIds per section and propagate providerId`() {
+        val moviesSection = LibrarySection(
+            id = "sec-movies",
+            name = "影视",
+            folders = listOf(
+                LibrarySectionFolder("m-root-1", "Movies A"),
+                LibrarySectionFolder("m-root-2", "Movies B"),
+            ),
+            kind = LibrarySectionKind.MOVIE_TV,
+        )
+        val animeSection = LibrarySection(
+            id = "sec-anime",
+            name = "动漫",
+            folders = listOf(LibrarySectionFolder("a-root", "Anime")),
+            kind = LibrarySectionKind.ANIME,
+        )
+        val sections = listOf(moviesSection, animeSection)
+
+        val files = listOf(
+            // Section 1: two separate root folders merged into sec-movies
+            LibraryFileInput("m-root-1", "", "Movies A", isFolder = true),
+            LibraryFileInput("m-sub-1", "m-root-1", "Dune (2021)", isFolder = true),
+            LibraryFileInput("f-dune", "m-sub-1", "Dune.2021.mkv", gcid = "GCID_DUNE", sizeBytes = 4_000_000_000L, isVideo = true),
+            LibraryFileInput("m-root-2", "", "Movies B", isFolder = true),
+            LibraryFileInput("f-inception", "m-root-2", "Inception.2010.mkv", gcid = "GCID_INCEPTION", sizeBytes = 3_500_000_000L, isVideo = true),
+            // Section 2: isolated anime section
+            LibraryFileInput("a-root", "", "Anime", isFolder = true),
+            LibraryFileInput("a-sub-1", "a-root", "Frieren", isFolder = true),
+            LibraryFileInput("f-frieren", "a-sub-1", "Frieren - 01.mkv", gcid = "GCID_FRIEREN", sizeBytes = 1_200_000_000L, isVideo = true),
+            // Unscraped folder inside anime section
+            LibraryFileInput("a-unscraped", "a-root", "Unscraped OVA", isFolder = true),
+            LibraryFileInput("f-ova", "a-unscraped", "ova.mkv", gcid = "GCID_OVA", sizeBytes = 800_000_000L, isVideo = true),
+            // Work spanning BOTH sections (same workKey bound to files in both sections)
+            LibraryFileInput("f-crossover-m", "m-root-1", "Your Name.2016.mkv", gcid = "GCID_CROSS_M", sizeBytes = 2_000_000_000L, isVideo = true),
+            LibraryFileInput("f-crossover-a", "a-root", "Kimi no Na wa.mkv", gcid = "GCID_CROSS_A", sizeBytes = 2_100_000_000L, isVideo = true),
+        )
+
+        val metadata = mapOf(
+            "tmdb:movie:438631" to WorkMetadata(
+                canonicalKey = "tmdb:movie:438631",
+                title = "Dune",
+                kind = WorkKind.MOVIE,
+                providerId = "tmdb",
+                updatedAt = 300L,
+            ),
+            "tmdb:movie:27205" to WorkMetadata(
+                canonicalKey = "tmdb:movie:27205",
+                title = "Inception",
+                kind = WorkKind.MOVIE,
+                providerId = "tmdb",
+                updatedAt = 250L,
+            ),
+            "bgm:400602" to WorkMetadata(
+                canonicalKey = "bgm:400602",
+                title = "Frieren",
+                kind = WorkKind.ANIME,
+                providerId = "bangumi",
+                updatedAt = 200L,
+            ),
+            "tmdb:movie:372058" to WorkMetadata(
+                canonicalKey = "tmdb:movie:372058",
+                title = "Your Name",
+                kind = WorkKind.ANIME,
+                providerId = "tmdb",
+                updatedAt = 150L,
+            ),
+        )
+
+        val bindings = listOf(
+            WorkBinding(gcid = "GCID_DUNE", fallbackFileId = "f-dune", workKey = "tmdb:movie:438631"),
+            WorkBinding(gcid = "GCID_INCEPTION", fallbackFileId = "f-inception", workKey = "tmdb:movie:27205"),
+            WorkBinding(gcid = "GCID_FRIEREN", fallbackFileId = "f-frieren", workKey = "bgm:400602"),
+            WorkBinding(gcid = "GCID_CROSS_M", fallbackFileId = "f-crossover-m", workKey = "tmdb:movie:372058"),
+            WorkBinding(gcid = "GCID_CROSS_A", fallbackFileId = "f-crossover-a", workKey = "tmdb:movie:372058"),
+        )
+
+        val projection = projectLibrary(
+            files = files,
+            metadataByKey = metadata,
+            bindings = bindings,
+            sections = sections,
+        )
+
+        val byKey = projection.works.associateBy { it.canonicalKey }
+
+        // Both folders of sec-movies map to sec-movies only, with providerId propagated.
+        val dune = assertNotNull(byKey["tmdb:movie:438631"])
+        assertEquals(setOf("sec-movies"), dune.sectionIds)
+        assertEquals("tmdb", dune.providerId)
+
+        val inception = assertNotNull(byKey["tmdb:movie:27205"])
+        assertEquals(setOf("sec-movies"), inception.sectionIds)
+        assertEquals("tmdb", inception.providerId)
+
+        // Anime work is strictly in sec-anime with bangumi providerId.
+        val frieren = assertNotNull(byKey["bgm:400602"])
+        assertEquals(setOf("sec-anime"), frieren.sectionIds)
+        assertEquals("bangumi", frieren.providerId)
+
+        // Unscraped collection belongs to sec-anime and has null providerId.
+        val ova = assertNotNull(byKey["folder:a-unscraped"])
+        assertTrue(ova.isUnscrapedCollection)
+        assertEquals(setOf("sec-anime"), ova.sectionIds)
+        assertNull(ova.providerId)
+
+        // Cross-section work carries BOTH sectionIds.
+        val crossover = assertNotNull(byKey["tmdb:movie:372058"])
+        assertEquals(setOf("sec-movies", "sec-anime"), crossover.sectionIds)
+        assertEquals("tmdb", crossover.providerId)
+
+        // filterBySection partitions cleanly.
+        assertEquals(
+            setOf("tmdb:movie:438631", "tmdb:movie:27205", "tmdb:movie:372058"),
+            projection.filterBySection("sec-movies").map { it.canonicalKey }.toSet(),
+        )
+        assertEquals(
+            setOf("bgm:400602", "folder:a-unscraped", "tmdb:movie:372058"),
+            projection.filterBySection("sec-anime").map { it.canonicalKey }.toSet(),
+        )
+    }
 }

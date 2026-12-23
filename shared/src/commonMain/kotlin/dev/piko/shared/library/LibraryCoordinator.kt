@@ -151,7 +151,7 @@ class DriveTreeLibraryFileSource(
         val semaphore = Semaphore(INDEX_CONCURRENCY)
         var listedFolders = 0
         for (section in sections) {
-            var frontier = listOf(section.folderId)
+            var frontier = section.resolvedFolders.map { it.folderId }.distinct()
             val visited = HashSet<String>()
             while (frontier.isNotEmpty() && listedFolders < MAX_INDEX_FOLDERS_PER_PASS) {
                 currentCoroutineContext().ensureActive()
@@ -239,21 +239,25 @@ class DriveTreeLibraryFileSource(
             val out = LinkedHashMap<String, LibraryFileInput>()
 
             for (section in sections) {
-                if (section.folderId.isNotEmpty()) {
-                    val rootEntry = entries[section.folderId]
-                    out[section.folderId] = rootEntry?.toLibraryFileInput(section.id, section.kind)
-                        ?: LibraryFileInput(
-                            fileId = section.folderId,
-                            parentId = "",
-                            name = section.folderName,
-                            isFolder = true,
-                            sectionId = section.id,
-                            sectionKind = section.kind,
-                        )
+                val resolvedFolders = section.resolvedFolders
+                if (resolvedFolders.isEmpty()) continue
+                val queue = ArrayDeque<String>()
+                for (folder in resolvedFolders) {
+                    if (folder.folderId.isNotEmpty()) {
+                        val rootEntry = entries[folder.folderId]
+                        out[folder.folderId] = rootEntry?.toLibraryFileInput(section.id, section.kind)
+                            ?: LibraryFileInput(
+                                fileId = folder.folderId,
+                                parentId = "",
+                                name = folder.folderName,
+                                isFolder = true,
+                                sectionId = section.id,
+                                sectionKind = section.kind,
+                            )
+                    }
+                    queue.addLast(folder.folderId)
                 }
 
-                val queue = ArrayDeque<String>()
-                queue.addLast(section.folderId)
                 val visited = HashSet<String>()
                 while (queue.isNotEmpty()) {
                     val folderId = queue.removeFirst()
@@ -448,7 +452,10 @@ class LibraryCoordinator(
                             unitsByWorkKey = snapshot.unitsByWorkKey,
                             bindings = snapshot.bindings,
                             aliases = snapshot.aliases,
-                            sectionRootFolderIds = snapshot.sections.mapTo(HashSet()) { it.folderId },
+                            sectionRootFolderIds = snapshot.sections.flatMapTo(HashSet()) { sec ->
+                                sec.resolvedFolders.map { it.folderId }
+                            },
+                            sections = snapshot.sections,
                         )
                     }
                 }
@@ -457,7 +464,7 @@ class LibraryCoordinator(
         }
     }
 
-    /** Adds or updates a Media Library folder section for the active account and triggers indexing. */
+    /** Adds or updates a single-folder Media Library section for the active account and triggers indexing. */
     suspend fun addSection(
         folderId: String,
         folderName: String,
@@ -469,6 +476,37 @@ class LibraryCoordinator(
         fileSource.updateSections(updated)
         store.flush()
         return added
+    }
+
+    /** Adds or updates a multi-folder Media Library section for the active account and triggers indexing. */
+    suspend fun addSection(
+        name: String,
+        folders: List<LibrarySectionFolder>,
+        kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+        id: String? = null,
+    ): LibrarySection {
+        val added = store.addSection(name = name, folders = folders, kind = kind, id = id)
+        val updated = store.state.value.sections
+        _sections.value = updated
+        fileSource.updateSections(updated)
+        store.flush()
+        return added
+    }
+
+    /** Updates an existing Media Library section's name, folders, and/or kind. */
+    suspend fun updateSection(
+        id: String,
+        name: String? = null,
+        folders: List<LibrarySectionFolder>? = null,
+        kind: LibrarySectionKind? = null,
+    ): LibrarySection? {
+        val updatedSection = store.updateSection(id = id, name = name, folders = folders, kind = kind)
+            ?: return null
+        val updated = store.state.value.sections
+        _sections.value = updated
+        fileSource.updateSections(updated)
+        store.flush()
+        return updatedSection
     }
 
     /** Removes a configured Media Library folder section by [id]. */
@@ -557,9 +595,13 @@ class LibraryCoordinator(
 
     /**
      * Starts a cancellable background scan & scrape pass over unbound video files (capped at [limit] unique works).
+     * When [sectionId] is non-null, only that section is indexed and scraped; otherwise all sections are scanned.
      * Cancels any previously running scan before starting the new one.
      */
-    fun scanAndScrape(limit: Int = DEFAULT_SCAN_LIMIT): Job {
+    fun scanAndScrape(
+        sectionId: String? = null,
+        limit: Int = DEFAULT_SCAN_LIMIT,
+    ): Job {
         val effectiveLimit = limit.coerceAtLeast(1)
         val launched = coordinatorScope.launch {
             val token = scanLock.withLock {
@@ -571,7 +613,7 @@ class LibraryCoordinator(
                 nextToken
             }
             try {
-                runScanAndScrape(effectiveLimit)
+                runScanAndScrape(sectionId = sectionId, limit = effectiveLimit)
             } finally {
                 withContext(NonCancellable) {
                     scanLock.withLock {
@@ -729,16 +771,25 @@ class LibraryCoordinator(
         return Result.success(metadata)
     }
 
-    private suspend fun runScanAndScrape(limit: Int) {
+    private suspend fun runScanAndScrape(
+        sectionId: String? = null,
+        limit: Int,
+    ) {
         store.ensureLoaded()
         val snapshot = store.state.value
-        if (snapshot.sections.isEmpty()) {
+        val targetSections = if (sectionId.isNullOrBlank()) {
+            snapshot.sections
+        } else {
+            val cleanId = sectionId.trim()
+            snapshot.sections.filter { it.id == cleanId }
+        }
+        if (targetSections.isEmpty()) {
             _lastScanSummary.value = LibraryScanSummary()
             return
         }
 
-        fileSource.ensureSectionsIndexed(snapshot.sections)
-        val files = scopeFilesToSections(fileSource.files.value, snapshot.sections)
+        fileSource.ensureSectionsIndexed(targetSections)
+        val files = scopeFilesToSections(fileSource.files.value, targetSections)
         if (files.isEmpty()) {
             _lastScanSummary.value = LibraryScanSummary()
             return
@@ -769,7 +820,9 @@ class LibraryCoordinator(
             val identityKey: String,
         )
 
-        val sectionRootFolderIds = snapshot.sections.mapTo(HashSet()) { it.folderId }
+        val sectionRootFolderIds = targetSections.flatMapTo(HashSet()) { sec ->
+            sec.resolvedFolders.map { it.folderId }
+        }
         val auxStaleIdentities = HashSet<String>()
         val groupedTargets = LinkedHashMap<String, MutableList<FileWithClue>>()
         for (file in files) {
@@ -1183,18 +1236,22 @@ class LibraryCoordinator(
             val out = LinkedHashMap<String, LibraryFileInput>()
 
             for (section in sections) {
-                if (section.folderId.isNotEmpty()) {
-                    val rootFolder = byId[section.folderId] ?: LibraryFileInput(
-                        fileId = section.folderId,
-                        parentId = "",
-                        name = section.folderName,
-                        isFolder = true,
-                    )
-                    out[section.folderId] = rootFolder.copy(sectionId = section.id, sectionKind = section.kind)
+                val resolvedFolders = section.resolvedFolders
+                if (resolvedFolders.isEmpty()) continue
+                val queue = ArrayDeque<String>()
+                for (folder in resolvedFolders) {
+                    if (folder.folderId.isNotEmpty()) {
+                        val rootFolder = byId[folder.folderId] ?: LibraryFileInput(
+                            fileId = folder.folderId,
+                            parentId = "",
+                            name = folder.folderName,
+                            isFolder = true,
+                        )
+                        out[folder.folderId] = rootFolder.copy(sectionId = section.id, sectionKind = section.kind)
+                    }
+                    queue.addLast(folder.folderId)
                 }
 
-                val queue = ArrayDeque<String>()
-                queue.addLast(section.folderId)
                 val visited = HashSet<String>()
                 while (queue.isNotEmpty()) {
                     val folderId = queue.removeFirst()

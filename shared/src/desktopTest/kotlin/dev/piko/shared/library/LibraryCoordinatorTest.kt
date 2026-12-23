@@ -1111,7 +1111,7 @@ class LibraryCoordinatorTest {
     fun `CODED section skips uncoded folders and scrapes FC2 and JAV works with MetaTube`() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val queries = mutableListOf<String>()
+            val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
             val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
             val mockEngine = MockEngine { req ->
                 when (req.url.encodedPath) {
@@ -1175,6 +1175,135 @@ class LibraryCoordinatorTest {
             assertEquals(2, summary.scannedWorks)
             assertEquals(2, summary.matchedWorks)
             assertEquals(0, summary.failedWorks)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `scanAndScrape with sectionId only scrapes works inside the targeted multi-folder section`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = listOf(
+                LibraryFileInput("m-dir-1", "", "Movies Part 1", isFolder = true),
+                LibraryFileInput("f-m1", "m-dir-1", "Dune.Part.Two.2024.mkv", gcid = "GCID_M1", sizeBytes = 4_000_000_000L, isVideo = true),
+                LibraryFileInput("m-dir-2", "", "Movies Part 2", isFolder = true),
+                LibraryFileInput("f-m2", "m-dir-2", "Inception.2010.mkv", gcid = "GCID_M2", sizeBytes = 3_500_000_000L, isVideo = true),
+                LibraryFileInput("a-dir", "", "Anime", isFolder = true),
+                LibraryFileInput("f-a1", "a-dir", "Frieren - 01.mkv", gcid = "GCID_A1", sizeBytes = 1_200_000_000L, isVideo = true),
+            )
+
+            val queriedTitles = mutableListOf<String>()
+            val queryLock = Mutex()
+            val tmdb = FakeMetadataProvider(
+                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                onSearch = { query ->
+                    queryLock.withLock { queriedTitles.add(query.title) }
+                    when {
+                        query.title.contains("Dune", ignoreCase = true) -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "tmdb:movie:693134",
+                                    providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                    externalId = "movie:693134",
+                                    title = "Dune: Part Two",
+                                    releaseDate = "2024-02-27",
+                                    kind = WorkKind.MOVIE,
+                                    score = 95f,
+                                ),
+                            ),
+                        )
+                        query.title.contains("Inception", ignoreCase = true) -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "tmdb:movie:27205",
+                                    providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                    externalId = "movie:27205",
+                                    title = "Inception",
+                                    releaseDate = "2010-07-16",
+                                    kind = WorkKind.MOVIE,
+                                    score = 95f,
+                                ),
+                            ),
+                        )
+                        else -> Result.success(emptyList())
+                    }
+                },
+            )
+            val bgm = FakeMetadataProvider(
+                providerId = BangumiMetadataProvider.PROVIDER_ID,
+                onSearch = { query ->
+                    queryLock.withLock { queriedTitles.add(query.title) }
+                    if (query.title.contains("Frieren", ignoreCase = true)) {
+                        Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "bgm:400602",
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    externalId = "400602",
+                                    title = "Frieren",
+                                    kind = WorkKind.ANIME,
+                                    score = 95f,
+                                ),
+                            ),
+                        )
+                    } else {
+                        Result.success(emptyList())
+                    }
+                },
+            )
+
+            val store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = "test@example.com", saveDelayMillis = 10L)
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb, bangumi = bgm) },
+                requestDelayMillis = 0L,
+            )
+
+            val moviesSec = coordinator.addSection(
+                name = "Movies",
+                folders = listOf(
+                    LibrarySectionFolder("m-dir-1", "Movies Part 1"),
+                    LibrarySectionFolder("m-dir-2", "Movies Part 2"),
+                ),
+                kind = LibrarySectionKind.MOVIE_TV,
+            )
+            val animeSec = coordinator.addSection(
+                name = "Anime",
+                folders = listOf(LibrarySectionFolder("a-dir", "Anime")),
+                kind = LibrarySectionKind.ANIME,
+            )
+
+            // Scan ONLY the movies multi-folder section: both m-dir-1 and m-dir-2 are scraped, anime is untouched.
+            coordinator.scanAndScrape(sectionId = moviesSec.id, limit = 10).join()
+
+            assertTrue(queriedTitles.none { it.contains("Frieren", ignoreCase = true) }, "Anime section must not be queried when scanning movies section")
+            val summary1 = assertNotNull(coordinator.lastScanSummary.value)
+            assertEquals(2, summary1.scannedWorks)
+            assertEquals(2, summary1.matchedWorks)
+
+            val projAfterMovies = withTimeout(3_000L) {
+                coordinator.projection.first { p ->
+                    p.works.any { it.canonicalKey == "tmdb:movie:693134" } &&
+                        p.works.any { it.canonicalKey == "tmdb:movie:27205" }
+                }
+            }
+            assertEquals(setOf(moviesSec.id), projAfterMovies.works.single { it.canonicalKey == "tmdb:movie:693134" }.sectionIds)
+            assertEquals(TmdbMetadataProvider.PROVIDER_ID, projAfterMovies.works.single { it.canonicalKey == "tmdb:movie:693134" }.providerId)
+            assertEquals(setOf(moviesSec.id), projAfterMovies.works.single { it.canonicalKey == "tmdb:movie:27205" }.sectionIds)
+            assertTrue(projAfterMovies.works.none { it.canonicalKey == "bgm:400602" })
+
+            // Now scan ONLY the anime section.
+            coordinator.scanAndScrape(sectionId = animeSec.id, limit = 10).join()
+            val projAfterAnime = withTimeout(3_000L) {
+                coordinator.projection.first { p -> p.works.any { it.canonicalKey == "bgm:400602" } }
+            }
+            val frierenCard = projAfterAnime.works.single { it.canonicalKey == "bgm:400602" }
+            assertEquals(setOf(animeSec.id), frierenCard.sectionIds)
+            assertEquals(BangumiMetadataProvider.PROVIDER_ID, frierenCard.providerId)
         } finally {
             scope.cancel()
         }

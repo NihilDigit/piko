@@ -86,6 +86,8 @@ data class LibraryWorkCard(
     val primaryFileId: String? = null,
     val primaryParentId: String? = null,
     val updatedAt: Long = 0L,
+    val sectionIds: Set<String> = emptySet(),
+    val providerId: String? = null,
 )
 
 /**
@@ -131,6 +133,9 @@ data class LibraryProjection(
 ) {
     fun filterByCategory(category: LibraryCategory): List<LibraryWorkCard> =
         if (category == LibraryCategory.ALL) works else works.filter { it.category == category }
+
+    fun filterBySection(sectionId: String?): List<LibraryWorkCard> =
+        if (sectionId.isNullOrBlank()) works else works.filter { sectionId in it.sectionIds }
 
     fun detailFor(canonicalKey: String): LibraryWorkDetail? = detailsByKey[canonicalKey]
 }
@@ -241,6 +246,7 @@ fun projectLibrary(
     gcidMaxFrequency: Int = GcidGuard.DEFAULT_MAX_FREQUENCY,
     explicitGcidBlacklist: Set<String> = emptySet(),
     sectionRootFolderIds: Set<String> = emptySet(),
+    sections: List<LibrarySection> = emptyList(),
 ): LibraryProjection {
     val aliasResolver = WorkKeyAliasResolver(aliases)
     val blacklistedGcids = GcidGuard.detectBlacklistedGcids(
@@ -263,6 +269,50 @@ fun projectLibrary(
             if (gcid != null && gcid !in blacklistedGcids && item.sizeBytes >= gcidMinFileSizeBytes) {
                 filesByGcid.getOrPut(gcid) { mutableListOf() }.add(item)
             }
+        }
+    }
+
+    val rootFolderToSectionIds = HashMap<String, LinkedHashSet<String>>()
+    val activeSectionIds = HashSet<String>(sections.size)
+    val effectiveSectionRootFolderIds = HashSet<String>(sectionRootFolderIds)
+    for (section in sections) {
+        val secId = section.id.trim()
+        if (secId.isEmpty()) continue
+        activeSectionIds.add(secId)
+        for (folder in section.resolvedFolders) {
+            effectiveSectionRootFolderIds.add(folder.folderId)
+            rootFolderToSectionIds.getOrPut(folder.folderId) { LinkedHashSet() }.add(secId)
+        }
+    }
+
+    val folderSectionIdsCache = HashMap<String, Set<String>>()
+    fun sectionIdsForFolder(folderId: String): Set<String> {
+        folderSectionIdsCache[folderId]?.let { return it }
+        val result = LinkedHashSet<String>()
+        var currentId = folderId
+        val visited = HashSet<String>()
+        while (visited.add(currentId)) {
+            rootFolderToSectionIds[currentId]?.let(result::addAll)
+            if (currentId.isEmpty()) break
+            val folder = foldersById[currentId] ?: break
+            if (sections.isEmpty()) {
+                folder.sectionId?.takeIf { it.isNotBlank() }?.let(result::add)
+            }
+            currentId = folder.parentId
+        }
+        val immutable = if (result.isEmpty()) emptySet() else result.toSet()
+        folderSectionIdsCache[folderId] = immutable
+        return immutable
+    }
+
+    fun sectionIdsForFile(file: LibraryFileInput): Set<String> {
+        val fromHierarchy = sectionIdsForFolder(file.parentId)
+        val tagged = file.sectionId?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            tagged == null -> fromHierarchy
+            sections.isEmpty() -> if (tagged in fromHierarchy) fromHierarchy else fromHierarchy + tagged
+            fromHierarchy.isEmpty() && tagged in activeSectionIds -> setOf(tagged)
+            else -> fromHierarchy
         }
     }
 
@@ -348,12 +398,17 @@ fun projectLibrary(
 
     // 1. Project all scraped works that have at least one bound file in the library.
     for ((workKey, resolvedFiles) in boundByWorkKey) {
-        val meta = canonicalMetadata[workKey] ?: WorkMetadata(
+        val explicitMeta = canonicalMetadata[workKey]
+        val meta = explicitMeta ?: WorkMetadata(
             canonicalKey = workKey,
             title = resolvedFiles.first().file.name,
             kind = WorkKind.OTHER,
             providerId = "unknown",
         )
+        val workSectionIds = LinkedHashSet<String>()
+        for (resolved in resolvedFiles) {
+            workSectionIds.addAll(sectionIdsForFile(resolved.file))
+        }
         val entries = resolvedFiles.map { (binding, file) ->
             MultiVersionEntry(
                 fileId = file.fileId,
@@ -525,6 +580,8 @@ fun projectLibrary(
                 primaryFileId = primaryEntry?.fileId,
                 primaryParentId = primaryEntry?.parentId,
                 updatedAt = meta.updatedAt,
+                sectionIds = workSectionIds.toSet(),
+                providerId = explicitMeta?.providerId?.takeIf { it.isNotBlank() },
             ),
         )
     }
@@ -652,6 +709,12 @@ fun projectLibrary(
         )
         detailsByKey[canonicalKey] = detail
 
+        val unscrapedSectionIds = LinkedHashSet<String>()
+        unscrapedSectionIds.addAll(sectionIdsForFolder(folderId))
+        for (file in mediaFiles) {
+            unscrapedSectionIds.addAll(sectionIdsForFile(file))
+        }
+
         works.add(
             LibraryWorkCard(
                 canonicalKey = canonicalKey,
@@ -668,6 +731,8 @@ fun projectLibrary(
                 primaryFileId = primaryFile.fileId,
                 primaryParentId = folderId,
                 updatedAt = latestModified,
+                sectionIds = unscrapedSectionIds.toSet(),
+                providerId = null,
             ),
         )
     }
@@ -707,7 +772,14 @@ fun projectLibrary(
         )
         val cardIndex = works.indexOfFirst { it.canonicalKey == workKey }
         if (cardIndex >= 0) {
-            works[cardIndex] = works[cardIndex].copy(videoCount = updatedVideoCount)
+            val extraSectionIds = LinkedHashSet<String>(works[cardIndex].sectionIds)
+            for ((file, _) in extraPairs) {
+                extraSectionIds.addAll(sectionIdsForFile(file))
+            }
+            works[cardIndex] = works[cardIndex].copy(
+                videoCount = updatedVideoCount,
+                sectionIds = extraSectionIds.toSet(),
+            )
         }
     }
 
@@ -722,7 +794,7 @@ fun projectLibrary(
         // must be projected individually (grouped by their own extracted title) rather than lumped into a single
         // folder card named after the section root ("Dramas").
         val isNonCollectionSectionRoot = effectiveSectionKind != LibrarySectionKind.COLLECTION &&
-            folderId in sectionRootFolderIds
+            folderId in effectiveSectionRootFolderIds
         if (isNonCollectionSectionRoot) {
             val looseVideos = mediaFiles.filter { it.isVideo }
             val looseImages = mediaFiles.filter { it.isImage }

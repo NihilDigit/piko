@@ -33,14 +33,79 @@ enum class LibrarySectionKind {
     COLLECTION,
 }
 
-/** User-selected Drive folder subtree included in the Media Library. */
+/** A single Drive folder entry belonging to a [LibrarySection]. */
+@Serializable
+data class LibrarySectionFolder(
+    val folderId: String,
+    val folderName: String,
+)
+
+/** User-configured Media Library section aggregating one or more Drive folder subtrees. */
 @Serializable
 data class LibrarySection(
     val id: String,
-    val folderId: String,
-    val folderName: String,
+    val name: String = "",
+    val folders: List<LibrarySectionFolder> = emptyList(),
     val kind: LibrarySectionKind = LibrarySectionKind.AUTO,
-)
+    val folderId: String = "",
+    val folderName: String = "",
+) {
+    /**
+     * Effective folders in this section: returns deduplicated [folders] when non-empty,
+     * otherwise wraps legacy [folderId]/[folderName] if non-blank.
+     */
+    val resolvedFolders: List<LibrarySectionFolder>
+        get() {
+            if (folders.isNotEmpty()) {
+                val seen = HashSet<String>(folders.size)
+                return buildList(folders.size) {
+                    for (entry in folders) {
+                        val cleanId = entry.folderId.trim()
+                        if (seen.add(cleanId)) {
+                            add(
+                                LibrarySectionFolder(
+                                    folderId = cleanId,
+                                    folderName = entry.folderName.trim().ifEmpty { cleanId },
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            val legacyId = folderId.trim()
+            val legacyName = folderName.trim()
+            return if (legacyId.isNotEmpty() || legacyName.isNotEmpty()) {
+                listOf(LibrarySectionFolder(folderId = legacyId, folderName = legacyName.ifEmpty { legacyId }))
+            } else {
+                emptyList()
+            }
+        }
+
+    /** Human-readable section title: [name] if non-blank, else first resolved folder's name, else [id]. */
+    val displayName: String
+        get() = name.trim()
+            .ifEmpty { resolvedFolders.firstOrNull()?.folderName?.trim().orEmpty() }
+            .ifEmpty { id }
+
+    /**
+     * Migrates legacy single-folder fields into [folders] + [name], deduplicates folder IDs,
+     * and clears legacy duplicate fields.
+     */
+    fun normalized(): LibrarySection {
+        val resolved = resolvedFolders
+        val resolvedName = name.trim()
+            .ifEmpty { resolved.firstOrNull()?.folderName?.trim().orEmpty() }
+            .ifEmpty { folderName.trim() }
+        return LibrarySection(
+            id = id.trim(),
+            name = resolvedName,
+            folders = resolved,
+            kind = kind,
+            folderId = "",
+            folderName = "",
+        )
+    }
+}
 
 /** Diagnostic summary emitted at the end of a [LibraryCoordinator.scanAndScrape] pass. */
 @Serializable

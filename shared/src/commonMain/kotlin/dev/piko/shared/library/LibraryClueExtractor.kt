@@ -753,7 +753,7 @@ object LibraryClueExtractor {
     private val DOLBY_VISION_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(dovi|dv|dolby[\s._]?vision|杜比视界)(?=$|[\s._\-\]\)])""")
     private val REMUX_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(remux)(?=$|[\s._\-\]\)])""")
     private val EXTRA_PARENT_FOLDER_REGEX = Regex("""^(?:sp|sps|special|specials|ova|oad|extra|extras|bonus|特典|映像特典|特典映像|花絮)$""")
-    private val DUPLICATE_COPY_SUFFIX_REGEX = Regex("""\(\d+\)""")
+    private val DUPLICATE_COPY_SUFFIX_REGEX = Regex("""\([0-9]+\)""")
     private val CHINESE_SUB_REGEX = Regex("""(?i)(?:中字|中文字幕|简中|繁中|简繁|双语|雙語|(?:^|[\s._\-\[\(])(?:chs|cht|chi)(?=$|[\s._\-\]\)]))""")
     private val UNCENSORED_REGEX = Regex("""(?i)(?:无码|無碼|uncensored|破解|流出)""")
     private val MANDARIN_REGEX = Regex("""(?i)(?:国语|國語|(?:^|[\s._\-\[\(])mandarin(?=$|[\s._\-\]\)]))""")

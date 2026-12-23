@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
@@ -839,6 +840,29 @@ class StoredPikoPreferences(
         nfoMetadataEnabled.value = enabled
     }
 
+    private val mediaLibraryActiveSectionId = MutableStateFlow(
+        settings.get(KEY_MEDIA_LIBRARY_ACTIVE_SECTION_ID).trim().takeIf { it.isNotEmpty() },
+    )
+    override val mediaLibraryActiveSectionIdFlow: StateFlow<String?> = mediaLibraryActiveSectionId.asStateFlow()
+    override suspend fun setMediaLibraryActiveSectionId(sectionId: String?) {
+        val cleaned = sectionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned == null) {
+            settings.remove(KEY_MEDIA_LIBRARY_ACTIVE_SECTION_ID)
+        } else {
+            settings.set(KEY_MEDIA_LIBRARY_ACTIVE_SECTION_ID, cleaned)
+        }
+        mediaLibraryActiveSectionId.value = cleaned
+    }
+
+    private val mediaLibraryShowCarousel = MutableStateFlow(
+        settings.get(KEY_MEDIA_LIBRARY_SHOW_CAROUSEL, "false") == "true",
+    )
+    override val mediaLibraryShowCarouselFlow: StateFlow<Boolean> = mediaLibraryShowCarousel.asStateFlow()
+    override suspend fun setMediaLibraryShowCarousel(show: Boolean) {
+        settings.set(KEY_MEDIA_LIBRARY_SHOW_CAROUSEL, show.toString())
+        mediaLibraryShowCarousel.value = show
+    }
+
     private companion object {
         const val TAG = "Credentials"
         const val SECRET_METATUBE_TOKEN = "metatube-token"
@@ -848,6 +872,8 @@ class StoredPikoPreferences(
         const val SECRET_BANGUMI_TOKEN = "bangumi-token"
         const val KEY_BANGUMI_MIRROR_URL = "scrape.bangumiMirrorUrl"
         const val KEY_NFO_METADATA_ENABLED = "scrape.nfoMetadataEnabled"
+        const val KEY_MEDIA_LIBRARY_ACTIVE_SECTION_ID = "library.activeSectionId"
+        const val KEY_MEDIA_LIBRARY_SHOW_CAROUSEL = "library.showCarousel"
         fun metaTubeUrlAccountKey(account: String) = "$KEY_METATUBE_URL.${accountPreferenceKey(account)}"
         fun metaTubeTokenAccountKey(account: String) = "$SECRET_METATUBE_TOKEN-${accountPreferenceKey(account)}"
         const val KEY_SAVE_AS_REFERENCE = "instant.saveAsReference"

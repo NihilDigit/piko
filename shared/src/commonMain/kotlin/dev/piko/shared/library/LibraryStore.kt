@@ -127,7 +127,7 @@ class LibraryStore(
     }
 
     /**
-     * Adds or updates a configured [LibrarySection] for [folderId] in the active account's snapshot.
+     * Adds or updates a configured single-folder [LibrarySection] for [folderId] in the active account's snapshot.
      */
     suspend fun addSection(
         folderId: String,
@@ -136,24 +136,36 @@ class LibraryStore(
     ): LibrarySection {
         val normalizedFolderId = folderId.trim()
         val normalizedName = folderName.trim().ifEmpty { if (normalizedFolderId.isEmpty()) "网盘根目录" else normalizedFolderId }
+        val targetFolder = LibrarySectionFolder(folderId = normalizedFolderId, folderName = normalizedName)
         ensureLoaded()
         return lock.withLock {
             val current = _state.value
-            val existing = current.sections.firstOrNull { it.folderId == normalizedFolderId }
+            val normalizedSections = current.sections.map { it.normalized() }
+            val expectedId = sectionIdFor(normalizedFolderId)
+            val existing = normalizedSections.firstOrNull { sec ->
+                sec.id == expectedId ||
+                    (sec.resolvedFolders.size == 1 && sec.resolvedFolders.first().folderId == normalizedFolderId)
+            }
             val section = if (existing != null) {
-                existing.copy(folderName = normalizedName, kind = kind)
+                existing.copy(
+                    name = normalizedName,
+                    folders = listOf(targetFolder),
+                    kind = kind,
+                    folderId = "",
+                    folderName = "",
+                ).normalized()
             } else {
                 LibrarySection(
-                    id = sectionIdFor(normalizedFolderId),
-                    folderId = normalizedFolderId,
-                    folderName = normalizedName,
+                    id = expectedId,
+                    name = normalizedName,
+                    folders = listOf(targetFolder),
                     kind = kind,
-                )
+                ).normalized()
             }
             val updatedSections = if (existing != null) {
-                current.sections.map { if (it.id == existing.id) section else it }
+                normalizedSections.map { if (it.id == existing.id) section else it }
             } else {
-                current.sections + section
+                normalizedSections + section
             }
             if (updatedSections != current.sections) {
                 _state.value = current.copy(sections = updatedSections)
@@ -161,6 +173,94 @@ class LibraryStore(
                 scheduleSaveLocked()
             }
             section
+        }
+    }
+
+    /**
+     * Adds or updates a multi-folder [LibrarySection] in the active account's snapshot.
+     * Deduplicates folder IDs within the section and normalizes legacy fields.
+     */
+    suspend fun addSection(
+        name: String,
+        folders: List<LibrarySectionFolder>,
+        kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+        id: String? = null,
+    ): LibrarySection {
+        val cleanFolders = deduplicateSectionFolders(folders)
+        val cleanName = name.trim()
+            .ifEmpty { cleanFolders.firstOrNull()?.folderName?.trim().orEmpty() }
+            .ifEmpty { "媒体分区" }
+        ensureLoaded()
+        return lock.withLock {
+            val current = _state.value
+            val normalizedSections = current.sections.map { it.normalized() }
+            val explicitId = id?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedId = explicitId ?: allocateUniqueSectionId(
+                existingIds = normalizedSections.mapTo(HashSet()) { it.id },
+                firstFolderId = cleanFolders.firstOrNull()?.folderId.orEmpty(),
+            )
+            val section = LibrarySection(
+                id = resolvedId,
+                name = cleanName,
+                folders = cleanFolders,
+                kind = kind,
+            ).normalized()
+            val exists = normalizedSections.any { it.id == resolvedId }
+            val updatedSections = if (exists) {
+                normalizedSections.map { if (it.id == resolvedId) section else it }
+            } else {
+                normalizedSections + section
+            }
+            if (updatedSections != current.sections) {
+                _state.value = current.copy(sections = updatedSections)
+                dirty = true
+                scheduleSaveLocked()
+            }
+            section
+        }
+    }
+
+    /**
+     * Updates an existing [LibrarySection] by [id] (name, folders, and/or kind).
+     * Returns the updated section, or `null` if no section with [id] exists.
+     */
+    suspend fun updateSection(
+        id: String,
+        name: String? = null,
+        folders: List<LibrarySectionFolder>? = null,
+        kind: LibrarySectionKind? = null,
+    ): LibrarySection? {
+        val normalizedId = id.trim()
+        if (normalizedId.isEmpty()) return null
+        ensureLoaded()
+        return lock.withLock {
+            val current = _state.value
+            val normalizedSections = current.sections.map { it.normalized() }
+            var updatedTarget: LibrarySection? = null
+            val updatedSections = normalizedSections.map { sec ->
+                if (sec.id == normalizedId) {
+                    val nextFolders = folders?.let(::deduplicateSectionFolders) ?: sec.resolvedFolders
+                    val nextName = name?.trim()?.ifEmpty { null } ?: sec.displayName
+                    val next = sec.copy(
+                        name = nextName,
+                        folders = nextFolders,
+                        kind = kind ?: sec.kind,
+                        folderId = "",
+                        folderName = "",
+                    ).normalized()
+                    updatedTarget = next
+                    next
+                } else {
+                    sec
+                }
+            }
+            val result = updatedTarget ?: return@withLock null
+            if (updatedSections != current.sections) {
+                _state.value = current.copy(sections = updatedSections)
+                dirty = true
+                scheduleSaveLocked()
+            }
+            result
         }
     }
 
@@ -188,10 +288,11 @@ class LibraryStore(
         return lock.withLock {
             val current = _state.value
             var changed = false
-            val updatedSections = current.sections.map { sec ->
+            val updatedSections = current.sections.map { rawSec ->
+                val sec = rawSec.normalized()
                 if (sec.id == normalizedId && sec.kind != kind) {
                     changed = true
-                    sec.copy(kind = kind)
+                    sec.copy(kind = kind).normalized()
                 } else {
                     sec
                 }
@@ -408,7 +509,8 @@ class LibraryStore(
             ?.takeIf { it.isNotBlank() }
             ?: return LibrarySnapshot()
         return try {
-            json.decodeFromString(LibrarySnapshot.serializer(), raw)
+            val decoded = json.decodeFromString(LibrarySnapshot.serializer(), raw)
+            decoded.copy(sections = decoded.sections.map { it.normalized() })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -474,20 +576,46 @@ class LibraryStore(
         internal fun sectionIdFor(folderId: String): String =
             "sec:${folderId.trim().ifEmpty { "root" }}"
 
+        private fun deduplicateSectionFolders(folders: List<LibrarySectionFolder>): List<LibrarySectionFolder> {
+            val seen = HashSet<String>(folders.size)
+            return buildList(folders.size) {
+                for (entry in folders) {
+                    val cleanId = entry.folderId.trim()
+                    if (seen.add(cleanId)) {
+                        val cleanName = entry.folderName.trim()
+                            .ifEmpty { if (cleanId.isEmpty()) "网盘根目录" else cleanId }
+                        add(LibrarySectionFolder(folderId = cleanId, folderName = cleanName))
+                    }
+                }
+            }
+        }
+
+        private fun allocateUniqueSectionId(existingIds: Set<String>, firstFolderId: String): String {
+            val base = sectionIdFor(firstFolderId)
+            if (base !in existingIds) return base
+            var suffix = 2
+            while ("$base-$suffix" in existingIds) {
+                suffix++
+            }
+            return "$base-$suffix"
+        }
+
         private fun mergeSections(
             base: List<LibrarySection>,
             overlay: List<LibrarySection>,
         ): List<LibrarySection> {
-            if (overlay.isEmpty()) return base
-            if (base.isEmpty()) return overlay
-            val byFolderId = LinkedHashMap<String, LibrarySection>(base.size + overlay.size)
+            if (overlay.isEmpty()) return base.map { it.normalized() }
+            if (base.isEmpty()) return overlay.map { it.normalized() }
+            val byId = LinkedHashMap<String, LibrarySection>(base.size + overlay.size)
             for (sec in base) {
-                byFolderId[sec.folderId] = sec
+                val norm = sec.normalized()
+                byId[norm.id] = norm
             }
             for (sec in overlay) {
-                byFolderId[sec.folderId] = sec
+                val norm = sec.normalized()
+                byId[norm.id] = norm
             }
-            return byFolderId.values.toList()
+            return byId.values.toList()
         }
 
         private fun mergeAliases(

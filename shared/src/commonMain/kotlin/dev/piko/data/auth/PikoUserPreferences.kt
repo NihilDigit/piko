@@ -7,6 +7,8 @@ import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.shared.net.ProxySetting
 import dev.piko.shared.sync.PortableDigest
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 
 /** 将账号标识映射为固定长度的十六进制存储槽位键，避免特殊字符并隐去手机号或邮箱明文。 */
@@ -530,4 +532,12 @@ interface PikoUserPreferences {
     /** 解析网盘同目录 .nfo 元数据文件（Kodi / Emby / Jellyfin 规范），默认开启。 */
     val nfoMetadataEnabledFlow: Flow<Boolean> get() = flowOf(true)
     suspend fun setNfoMetadataEnabled(enabled: Boolean) {}
+
+    /** 媒体库当前选中的分区 ID，null 表示未指定（全部或默认分区）。仅保存在当前设备。 */
+    val mediaLibraryActiveSectionIdFlow: StateFlow<String?> get() = MutableStateFlow(null)
+    suspend fun setMediaLibraryActiveSectionId(sectionId: String?) {}
+
+    /** 媒体库顶部是否展示精选轮播栏，默认关闭。仅保存在当前设备。 */
+    val mediaLibraryShowCarouselFlow: StateFlow<Boolean> get() = MutableStateFlow(false)
+    suspend fun setMediaLibraryShowCarousel(show: Boolean) {}
 }

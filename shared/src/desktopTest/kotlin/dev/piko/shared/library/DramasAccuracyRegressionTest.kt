@@ -471,7 +471,7 @@ class DramasAccuracyRegressionTest {
             coordBgm.scanAndScrape(limit = 20).join()
 
             val projBgm = withTimeout(5_000) {
-                coordBgm.projection.first { p -> p.works.size == 6 }
+                coordBgm.projection.first { p -> p.works.size == 6 && p.works.none { it.isUnscrapedCollection } }
             }
             val s1Detail = assertNotNull(projBgm.detailFor("bgm:sv_s1"))
             assertEquals("硅谷 第一季", s1Detail.metadata.title)

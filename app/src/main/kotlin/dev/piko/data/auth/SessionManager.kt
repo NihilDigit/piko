@@ -23,12 +23,18 @@ import dev.piko.shared.media.player.decodePlayerLayoutPrefs
 import dev.piko.shared.media.player.encodePlayerLayoutPrefs
 import dev.piko.shared.media.subtitle.OnlineSubtitlePrefs
 import dev.piko.shared.net.ProxySetting
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 
 // 文件损坏时整份重置而不是抛 CorruptionException：首读发生在 appScope 的恢复登录里，
@@ -107,6 +113,7 @@ private class LegacyPlaybackPositionMigration(
 }
 
 class SessionManager(private val context: Context) : PikoUserPreferences {
+    private val stateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var cachedMainPreferences: Preferences? = null
     private val mainDataFlow: Flow<Preferences> = context.dataStore.data.onEach { cachedMainPreferences = it }
@@ -277,6 +284,8 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val BANGUMI_TOKEN = stringPreferencesKey("bangumi_token")
         val BANGUMI_MIRROR_URL = stringPreferencesKey("bangumi_mirror_url")
         val NFO_METADATA_ENABLED = booleanPreferencesKey("nfo_metadata_enabled")
+        val MEDIA_LIBRARY_ACTIVE_SECTION_ID = stringPreferencesKey("media_library_active_section_id")
+        val MEDIA_LIBRARY_SHOW_CAROUSEL = booleanPreferencesKey("media_library_show_carousel")
         fun metaTubeUrlFor(account: String) = stringPreferencesKey("metatube_url_${accountPreferenceKey(account)}")
         fun metaTubeTokenFor(account: String) = stringPreferencesKey("metatube_token_${accountPreferenceKey(account)}")
     }
@@ -1123,6 +1132,36 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override suspend fun setNfoMetadataEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.NFO_METADATA_ENABLED] = enabled
+        }
+    }
+
+    override val mediaLibraryActiveSectionIdFlow: StateFlow<String?> =
+        preference { it[PreferencesKeys.MEDIA_LIBRARY_ACTIVE_SECTION_ID]?.takeIf(String::isNotBlank) }
+            .stateIn(
+                scope = stateScope,
+                started = SharingStarted.Eagerly,
+                initialValue = cachedMainPreferences?.get(PreferencesKeys.MEDIA_LIBRARY_ACTIVE_SECTION_ID)?.takeIf(String::isNotBlank),
+            )
+
+    override suspend fun setMediaLibraryActiveSectionId(sectionId: String?) {
+        val cleaned = sectionId?.trim()?.takeIf { it.isNotEmpty() }
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            if (cleaned == null) preferences.remove(PreferencesKeys.MEDIA_LIBRARY_ACTIVE_SECTION_ID)
+            else preferences[PreferencesKeys.MEDIA_LIBRARY_ACTIVE_SECTION_ID] = cleaned
+        }
+    }
+
+    override val mediaLibraryShowCarouselFlow: StateFlow<Boolean> =
+        preference { it[PreferencesKeys.MEDIA_LIBRARY_SHOW_CAROUSEL] ?: false }
+            .stateIn(
+                scope = stateScope,
+                started = SharingStarted.Eagerly,
+                initialValue = cachedMainPreferences?.get(PreferencesKeys.MEDIA_LIBRARY_SHOW_CAROUSEL) ?: false,
+            )
+
+    override suspend fun setMediaLibraryShowCarousel(show: Boolean) {
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.MEDIA_LIBRARY_SHOW_CAROUSEL] = show
         }
     }
 }

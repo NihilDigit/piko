@@ -215,6 +215,12 @@ class MemoryPreferences : PikoUserPreferences {
     override suspend fun setBangumiMirrorUrl(url: String) { bangumiMirrorUrlFlow.value = url }
     override val nfoMetadataEnabledFlow = MutableStateFlow(true)
     override suspend fun setNfoMetadataEnabled(enabled: Boolean) { nfoMetadataEnabledFlow.value = enabled }
+    override val mediaLibraryActiveSectionIdFlow = MutableStateFlow<String?>(null)
+    override suspend fun setMediaLibraryActiveSectionId(sectionId: String?) {
+        mediaLibraryActiveSectionIdFlow.value = sectionId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    override val mediaLibraryShowCarouselFlow = MutableStateFlow(false)
+    override suspend fun setMediaLibraryShowCarousel(show: Boolean) { mediaLibraryShowCarouselFlow.value = show }
 }
 
 /** 内存会话存储，行为与两端的实现一致：会话、上次账号、密码三份各自独立。 */

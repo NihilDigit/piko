@@ -6,10 +6,12 @@ import dev.piko.shared.preferences.StoredPikoPreferences
 import dev.piko.shared.smoke.MemoryCacheStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LibraryStoreTest {
@@ -194,5 +196,85 @@ class LibraryStoreTest {
         assertEquals("bgm-secret-token", reloaded.bangumiTokenFlow.first())
         assertEquals("https://bgm.mirror.example", reloaded.bangumiMirrorUrlFlow.first())
         assertFalse(reloaded.nfoMetadataEnabledFlow.first())
+
+        // Verify mediaLibraryActiveSectionIdFlow and mediaLibraryShowCarouselFlow defaults & persistence.
+        assertNull(reloaded.mediaLibraryActiveSectionIdFlow.value)
+        assertFalse(reloaded.mediaLibraryShowCarouselFlow.value)
+        reloaded.setMediaLibraryActiveSectionId("sec:movies")
+        reloaded.setMediaLibraryShowCarousel(true)
+        assertEquals("sec:movies", reloaded.mediaLibraryActiveSectionIdFlow.value)
+        assertTrue(reloaded.mediaLibraryShowCarouselFlow.value)
+
+        val reloaded2 = StoredPikoPreferences(prefSettings) { secretVault }
+        assertEquals("sec:movies", reloaded2.mediaLibraryActiveSectionIdFlow.value)
+        assertTrue(reloaded2.mediaLibraryShowCarouselFlow.value)
+        reloaded2.setMediaLibraryActiveSectionId(null)
+        reloaded2.setMediaLibraryShowCarousel(false)
+        assertNull(reloaded2.mediaLibraryActiveSectionIdFlow.value)
+        assertFalse(reloaded2.mediaLibraryShowCarouselFlow.value)
+    }
+
+    @Test
+    fun `legacy single-folder LibrarySection JSON deserializes cleanly and normalizes into multi-folder model`() = runBlocking {
+        val json = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+            encodeDefaults = false
+        }
+        val legacyJson = """{"id":"sec:f1","folderId":"f1","folderName":"Movies","kind":"MOVIE_TV"}"""
+        val decoded = json.decodeFromString(LibrarySection.serializer(), legacyJson)
+
+        assertEquals("sec:f1", decoded.id)
+        assertEquals(listOf(LibrarySectionFolder("f1", "Movies")), decoded.resolvedFolders)
+        assertEquals("Movies", decoded.displayName)
+        assertEquals(LibrarySectionKind.MOVIE_TV, decoded.kind)
+
+        val normalized = decoded.normalized()
+        assertEquals("Movies", normalized.name)
+        assertEquals(listOf(LibrarySectionFolder("f1", "Movies")), normalized.folders)
+        assertEquals("", normalized.folderId)
+        assertEquals("", normalized.folderName)
+        assertEquals("Movies", normalized.displayName)
+
+        // Store migration: loading a legacy snapshot normalizes sections and supports multi-folder add/update.
+        val cache = MemoryCacheStore()
+        val account = "legacy@example.com"
+        cache.write(
+            LibraryStore.snapshotKey(account),
+            """{"version":1,"sections":[$legacyJson]}""",
+        )
+
+        val store = LibraryStore(cacheStore = cache, initialAccount = account, saveDelayMillis = 10L)
+        store.ensureLoaded()
+        val loadedSec = store.state.value.sections.single()
+        assertEquals("sec:f1", loadedSec.id)
+        assertEquals("Movies", loadedSec.name)
+        assertEquals(listOf(LibrarySectionFolder("f1", "Movies")), loadedSec.folders)
+        assertEquals("", loadedSec.folderId)
+
+        // Multi-folder add deduplicates folderIds.
+        val multi = store.addSection(
+            name = "Anime Vault",
+            folders = listOf(
+                LibrarySectionFolder("a1", "Anime 2024"),
+                LibrarySectionFolder("a2", "Anime 2025"),
+                LibrarySectionFolder("a1", "Duplicate Anime 2024"),
+            ),
+            kind = LibrarySectionKind.ANIME,
+        )
+        assertEquals("Anime Vault", multi.displayName)
+        assertEquals(listOf(LibrarySectionFolder("a1", "Anime 2024"), LibrarySectionFolder("a2", "Anime 2025")), multi.resolvedFolders)
+
+        // Update section name, folders, and kind.
+        val updated = store.updateSection(
+            id = multi.id,
+            name = "All Anime",
+            folders = listOf(LibrarySectionFolder("a1", "Anime 2024"), LibrarySectionFolder("a3", "Anime Movies")),
+            kind = LibrarySectionKind.AUTO,
+        )
+        assertNotNull(updated)
+        assertEquals("All Anime", updated.displayName)
+        assertEquals(LibrarySectionKind.AUTO, updated.kind)
+        assertEquals(listOf("a1", "a3"), updated.resolvedFolders.map { it.folderId })
     }
 }
