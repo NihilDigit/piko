@@ -37,11 +37,13 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VideoLibrary
 import dev.piko.ui.components.TooltipIconButton
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.material.icons.outlined.History
@@ -210,8 +212,22 @@ fun ProfileScreen(
 
             AccountSwitcher()
 
-            // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
+            // 媒体库、最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
             SettingsGroup(null) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.VideoLibrary,
+                    selectedIcon = Icons.Filled.VideoLibrary,
+                    title = tr("媒体库", "Media Library", "メディアライブラリ", "미디어 라이브러리", "媒體庫"),
+                    supporting = tr(
+                        "按影视、动漫、编号作品与合集浏览海报墙",
+                        "Browse posters across movies, anime, catalog works and collections",
+                        "映画、アニメ、品番作品、コレクションをポスター一覧で閲覧",
+                        "영화, 애니메이션, 품번 작품 및 컬렉션을 포스터로 탐색",
+                        "依影視、動漫、編號作品與合集瀏覽海報牆",
+                    ),
+                    onClick = { onOpenPane(Screen.MediaLibrary) },
+                    selected = selectedPane == Screen.MediaLibrary,
+                )
                 SettingsNavigationRow(
                     icon = DriveLibrary.RECENT.icon,
                     selectedIcon = DriveLibrary.RECENT.selectedIcon,

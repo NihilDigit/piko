@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.SwapVerticalCircle
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material.icons.outlined.SwapVerticalCircle
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
@@ -853,6 +855,7 @@ private class LibraryEntry(
 }
 
 private val LibraryEntries = listOf(
+    LibraryEntry({ tr("媒体库", "Media Library", "メディアライブラリ", "미디어 라이브러리", "媒體庫") }, Icons.Outlined.VideoLibrary, Icons.Filled.VideoLibrary, screen = Screen.MediaLibrary),
     LibraryEntry(DriveLibrary.RECENT),
     LibraryEntry(DriveLibrary.STARRED),
     LibraryEntry(DriveLibrary.HISTORY),
