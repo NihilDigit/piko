@@ -250,6 +250,22 @@ internal fun formatConnectionTestFailure(error: Throwable): String {
     )
 }
 
+internal fun tmdbSetupGuide(): String = tr(
+    "前往 themoviedb.org，依次打开设置、API、创建，务必选择免费的 Developer（个人开发者）而非付费的 Commercial。支持 v3 API 密钥或 v4 读访问令牌，留空则不启用 TMDB。",
+    "On themoviedb.org, open Settings, API, Create, and choose the free Developer option rather than the paid Commercial plan. Supports a v3 API key or v4 Read Access Token; leave empty to disable TMDB.",
+    "themoviedb.org で設定、API、作成の順に開き、有料の Commercial ではなく無料の Developer を選択してください。v3 API キーまたは v4 リードアクセストークンに対応し、空欄にすると TMDB は無効になります。",
+    "themoviedb.org에서 설정, API, 생성으로 이동해 유료 Commercial 대신 무료 Developer를 선택하세요. v3 API 키 또는 v4 읽기 액세스 토큰을 지원하며, 비워 두면 TMDB를 사용하지 않습니다.",
+    "前往 themoviedb.org，依序開啟設定、API、建立，務必選擇免費的 Developer（個人開發者）而非付費的 Commercial。支援 v3 API 金鑰或 v4 讀取存取權杖，留空則不啟用 TMDB。",
+)
+
+internal fun tmdbAttributionText(): String = tr(
+    "本应用使用 TMDB API，但未经 TMDB 认可或认证。",
+    "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+    "本アプリは TMDB API を使用していますが、TMDB による承認または認定は受けていません。",
+    "이 앱은 TMDB API를 사용하지만 TMDB의 보증이나 인증을 받지 않았습니다.",
+    "本應用程式使用 TMDB API，但未經 TMDB 認可或認證。",
+)
+
 @Composable
 internal fun TmdbSettingsDialog(
     currentApiKey: String,
@@ -270,13 +286,8 @@ internal fun TmdbSettingsDialog(
     SettingsInputDialog(
         icon = Icons.Outlined.Movie,
         title = "TMDB",
-        description = tr(
-            "填写自备的 TMDB API 密钥用于获取影视作品海报、剧集与简介；密钥留空即不启用。",
-            "Enter your TMDB API key to fetch movie and TV posters, episodes and overviews. Leave empty to disable.",
-            "映画やドラマのポスター、話数、あらすじを取得するための TMDB API キーを入力します。空欄にすると無効になります。",
-            "영화 및 TV 포스터, 회차, 줄거리를 가져올 TMDB API 키를 입력합니다. 비워 두면 사용하지 않습니다.",
-            "填寫自備的 TMDB API 金鑰以取得影視作品海報、劇集與簡介；金鑰留空即不啟用。",
-        ),
+        description = tmdbSetupGuide(),
+        footer = tmdbAttributionText(),
         onSave = {
             testing?.cancel()
             onSave(trimmedApiKey, trimmedBaseUrl)
@@ -290,14 +301,8 @@ internal fun TmdbSettingsDialog(
         PikoTextField(
             value = apiKey,
             onValueChange = { apiKey = it; testResult = null },
-            label = tr("API 密钥", "API key", "API キー", "API 키", "API 金鑰"),
-            supportingText = tr(
-                "支持 TMDB API Key 或 Bearer Read Access Token",
-                "Supports TMDB API Key or Bearer Read Access Token",
-                "TMDB API キーまたは Bearer トークンに対応",
-                "TMDB API 키 또는 Bearer 토큰 지원",
-                "支援 TMDB API Key 或 Bearer Read Access Token",
-            ),
+            label = tr("API 密钥或读访问令牌", "API key or read access token", "API キーまたはトークン", "API 키 또는 읽기 토큰", "API 金鑰或讀取權杖"),
+            placeholder = "v3 API Key / v4 Read Access Token",
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         )

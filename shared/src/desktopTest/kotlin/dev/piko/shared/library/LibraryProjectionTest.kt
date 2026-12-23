@@ -513,6 +513,141 @@ class LibraryProjectionTest {
     }
 
     @Test
+    fun `duplicate pack folders with unbound spin-off videos never spawn duplicate raw-folder cards and attach untitled leftovers to dominant work extras`() {
+        val packName = "[DBD-Raws][命运石之门][01-24TV全集+SP+剧场版+特典映像][1080P][BDRip][HEVC-10bit][简繁日双语外挂][FLAC][MKV]"
+        val files = buildList {
+            add(LibraryFileInput("root", "", "Anime", isFolder = true, sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("dir-copy", "root", "$packName(1)", isFolder = true, sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("dir-orig", "root", packName, isFolder = true, sectionKind = LibrarySectionKind.ANIME))
+
+            // 6 main episodes bound to 命运石之门 in both duplicate pack folders
+            for (ep in 1..6) {
+                val epStr = ep.toString().padStart(2, '0')
+                val gcid = "GCID_MAIN_$epStr"
+                add(
+                    LibraryFileInput(
+                        fileId = "main-copy-$epStr",
+                        parentId = "dir-copy",
+                        name = "[DBD-Raws][Steins;Gate][$epStr][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                        gcid = gcid,
+                        sizeBytes = 600_000_000L,
+                        isVideo = true,
+                        sectionKind = LibrarySectionKind.ANIME,
+                    ),
+                )
+                add(
+                    LibraryFileInput(
+                        fileId = "main-orig-$epStr",
+                        parentId = "dir-orig",
+                        name = "[DBD-Raws][Steins;Gate][$epStr][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                        gcid = gcid,
+                        sizeBytes = 600_000_000L,
+                        isVideo = true,
+                        sectionKind = LibrarySectionKind.ANIME,
+                    ),
+                )
+            }
+
+            // 4 unbound spin-off videos with identical gcids across both duplicate pack folders
+            for (ep in 1..4) {
+                val epStr = ep.toString().padStart(2, '0')
+                val gcid = "GCID_SPINOFF_$epStr"
+                add(
+                    LibraryFileInput(
+                        fileId = "spinoff-copy-$epStr",
+                        parentId = "dir-copy",
+                        name = "[DBD-Raws][Steins;Gate][Soumei Eichi no Cognitive Computing][$epStr][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                        gcid = gcid,
+                        sizeBytes = 120_000_000L,
+                        isVideo = true,
+                        sectionKind = LibrarySectionKind.ANIME,
+                    ),
+                )
+                add(
+                    LibraryFileInput(
+                        fileId = "spinoff-orig-$epStr",
+                        parentId = "dir-orig",
+                        name = "[DBD-Raws][Steins;Gate][Soumei Eichi no Cognitive Computing][$epStr][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                        gcid = gcid,
+                        sizeBytes = 120_000_000L,
+                        isVideo = true,
+                        sectionKind = LibrarySectionKind.ANIME,
+                    ),
+                )
+            }
+
+            // 1 untitled leftover video in the pack folder -> must attach under dominant work's extras
+            add(
+                LibraryFileInput(
+                    fileId = "leftover-sp",
+                    parentId = "dir-orig",
+                    name = "SP01.mkv",
+                    gcid = "GCID_LEFTOVER_SP01",
+                    sizeBytes = 80_000_000L,
+                    isVideo = true,
+                    sectionKind = LibrarySectionKind.ANIME,
+                ),
+            )
+        }
+
+        val metadata = mapOf(
+            "bgm:10380" to WorkMetadata(
+                canonicalKey = "bgm:10380",
+                title = "命运石之门",
+                originalTitle = "Steins;Gate",
+                kind = WorkKind.ANIME,
+                providerId = "bangumi",
+                updatedAt = 500L,
+            ),
+        )
+        val bindings = (1..6).map { ep ->
+            val epStr = ep.toString().padStart(2, '0')
+            WorkBinding(
+                gcid = "GCID_MAIN_$epStr",
+                fallbackFileId = "main-orig-$epStr",
+                workKey = "bgm:10380",
+                unitKey = "E$epStr",
+                role = BindingRole.MAIN,
+            )
+        }
+
+        val projection = projectLibrary(files = files, metadataByKey = metadata, bindings = bindings)
+
+        // Exactly 2 cards: 1 scraped 命运石之门 + 1 clean unscraped spin-off card (never 2 raw pack-folder cards).
+        assertEquals(2, projection.works.size)
+        assertTrue(projection.works.none { it.title.contains("[DBD-Raws]") })
+
+        val unscraped = projection.works.single { it.isUnscrapedCollection }
+        assertEquals("Steins;Gate Soumei Eichi no Cognitive Computing", unscraped.title)
+        assertEquals(4, unscraped.videoCount)
+        assertEquals("dir-orig", unscraped.primaryParentId)
+
+        val mainDetail = assertNotNull(projection.detailFor("bgm:10380"))
+        assertEquals(listOf("leftover-sp"), mainDetail.extras.map { it.fileId })
+        assertEquals(7, mainDetail.videoCount)
+    }
+
+    @Test
+    fun `deduplicates unbound files by gcid across duplicate unscraped folders in non-COLLECTION sections`() {
+        val files = listOf(
+            LibraryFileInput("root", "", "Anime", isFolder = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("dir-copy", "root", "SomeShow (1)", isFolder = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("dir-orig", "root", "SomeShow", isFolder = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("v1-copy", "dir-copy", "ep01.mkv", gcid = "GCID_UNSCRAPED_1", sizeBytes = 500_000_000L, isVideo = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("v2-copy", "dir-copy", "ep02.mkv", gcid = "GCID_UNSCRAPED_2", sizeBytes = 500_000_000L, isVideo = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("v1-orig", "dir-orig", "ep01.mkv", gcid = "GCID_UNSCRAPED_1", sizeBytes = 500_000_000L, isVideo = true, sectionKind = LibrarySectionKind.ANIME),
+            LibraryFileInput("v2-orig", "dir-orig", "ep02.mkv", gcid = "GCID_UNSCRAPED_2", sizeBytes = 500_000_000L, isVideo = true, sectionKind = LibrarySectionKind.ANIME),
+        )
+
+        val projection = projectLibrary(files = files, metadataByKey = emptyMap(), bindings = emptyList())
+        assertEquals(1, projection.works.size)
+        val card = projection.works.single()
+        assertEquals("folder:dir-orig", card.canonicalKey)
+        assertEquals("SomeShow", card.title)
+        assertEquals(2, card.videoCount)
+    }
+
+    @Test
     fun `MultiVersionGroup enforces read-only invariant`() {
         assertFailsWith<IllegalArgumentException> {
             MultiVersionGroup(workKey = "tmdb:movie:1", versions = emptyList(), isReadOnly = false)

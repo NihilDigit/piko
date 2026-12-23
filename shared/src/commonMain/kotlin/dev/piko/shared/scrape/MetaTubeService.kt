@@ -269,7 +269,7 @@ class MetaTubeService(
             metadataInFlight[flightKey]?.let { return@withLock it }
             val created = serviceScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    val fetched = permits.withPermit { lookUpMetadata(client, info) }
+                    val fetched = permits.withPermit { lookUpMetadata(base, client, info) }
                     fetched.onSuccess { meta ->
                         cacheLock.withLock {
                             metadataCache[cacheKey] = meta
@@ -297,7 +297,7 @@ class MetaTubeService(
         return deferred.await()
     }
 
-    private suspend fun lookUpMetadata(client: MetaTubeClient, info: AvInfo): Result<WorkMetadata?> {
+    private suspend fun lookUpMetadata(base: String, client: MetaTubeClient, info: AvInfo): Result<WorkMetadata?> {
         for (query in queriesOf(info)) {
             val movies = client.search(query).getOrElse { return Result.failure(it) }
             val match = movies.firstOrNull { sameCode(it.number, info) } ?: continue
@@ -308,7 +308,13 @@ class MetaTubeService(
             }
             val merged = mergeMovieDetail(detail, match)
             val now = Clock.System.now().toEpochMilliseconds()
-            return Result.success(merged.toWorkMetadata(canonicalCode = info.code, updatedAt = now))
+            return Result.success(
+                merged.toWorkMetadata(
+                    canonicalCode = info.code,
+                    updatedAt = now,
+                    imageBaseUrl = base,
+                ),
+            )
         }
         return Result.success(null)
     }

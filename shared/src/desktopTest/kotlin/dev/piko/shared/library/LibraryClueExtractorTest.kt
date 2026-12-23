@@ -312,12 +312,17 @@ class LibraryClueExtractorTest {
         assertFalse("中字" in mainEp01.versionAttrs, "Parent folder subtitle tag must not leak into raw MKV")
 
         assertEquals("Steins;Gate Soumei Eichi no Cognitive Computing", spinoffEp01.title)
+        assertTrue(
+            "Soumei Eichi no Cognitive Computing" in spinoffEp01.alternateTitles,
+            "Compound bracketed spin-off should include distinct secondary subtitle in alternateTitles",
+        )
         assertNotEquals(mainEp01.scrapeGroupKey, spinoffEp01.scrapeGroupKey)
         assertFalse(
             spinoffEp01.alternateTitles.any { it == "命运石之门" },
             "Spin-off must not inherit parent pack folder title as alternate fallback",
         )
         assertFalse("中字" in spinoffEp01.versionAttrs, "'Eichi' and parent folder must not trigger false 中字")
+        assertEquals(5, LibraryClueExtractor.EXTRACTOR_VERSION)
 
         // Post-episode version tag [Beta.Ver] stays in main Steins;Gate work on E23.
         assertEquals("Steins;Gate", ep23Beta.title)
@@ -369,5 +374,39 @@ class LibraryClueExtractorTest {
         assertEquals(BindingRole.MAIN, clue.role)
         assertNull(clue.episodeNumber)
         assertFalse("中字" in clue.versionAttrs)
+    }
+
+    @Test
+    fun `extracts FC2-PPV codes from direct filenames, variants, and parent folder names`() {
+        val direct = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "fc1", parentId = "d", name = "FC2-PPV-1234567.mp4", isVideo = true),
+        )
+        assertEquals("FC2-PPV-1234567", direct.avCode)
+        assertEquals(WorkKind.AV, direct.kindHint)
+
+        val variant = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "fc2", parentId = "d", name = "fc2ppv-2345678.mp4", isVideo = true),
+        )
+        assertEquals("FC2-PPV-2345678", variant.avCode)
+        assertEquals(WorkKind.AV, variant.kindHint)
+
+        val spaced = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "fc3", parentId = "d", name = "FC2 3456789.mp4", isVideo = true),
+        )
+        assertEquals("FC2-PPV-3456789", spaced.avCode)
+        assertEquals(WorkKind.AV, spaced.kindHint)
+
+        val fromParentFolder = LibraryClueExtractor.extract(
+            file = LibraryFileInput(fileId = "fc4", parentId = "fdir", name = "1.mp4", isVideo = true),
+            parentFolderName = "FC2-PPV-4567890",
+        )
+        assertEquals("FC2-PPV-4567890", fromParentFolder.avCode)
+        assertEquals(WorkKind.AV, fromParentFolder.kindHint)
+
+        val prefixed = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "fc5", parentId = "d", name = "【中字】FC2-PPV-5678901.mp4", isVideo = true),
+        )
+        assertEquals("FC2-PPV-5678901", prefixed.avCode)
+        assertEquals(WorkKind.AV, prefixed.kindHint)
     }
 }

@@ -293,7 +293,7 @@ class DramasAccuracyRegressionTest {
 
     @Test
     fun `clue extractor handles IV02_1, IV03_1, SP01_1, CM_01, PV_02, multi-language loose episodes, and folder alternates`() {
-        assertEquals(4, LibraryClueExtractor.EXTRACTOR_VERSION)
+        assertEquals(5, LibraryClueExtractor.EXTRACTOR_VERSION)
 
         val extraSamples = listOf(
             "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [IV02_1][Ma10p_1080p][x265_flac].mkv" to BindingRole.EXTRA,

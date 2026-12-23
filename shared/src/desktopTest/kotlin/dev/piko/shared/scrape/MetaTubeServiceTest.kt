@@ -193,8 +193,8 @@ class MetaTubeServiceTest {
         val meta = second.await().getOrThrow()!!
         assertEquals("av:ABC-123", meta.canonicalKey)
         assertEquals("完整片名", meta.title)
-        assertEquals("https://img/poster.jpg", meta.posterUrl)
-        assertEquals("https://img/backdrop.jpg", meta.backdropUrl)
+        assertEquals("http://metatube.test/v1/images/primary/A/a1", meta.posterUrl)
+        assertEquals("http://metatube.test/v1/images/backdrop/A/a1", meta.backdropUrl)
         assertEquals("2025-01-15", meta.releaseDate)
         assertEquals("详细剧情简介", meta.overview)
         assertEquals(listOf("演员甲", "演员乙"), meta.actors)
@@ -207,5 +207,43 @@ class MetaTubeServiceTest {
         assertEquals(meta, service.workMetadata("ABC-123").getOrThrow())
         assertEquals(mapOf("ABC-123" to "完整片名"), service.titles(listOf(av("ABC-123.mp4"))).titles)
         assertEquals(1, detailCalls.get())
+    }
+
+    @Test
+    fun `FC2 search passes fallback=true and builds MetaTube image proxy URLs`() = runBlocking<Unit> {
+        val seenFallback = mutableListOf<String?>()
+        val fc2Engine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/movies/search" -> {
+                    seenFallback.add(req.url.parameters["fallback"])
+                    if (req.url.parameters["q"] == "FC2-1234567" && req.url.parameters["fallback"] == "true") {
+                        respond(
+                            """{"data":[{"id":"1234567","number":"FC2-1234567","title":"FC2 素人作品","provider":"FC2","cover_url":"https://fc2.blocked/cover.jpg"}]}""",
+                            headers = json,
+                        )
+                    } else {
+                        respond("""{"error":{"code":404,"message":"info not found"}}""", HttpStatusCode.NotFound, json)
+                    }
+                }
+                "/v1/movies/FC2/1234567" -> respond(
+                    """{"data":{"id":"1234567","number":"FC2-1234567","title":"FC2 素人作品 完整标题","provider":"FC2","cover_url":"https://fc2.blocked/cover.jpg","release_date":"2025-02-01","maker":"FC2 卖家"}}""",
+                    headers = json,
+                )
+                else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        val prefs = MemoryPreferences().apply {
+            metaTubeUrlFlow.value = "http://metatube.test/"
+            metaTubeTokenFlow.value = "secret"
+        }
+        val service = MetaTubeService(prefs) { HttpClient(fc2Engine) }
+
+        val meta = service.workMetadata("FC2-PPV-1234567").getOrThrow()!!
+        assertEquals(listOf<String?>("true"), seenFallback)
+        assertEquals("av:FC2-PPV-1234567", meta.canonicalKey)
+        assertEquals("FC2 素人作品 完整标题", meta.title)
+        assertEquals("http://metatube.test/v1/images/primary/FC2/1234567", meta.posterUrl)
+        assertEquals("http://metatube.test/v1/images/backdrop/FC2/1234567", meta.backdropUrl)
+        assertEquals("FC2 卖家", meta.studio)
     }
 }

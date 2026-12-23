@@ -56,7 +56,7 @@ object LibraryClueExtractor {
      * Bumped whenever extraction semantics improve materially so stale [BindingSource.AUTO] bindings
      * from earlier versions are re-evaluated on the next scan while preserving [BindingSource.MANUAL] bindings.
      */
-    const val EXTRACTOR_VERSION: Int = 4
+    const val EXTRACTOR_VERSION: Int = 5
 
     fun extract(
         file: LibraryFileInput,
@@ -81,6 +81,9 @@ object LibraryClueExtractor {
 
         val avInfo = parsed.av ?: parentParsed?.av ?: grandParentParsed?.av
         val avCode = avInfo?.code
+            ?: extractFc2CodeFallback(file.name)
+            ?: parentFolderName?.let(::extractFc2CodeFallback)
+            ?: grandParentFolderName?.let(::extractFc2CodeFallback)
 
         val anitomy = if (avCode == null) parseMediaFilenameWithAnitomy(file.name) else ParsedMediaFilename()
         val role = resolveRole(file.name, parsed, anitomy, parentFolderName)
@@ -88,7 +91,7 @@ object LibraryClueExtractor {
         val partIndex = extractPartIndex(file.name, parsed)
 
         if (avCode != null) {
-            val avTitle = avInfo.title?.trim()?.takeIf { it.isNotEmpty() }
+            val avTitle = avInfo?.title?.trim()?.takeIf { it.isNotEmpty() }
             return ExtractedMediaClue(
                 avCode = avCode,
                 title = avTitle,
@@ -100,7 +103,7 @@ object LibraryClueExtractor {
                 partIndex = partIndex,
                 role = role,
                 versionAttrs = versionAttrs,
-                confidence = if (parsed.av != null) 0.95f else 0.8f,
+                confidence = if (parsed.av != null || extractFc2CodeFallback(file.name) != null) 0.95f else 0.8f,
             )
         }
 
@@ -169,6 +172,9 @@ object LibraryClueExtractor {
             confidence = confidence,
         )
     }
+
+    private fun extractFc2CodeFallback(raw: String): String? =
+        FC2_ANYWHERE_REGEX.find(raw)?.groupValues?.getOrNull(1)?.let { digits -> "FC2-PPV-$digits" }
 
     private fun stripKnownExtension(fileName: String): String {
         val dot = fileName.lastIndexOf('.')
@@ -288,6 +294,7 @@ object LibraryClueExtractor {
     private data class BracketTitleExtraction(
         val title: String,
         val isCompound: Boolean,
+        val subTitles: List<String> = emptyList(),
     )
 
     private fun extractTitleAndYearFromCandidates(
@@ -356,6 +363,25 @@ object LibraryClueExtractor {
                 if (year != null) chosenYear = year
                 for (seg in segments.drop(1)) addAlternate(seg)
                 break
+            }
+        }
+
+        // 1b. For compound bracketed spin-off titles like `[Steins;Gate][Soumei Eichi no Cognitive Computing]`,
+        // include distinct secondary subtitle(s) as fallback search keywords so Bangumi/TMDB can match directly.
+        if (bracketTitle?.isCompound == true && bracketTitle.subTitles.isNotEmpty()) {
+            val subCandidates = buildList {
+                if (bracketTitle.subTitles.size >= 2) {
+                    add(bracketTitle.subTitles.joinToString(" "))
+                }
+                addAll(bracketTitle.subTitles)
+            }
+            for (sub in subCandidates) {
+                val (segments, _) = cleanTitleSegmentsAndYear(sub)
+                for (seg in segments) {
+                    if (seg.length >= 3 || (seg.length >= 2 && seg.any(::isCjkChar))) {
+                        addAlternate(seg)
+                    }
+                }
             }
         }
 
@@ -441,6 +467,7 @@ object LibraryClueExtractor {
         return BracketTitleExtraction(
             title = meaningful.joinToString(" "),
             isCompound = meaningful.size >= 2,
+            subTitles = if (meaningful.size >= 2) meaningful.drop(1) else emptyList(),
         )
     }
 
@@ -662,6 +689,7 @@ object LibraryClueExtractor {
     )
 
     private val PART_NUMBER_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:cd|disc|disk|part|pt)[\s._\-]?([0-9]{1,2})(?=$|[\s._\-\]\)])""")
+    private val FC2_ANYWHERE_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(【（])FC2[\s_-]*(?:PPV[\s_-]*)?([0-9]{5,8})(?=$|[^0-9])""")
     private val SEASON_EPISODE_REGEX = Regex("""(?i)[Ss]([0-9]{1,2})\s*[Ee][Pp]?([0-9]{1,4})""")
     private val EXPLICIT_EP_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])[Ee][Pp]?([0-9]{1,4})(?=$|[\s._\-\]\)])""")
     private val CJK_EPISODE_REGEX = Regex("""第\s*([0-9]{1,4})\s*[集话話回]""")

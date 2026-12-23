@@ -7,6 +7,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.scrape.MetaTubeService
 import dev.piko.shared.smoke.FakePikPakServer
 import dev.piko.shared.smoke.MemoryCacheStore
 import dev.piko.shared.smoke.MemoryPreferences
@@ -1014,6 +1015,93 @@ class LibraryCoordinatorTest {
             val manualBinding = bindings.single { it.fallbackFileId == "f_manual" }
             assertEquals("bgm:77777", manualBinding.workKey)
             assertEquals(BindingSource.MANUAL, manualBinding.source)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `scanAndScrape scrapes FC2 files (direct filename and parent folder) via MetaTube with fallback=true and proxy images`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+            val searchRequests = java.util.Collections.synchronizedList(mutableListOf<Pair<String?, String?>>())
+            val mockEngine = MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/v1/movies/search" -> {
+                        val q = request.url.parameters["q"]
+                        val fallback = request.url.parameters["fallback"]
+                        searchRequests.add(q to fallback)
+                        if (fallback != "true") {
+                            respond("""{"error":{"code":404,"message":"info not found"}}""", HttpStatusCode.NotFound, jsonHeaders)
+                        } else when (q) {
+                            "FC2-1234567" -> respond(
+                                """{"data":[{"id":"1234567","number":"FC2-1234567","title":"【個撮】素人作品A","provider":"FC2","cover_url":"https://upstream.fc2/a.jpg"}]}""",
+                                headers = jsonHeaders,
+                            )
+                            "FC2-7654321" -> respond(
+                                """{"data":[{"id":"7654321","number":"FC2-7654321","title":"【個人撮影】素人作品B","provider":"FC2PPVDB","cover_url":"https://upstream.fc2/b.jpg"}]}""",
+                                headers = jsonHeaders,
+                            )
+                            else -> respond("""{"error":{"code":404,"message":"info not found"}}""", HttpStatusCode.NotFound, jsonHeaders)
+                        }
+                    }
+                    "/v1/movies/FC2/1234567" -> respond(
+                        """{"data":{"id":"1234567","number":"FC2-1234567","title":"【個撮】素人作品A 完整版","provider":"FC2","cover_url":"https://upstream.fc2/a.jpg","release_date":"2025-03-01","maker":"SellerA"}}""",
+                        headers = jsonHeaders,
+                    )
+                    "/v1/movies/FC2PPVDB/7654321" -> respond(
+                        """{"data":{"id":"7654321","number":"FC2-7654321","title":"【個人撮影】素人作品B 完整版","provider":"FC2PPVDB","cover_url":"https://upstream.fc2/b.jpg","release_date":"2025-03-02","maker":"SellerB"}}""",
+                        headers = jsonHeaders,
+                    )
+                    else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, jsonHeaders)
+                }
+            }
+
+            val prefs = MemoryPreferences().apply {
+                metaTubeUrlFlow.value = "http://metatube.local:8080"
+                metaTubeTokenFlow.value = "tok"
+            }
+            val metaTubeService = MetaTubeService(prefs, scope = scope) { HttpClient(mockEngine) }
+            val metaTubeProvider = MetaTubeMetadataProvider(metaTubeService)
+
+            val files = listOf(
+                LibraryFileInput("auto-root", "", "AutoMedia", isFolder = true, sectionId = "sec-auto", sectionKind = LibrarySectionKind.AUTO),
+                LibraryFileInput("fc2-direct", "auto-root", "FC2-PPV-1234567.mp4", gcid = "GCID_FC2_A", sizeBytes = 1_500_000_000L, isVideo = true, sectionId = "sec-auto", sectionKind = LibrarySectionKind.AUTO),
+                LibraryFileInput("coded-root", "", "CodedMedia", isFolder = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("fc2-folder", "coded-root", "FC2-PPV-7654321", isFolder = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("fc2-nested", "fc2-folder", "1.mp4", gcid = "GCID_FC2_B", sizeBytes = 1_600_000_000L, isVideo = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+            )
+
+            val store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = "test@example.com", saveDelayMillis = 10L)
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = prefs,
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(metaTube = metaTubeProvider) },
+                requestDelayMillis = 0L,
+            )
+            coordinator.addSection("auto-root", "AutoMedia", LibrarySectionKind.AUTO)
+            coordinator.addSection("coded-root", "CodedMedia", LibrarySectionKind.CODED)
+
+            coordinator.scanAndScrape(limit = 10).join()
+
+            assertTrue(searchRequests.contains("FC2-1234567" to "true"), "Expected FC2-1234567 with fallback=true, got $searchRequests")
+            assertTrue(searchRequests.contains("FC2-7654321" to "true"), "Expected FC2-7654321 with fallback=true, got $searchRequests")
+
+            val projection = withTimeout(3_000) {
+                coordinator.projection.first { p -> p.detailFor("av:FC2-PPV-1234567") != null && p.detailFor("av:FC2-PPV-7654321") != null }
+            }
+            val directDetail = assertNotNull(projection.detailFor("av:FC2-PPV-1234567"))
+            assertEquals("【個撮】素人作品A 完整版", directDetail.metadata.title)
+            assertEquals("http://metatube.local:8080/v1/images/primary/FC2/1234567", directDetail.metadata.posterUrl)
+            assertEquals("http://metatube.local:8080/v1/images/backdrop/FC2/1234567", directDetail.metadata.backdropUrl)
+
+            val nestedDetail = assertNotNull(projection.detailFor("av:FC2-PPV-7654321"))
+            assertEquals("【個人撮影】素人作品B 完整版", nestedDetail.metadata.title)
+            assertEquals("http://metatube.local:8080/v1/images/primary/FC2PPVDB/7654321", nestedDetail.metadata.posterUrl)
+            assertEquals("http://metatube.local:8080/v1/images/backdrop/FC2PPVDB/7654321", nestedDetail.metadata.backdropUrl)
         } finally {
             scope.cancel()
         }
