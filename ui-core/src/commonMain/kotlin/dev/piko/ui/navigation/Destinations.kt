@@ -50,6 +50,9 @@ sealed interface Screen : NavKey {
     data class Library(val libraryId: String) : Screen
 
     @Serializable
+    data object MediaLibrary : Screen
+
+    @Serializable
     data class VideoPlayer(
         val fileId: String,
         val fileName: String,

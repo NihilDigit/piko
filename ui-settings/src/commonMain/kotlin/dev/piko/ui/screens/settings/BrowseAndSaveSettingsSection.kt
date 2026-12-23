@@ -449,7 +449,27 @@ internal fun SavingSettingsSection(
     val metaTube = services.metaTube
     val metaTubeUrl by sessionManager.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     var showMetaTubeDialog by remember { mutableStateOf(false) }
-    var metadataSourcesConfig by remember { mutableStateOf(MetadataSourcesUiConfig()) }
+
+    val tmdbApiKey by sessionManager.tmdbApiKeyFlow.collectAsStateWithLifecycle(initialValue = "")
+    val tmdbMirrorUrl by sessionManager.tmdbMirrorUrlFlow.collectAsStateWithLifecycle(initialValue = "")
+    val bangumiToken by sessionManager.bangumiTokenFlow.collectAsStateWithLifecycle(initialValue = "")
+    val bangumiMirrorUrl by sessionManager.bangumiMirrorUrlFlow.collectAsStateWithLifecycle(initialValue = "")
+    val nfoMetadataEnabled by sessionManager.nfoMetadataEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val metadataSourcesConfig = remember(
+        tmdbApiKey,
+        tmdbMirrorUrl,
+        bangumiToken,
+        bangumiMirrorUrl,
+        nfoMetadataEnabled,
+    ) {
+        MetadataSourcesUiConfig(
+            tmdbApiKey = tmdbApiKey,
+            tmdbBaseUrl = tmdbMirrorUrl,
+            bangumiToken = bangumiToken,
+            bangumiBaseUrl = bangumiMirrorUrl,
+            nfoEnabled = nfoMetadataEnabled,
+        )
+    }
 
     val linkAssociation = platform.linkAssociation
     var linkAssociationState by remember { mutableStateOf(LinkAssociationState.Unavailable) }
@@ -579,7 +599,25 @@ internal fun SavingSettingsSection(
                     metaTubeUrl = metaTubeUrl,
                     onOpenMetaTube = { showMetaTubeDialog = true },
                     config = metadataSourcesConfig,
-                    onConfigChange = { metadataSourcesConfig = it },
+                    onConfigChange = { updated ->
+                        scope.launch {
+                            if (updated.tmdbApiKey != metadataSourcesConfig.tmdbApiKey) {
+                                sessionManager.setTmdbApiKey(updated.tmdbApiKey)
+                            }
+                            if (updated.tmdbBaseUrl != metadataSourcesConfig.tmdbBaseUrl) {
+                                sessionManager.setTmdbMirrorUrl(updated.tmdbBaseUrl)
+                            }
+                            if (updated.bangumiToken != metadataSourcesConfig.bangumiToken) {
+                                sessionManager.setBangumiToken(updated.bangumiToken)
+                            }
+                            if (updated.bangumiBaseUrl != metadataSourcesConfig.bangumiBaseUrl) {
+                                sessionManager.setBangumiMirrorUrl(updated.bangumiBaseUrl)
+                            }
+                            if (updated.nfoEnabled != metadataSourcesConfig.nfoEnabled) {
+                                sessionManager.setNfoMetadataEnabled(updated.nfoEnabled)
+                            }
+                        }
+                    },
                 )
             }
         }

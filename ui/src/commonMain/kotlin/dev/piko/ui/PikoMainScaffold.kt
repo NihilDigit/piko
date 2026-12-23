@@ -106,6 +106,7 @@ import dev.piko.ui.screens.drive.LocalSidebarTooltipsEnabled
 import dev.piko.ui.screens.drive.SidebarRailWidth
 import dev.piko.ui.screens.drive.SidebarWidth
 import dev.piko.ui.screens.files.FilesScreen
+import dev.piko.ui.screens.library.MediaLibraryRoute
 import dev.piko.ui.screens.instant.CollapseAddLinkLabel
 import dev.piko.ui.screens.instant.DiscardAddLinkButton
 import dev.piko.ui.screens.instant.DockedAddLink
@@ -856,6 +857,28 @@ fun PikoMainScaffold(
                                             onLibraryLeft = nav::popBack,
                                             onRevealInDrive = { file -> coroutineScope.launch { nav.revealInDrive(file.id) } },
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
+                                        )
+                                    }
+                                    entry<Screen.MediaLibrary> {
+                                        MediaLibraryRoute(
+                                            onBackClick = paneBack,
+                                            onPlayVideo = { file, playlist -> nav.playVideo(file, playlist) },
+                                            onLocateInDrive = { fileId ->
+                                                coroutineScope.launch {
+                                                    val found = nav.revealInDrive(fileId)
+                                                    if (!found) {
+                                                        rootSnackbar.showError(
+                                                            tr(
+                                                                "找不到目标文件，可能已被移动或删除",
+                                                                "File not found; it may have moved or been deleted",
+                                                                "対象のファイルが見つかりません。移動または削除された可能性があります",
+                                                                "파일을 찾을 수 없습니다. 이동되었거나 삭제되었을 수 있습니다",
+                                                                "找不到目標檔案，可能已被移動或刪除",
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            },
                                         )
                                     }
                                     entry<Screen.MyShares> {

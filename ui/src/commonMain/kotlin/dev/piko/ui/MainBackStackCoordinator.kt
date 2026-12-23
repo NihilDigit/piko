@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SyncAlt
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ internal val NavKeyConfiguration = SavedStateConfiguration {
         polymorphic(NavKey::class) {
             subclass(Screen.Home::class)
             subclass(Screen.Library::class)
+            subclass(Screen.MediaLibrary::class)
             subclass(Screen.MyShares::class)
             subclass(Screen.SpaceMap::class)
             subclass(Screen.OperationHistory::class)
@@ -291,6 +293,7 @@ internal class MainBackStackCoordinator(
         PaletteItem(library.title, library.icon, tr("页面", "Page", "ページ", "페이지", "頁面"), keywords = keywords) { pushLibrary(library) }
 
     fun pageDestinations(): List<PaletteItem> = listOf(
+        PaletteItem(tr("媒体库", "Media Library", "メディアライブラリ", "미디어 라이브러리", "媒體庫"), Icons.Outlined.VideoLibrary, tr("页面", "Page", "ページ", "페이지", "頁面"), keywords = "media library poster movie anime 媒体库 海报 影视 动漫") { openPage(Screen.MediaLibrary) },
         libraryDestination(DriveLibrary.STARRED, "starred"),
         libraryDestination(DriveLibrary.RECENT, "recent added uploads 新增"),
         libraryDestination(DriveLibrary.HISTORY, "history"),
@@ -336,7 +339,7 @@ internal fun rememberMainBackStackCoordinator(
 }
 
 private val LibraryScreens: Set<NavKey?> = DriveLibrary.entries.mapTo(mutableSetOf()) { Screen.Library(it.id) }
-private val ProfilePanes = setOf<NavKey?>(Screen.MyShares, Screen.OperationHistory, Screen.Settings) + LibraryScreens
+private val ProfilePanes = setOf<NavKey?>(Screen.MediaLibrary, Screen.MyShares, Screen.OperationHistory, Screen.Settings) + LibraryScreens
 internal fun isProfilePane(key: NavKey?): Boolean = key in ProfilePanes || key is Screen.SpaceMap
 private val DesktopTopLevelScreens = ProfilePanes + Screen.Home
 private val DesktopTopLevelContentKeys = DesktopTopLevelScreens.mapTo(mutableSetOf()) { it.toString() }

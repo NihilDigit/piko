@@ -1,5 +1,6 @@
 package dev.piko.ui.screens.library
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,9 +41,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
 import dev.piko.ui.adaptive.isDesktopLayout
 import dev.piko.ui.components.BarItem
+import dev.piko.ui.components.CompactProgressIndicator
 import dev.piko.ui.components.IslandHeaderSpace
 import dev.piko.ui.components.IslandPage
 import dev.piko.ui.components.IslandTitle
@@ -77,6 +81,8 @@ import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.captionExclusion
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.LocalFramed
+import dev.piko.ui.theme.LocalPikoMotion
+import dev.piko.ui.theme.LocalWindowVisible
 import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.islandBorderColor
 import dev.piko.ui.theme.tabular
@@ -91,9 +97,14 @@ fun MediaLibraryScreen(
     detailFor: (workKey: String) -> LibraryWorkDetail?,
     isSpoilerBlurred: Boolean,
     isLoading: Boolean = false,
+    isScanning: Boolean = false,
+    scanProgress: Pair<Int, Int>? = null,
     categoryCounts: Map<LibraryCategory, Int> = emptyMap(),
+    selectedWorkKey: String? = null,
+    onSelectedWorkKeyChange: ((String?) -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
+    onCancelScan: (() -> Unit)? = null,
     onPlayVersion: (detail: LibraryWorkDetail, unitKey: String?, version: LibraryWorkVersionItem) -> Unit,
     onRematchMetadata: (detail: LibraryWorkDetail) -> Unit,
     onLocateInDrive: (fileId: String) -> Unit,
@@ -101,15 +112,17 @@ fun MediaLibraryScreen(
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf(LibraryCategory.ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var internalSelectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeWorkKey = if (onSelectedWorkKeyChange != null) selectedWorkKey else internalSelectedWorkKey
+    val setActiveWorkKey: (String?) -> Unit = onSelectedWorkKeyChange ?: { internalSelectedWorkKey = it }
 
-    val activeDetail = selectedWorkKey?.let(detailFor)
+    val activeDetail = activeWorkKey?.let(detailFor)
     if (activeDetail != null) {
-        BackHandler { selectedWorkKey = null }
+        BackHandler { setActiveWorkKey(null) }
         LibraryWorkDetailScreen(
             detail = activeDetail,
             isSpoilerBlurred = isSpoilerBlurred,
-            onBackClick = { selectedWorkKey = null },
+            onBackClick = { setActiveWorkKey(null) },
             onPlayVersion = { unitKey, version -> onPlayVersion(activeDetail, unitKey, version) },
             onRematchMetadata = { onRematchMetadata(activeDetail) },
             onLocateInDrive = {
@@ -132,9 +145,12 @@ fun MediaLibraryScreen(
             categoryCounts = categoryCounts,
             isSpoilerBlurred = isSpoilerBlurred,
             isLoading = isLoading,
+            isScanning = isScanning,
+            scanProgress = scanProgress,
             onBackClick = onBackClick,
             onRefresh = onRefresh,
-            onSelectWork = { selectedWorkKey = it.workKey },
+            onCancelScan = onCancelScan,
+            onSelectWork = { setActiveWorkKey(it.workKey) },
             modifier = modifier,
         )
     }
@@ -153,8 +169,11 @@ fun MediaLibraryPosterWall(
     isSpoilerBlurred: Boolean,
     categoryCounts: Map<LibraryCategory, Int> = emptyMap(),
     isLoading: Boolean = false,
+    isScanning: Boolean = false,
+    scanProgress: Pair<Int, Int>? = null,
     onBackClick: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
+    onCancelScan: (() -> Unit)? = null,
     onSelectWork: (LibraryWorkCardItem) -> Unit,
     modifier: Modifier = Modifier,
     gridState: LazyGridState = rememberLazyGridState(),
@@ -188,12 +207,21 @@ fun MediaLibraryPosterWall(
             )
             if (onRefresh != null) {
                 Spacer(Modifier.width(4.dp))
-                TooltipIconButton(
-                    icon = Icons.Outlined.Refresh,
-                    label = tr("刷新媒体库", "Refresh library", "ライブラリを更新", "라이브러리 새로고침", "重新整理媒體庫"),
-                    onClick = onRefresh,
-                    modifier = Modifier.captionExclusion(),
-                )
+                if (isScanning) {
+                    Box(
+                        modifier = Modifier.size(40.dp).captionExclusion(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CompactProgressIndicator(size = 18.dp)
+                    }
+                } else {
+                    TooltipIconButton(
+                        icon = Icons.Outlined.Refresh,
+                        label = tr("扫描并刮削媒体库", "Scan and scrape library", "ライブラリをスキャンして取得", "라이브러리 스캔 및 메타데이터 수집", "掃描並刮削媒體庫"),
+                        onClick = onRefresh,
+                        modifier = Modifier.captionExclusion(),
+                    )
+                }
             }
         }),
         topBar = {
@@ -224,11 +252,20 @@ fun MediaLibraryPosterWall(
                     if (onRefresh != null) {
                         add(
                             BarItem(key = "libraryRefresh", priority = 1) {
-                                TooltipIconButton(
-                                    icon = Icons.Outlined.Refresh,
-                                    label = tr("刷新媒体库", "Refresh library", "ライブラリを更新", "라이브러리 새로고침", "重新整理媒體庫"),
-                                    onClick = onRefresh,
-                                )
+                                if (isScanning) {
+                                    Box(
+                                        modifier = Modifier.size(40.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CompactProgressIndicator(size = 18.dp)
+                                    }
+                                } else {
+                                    TooltipIconButton(
+                                        icon = Icons.Outlined.Refresh,
+                                        label = tr("扫描并刮削媒体库", "Scan and scrape library", "ライブラリをスキャンして取得", "라이브러리 스캔 및 메타데이터 수집", "掃描並刮削媒體庫"),
+                                        onClick = onRefresh,
+                                    )
+                                }
                             },
                         )
                     }
@@ -267,6 +304,14 @@ fun MediaLibraryPosterWall(
                 onSelect = onSelectCategory,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            AnimatedVisibility(visible = isScanning) {
+                LibraryScanProgressStrip(
+                    scanProgress = scanProgress,
+                    onCancel = onCancelScan,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -503,6 +548,80 @@ fun LibraryWorkCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryScanProgressStrip(
+    scanProgress: Pair<Int, Int>?,
+    onCancel: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val staticMode = LocalPikoMotion.current.reduced || !LocalWindowVisible.current
+    val done = scanProgress?.first ?: 0
+    val total = scanProgress?.second ?: 0
+    val statusText = if (total > 0) {
+        tr(
+            "正在刮削元数据 $done / $total",
+            "Scraping metadata $done / $total",
+            "メタデータを取得中 $done / $total",
+            "메타데이터 수집 중 $done / $total",
+            "正在刮削中繼資料 $done / $total",
+        )
+    } else {
+        tr(
+            "正在扫描媒体库",
+            "Scanning media library",
+            "メディアライブラリをスキャン中",
+            "미디어 라이브러리 스캔 중",
+            "正在掃描媒體庫",
+        )
+    }
+
+    Column(modifier = modifier) {
+        if (total > 0) {
+            val fraction = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+            )
+        } else if (staticMode) {
+            LinearProgressIndicator(
+                progress = { 0.5f },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onCancel != null) {
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = tr("取消", "Cancel", "キャンセル", "취소", "取消"),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
     }
