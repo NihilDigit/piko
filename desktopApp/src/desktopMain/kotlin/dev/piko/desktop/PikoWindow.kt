@@ -76,6 +76,7 @@ fun PikoWindow(
                         if (GpuDeviceWatch.checkLost(window) && GpuDeviceWatch.generation != activeGpuGeneration) break
                     }
                 }
+                LinuxWindowRecoveryEffect(window)
                 content()
             }
         }

@@ -100,15 +100,24 @@
 -keepclassmembers class org.jetbrains.skiko.MetalAdapter {
     *** getPtr();
 }
+-keepclassmembers class org.jetbrains.skiko.renderer.AwtRenderer {
+    *** isDisposed$org_jetbrains_skiko_skiko();
+}
 -keepclassmembers class org.jetbrains.skiko.renderer.AbstractOpenGLRenderer {
     *** glContext;
+    *** disposeSurface();
 }
 -keepclassmembers class org.jetbrains.skiko.renderer.LinuxOpenGLRenderer {
     *** context;
     *** lockedDrawingSurface;
+    *** frameLimiter;
+    *** frameLimit;
     *** lockDrawingSurface$org_jetbrains_skiko_skiko();
     *** unlockDrawingSurface$org_jetbrains_skiko_skiko();
     *** makeCurrent$org_jetbrains_skiko_skiko();
+}
+-keepclassmembers class org.jetbrains.skiko.FrameLimiter {
+    *** frameMillis;
 }
 -keep class org.jetbrains.skiko.OpenGLLibrary_jvmKt {
     public static void loadOpenGLLibrary();

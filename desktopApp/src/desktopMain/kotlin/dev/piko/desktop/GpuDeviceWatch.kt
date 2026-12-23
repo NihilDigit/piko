@@ -81,6 +81,15 @@ internal object GpuDeviceWatch {
         generation++
     }
 
+    /** Linux GLX 检测到 OpenGL 上下文重置（含 NVIDIA 显存清退 `0x92BB`）时驱动重建窗口，共用 3 秒防抖。 */
+    fun reportLinuxContextReset(status: Int, reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastReportMillis < REPORT_DEBOUNCE_MS) return
+        lastReportMillis = now
+        PikoLog.w(TAG, "Linux OpenGL context reset (status 0x%04X on %s); recreating window".format(status, reason))
+        generation++
+    }
+
     /** GetDeviceRemovedReason 的返回值，S_OK 为 0；拿不到 D3D12 设备（别的渲染后端、还没建好）时为 null。 */
     private fun removedReason(window: Window): Int? {
         val layer = cachedSkiaLayer(window) ?: return null
