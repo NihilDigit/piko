@@ -529,12 +529,65 @@ fun projectLibrary(
         )
     }
 
+    // Track distinct bound video files per (parentId -> workKey) so folders whose majority/main
+    // videos are already bound to a scraped work never reuse the raw pack folder name for residual files.
+    val boundVideosByParentAndWork = HashMap<String, HashMap<String, MutableSet<String>>>()
+    for ((workKey, resolvedFiles) in boundByWorkKey) {
+        for (resolved in resolvedFiles) {
+            if (!resolved.file.isVideo) continue
+            boundVideosByParentAndWork
+                .getOrPut(resolved.file.parentId) { HashMap() }
+                .getOrPut(workKey) { HashSet() }
+                .add(resolved.file.fileId)
+        }
+    }
+
     // 2. Non-persisted on-the-fly projection for unscraped works/collections with V/P counts.
     val unboundMediaByParent = LinkedHashMap<String, MutableList<LibraryFileInput>>()
+    val nonCollectionUnbound = mutableListOf<LibraryFileInput>()
     for (file in filesById.values) {
         if (file.fileId in boundFileIds) continue
         if (!file.isVideo && !file.isImage) continue
-        unboundMediaByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
+        if (isInsideAuxiliaryFolder(file.parentId, foldersById)) continue
+        val effectiveSectionKind = foldersById[file.parentId]?.sectionKind ?: file.sectionKind
+        if (effectiveSectionKind == LibrarySectionKind.COLLECTION) {
+            unboundMediaByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
+        } else {
+            nonCollectionUnbound.add(file)
+        }
+    }
+
+    // Deduplicate non-COLLECTION unbound files by normalized gcid before building unscraped folder cards,
+    // preferring the shorter-path copy so duplicate pack folders (e.g. "...[MKV]" and "...[MKV](1)")
+    // never spawn duplicate unscraped cards.
+    if (nonCollectionUnbound.isNotEmpty()) {
+        val pathCache = HashMap<String, Pair<Int, Int>>()
+        fun pathOf(parentId: String): Pair<Int, Int> =
+            pathCache.getOrPut(parentId) { folderPathMetrics(parentId, foldersById) }
+
+        val prioritized = nonCollectionUnbound.sortedWith(
+            compareBy<LibraryFileInput>(
+                { pathOf(it.parentId).first },
+                { pathOf(it.parentId).second },
+                { it.name.length },
+                { it.name.lowercase() },
+                { it.fileId },
+            ),
+        )
+        val seenUnboundGcids = HashSet<String>()
+        val winningFileIds = HashSet<String>(prioritized.size)
+        for (file in prioritized) {
+            val normGcid = file.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+            if (normGcid != null && normGcid !in blacklistedGcids && !seenUnboundGcids.add(normGcid)) {
+                continue
+            }
+            winningFileIds.add(file.fileId)
+        }
+        for (file in nonCollectionUnbound) {
+            if (file.fileId in winningFileIds) {
+                unboundMediaByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
+            }
+        }
     }
 
     fun emitUnscrapedCard(
@@ -619,9 +672,47 @@ fun projectLibrary(
         )
     }
 
+    fun attachResidualExtrasToWork(
+        workKey: String,
+        extraPairs: List<Pair<LibraryFileInput, ExtractedMediaClue>>,
+    ) {
+        if (extraPairs.isEmpty()) return
+        val existingDetail = detailsByKey[workKey] ?: return
+        val newEntries = extraPairs.map { (file, clue) ->
+            val extraRole = when (clue.role) {
+                BindingRole.TRAILER, BindingRole.SAMPLE -> clue.role
+                else -> BindingRole.EXTRA
+            }
+            MultiVersionEntry(
+                fileId = file.fileId,
+                gcid = file.gcid,
+                fileName = file.name,
+                sizeBytes = file.sizeBytes,
+                partIndex = clue.partIndex,
+                role = extraRole,
+                versionAttrs = clue.versionAttrs,
+                source = BindingSource.AUTO,
+                confidence = 0f,
+                parentId = file.parentId,
+            )
+        }
+        val mergedExtras = deduplicateVersionEntries(existingDetail.extras + newEntries, foldersById)
+        val addedCount = (mergedExtras.size - existingDetail.extras.size).coerceAtLeast(0)
+        if (addedCount == 0) return
+
+        val updatedVideoCount = existingDetail.videoCount + addedCount
+        detailsByKey[workKey] = existingDetail.copy(
+            extras = mergedExtras,
+            videoCount = updatedVideoCount,
+        )
+        val cardIndex = works.indexOfFirst { it.canonicalKey == workKey }
+        if (cardIndex >= 0) {
+            works[cardIndex] = works[cardIndex].copy(videoCount = updatedVideoCount)
+        }
+    }
+
     for ((folderId, mediaFiles) in unboundMediaByParent) {
         val folder = foldersById[folderId]
-        if (isInsideAuxiliaryFolder(folderId, foldersById)) continue
         val videoCount = mediaFiles.count { it.isVideo }
         val effectiveSectionKind = folder?.sectionKind
             ?: mediaFiles.firstNotNullOfOrNull { it.sectionKind }
@@ -651,6 +742,52 @@ fun projectLibrary(
                     title = groupTitle,
                     folderId = folderId,
                     mediaFiles = combined,
+                    fallbackModifiedAt = folder?.modifiedAt ?: 0L,
+                )
+            }
+            continue
+        }
+
+        // When a non-COLLECTION folder's majority/main videos are already bound to a scraped work,
+        // never reuse the raw pack folder name to spawn a stray unscraped card for leftover files:
+        // group leftover videos with a distinct clean title under their own title, and attach
+        // untitled/extra leftover videos under the dominant work's extras.
+        val dominantBoundEntry = if (effectiveSectionKind != LibrarySectionKind.COLLECTION) {
+            boundVideosByParentAndWork[folderId]?.maxByOrNull { it.value.size }
+        } else {
+            null
+        }
+        val dominantWorkKey = dominantBoundEntry?.key
+        val dominantBoundCount = dominantBoundEntry?.value?.size ?: 0
+        if (dominantWorkKey != null && dominantBoundCount >= videoCount && dominantWorkKey in detailsByKey) {
+            val dominantMeta = detailsByKey[dominantWorkKey]?.metadata
+            val groupedResidual = LinkedHashMap<String, Pair<String, MutableList<LibraryFileInput>>>()
+            val extrasForDominant = mutableListOf<Pair<LibraryFileInput, ExtractedMediaClue>>()
+
+            for (video in mediaFiles) {
+                if (!video.isVideo) continue
+                val clue = LibraryClueExtractor.extract(video)
+                val cleanTitle = clue.title?.trim()?.takeIf { it.isNotEmpty() }
+                val matchesDominantTitle = cleanTitle != null && (
+                    cleanTitle.equals(dominantMeta?.title, ignoreCase = true) ||
+                        (!dominantMeta?.originalTitle.isNullOrBlank() && cleanTitle.equals(dominantMeta.originalTitle, ignoreCase = true))
+                    )
+                if (cleanTitle == null || clue.role != BindingRole.MAIN || matchesDominantTitle) {
+                    extrasForDominant.add(video to clue)
+                } else {
+                    val groupKey = clue.scrapeGroupKey ?: "file:${video.fileId}"
+                    groupedResidual.getOrPut(groupKey) { cleanTitle to mutableListOf() }.second.add(video)
+                }
+            }
+
+            attachResidualExtrasToWork(dominantWorkKey, extrasForDominant)
+            for ((groupKey, pair) in groupedResidual) {
+                val (groupTitle, groupVideos) = pair
+                emitUnscrapedCard(
+                    canonicalKey = "residual:$folderId:$groupKey",
+                    title = groupTitle,
+                    folderId = folderId,
+                    mediaFiles = groupVideos,
                     fallbackModifiedAt = folder?.modifiedAt ?: 0L,
                 )
             }

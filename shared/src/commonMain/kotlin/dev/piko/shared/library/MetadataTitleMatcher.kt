@@ -1,5 +1,6 @@
 package dev.piko.shared.library
 
+import dev.piko.shared.naming.av.normalizeAvCode
 import kotlin.math.abs
 
 /**
@@ -34,8 +35,12 @@ internal object MetadataTitleMatcher {
         for (candidate in candidates) {
             if (candidate.title.isBlank()) continue
 
-            // 1. Hard AV code fast path.
-            if (normalizedCode != null && matchesAvCode(normalizedCode, candidate)) {
+            // 1. Hard AV code fast path (MetaTube already verifies normalized code match via sameCode).
+            if (normalizedCode != null && (
+                candidate.providerId.equals(MetaTubeMetadataProvider.PROVIDER_ID, ignoreCase = true) ||
+                    matchesAvCode(normalizedCode, candidate)
+                )
+            ) {
                 return candidate
             }
             if (normalizedQueryTitle.isEmpty()) continue
@@ -236,6 +241,12 @@ internal object MetadataTitleMatcher {
     }
 
     private fun matchesAvCode(code: String, candidate: MetadataCandidate): Boolean {
+        val canonicalCode = normalizeAvCode(code)
+        if (canonicalCode != null) {
+            val extCanonical = normalizeAvCode(candidate.externalId)
+            val keyCanonical = normalizeAvCode(candidate.canonicalKey.removePrefix("av:"))
+            if (extCanonical == canonicalCode || keyCanonical == canonicalCode) return true
+        }
         val normCode = normalizeForCompare(code)
         if (normCode.isEmpty()) return false
         return normalizeForCompare(candidate.externalId) == normCode ||

@@ -50,11 +50,22 @@ class MetaTubeClient(
     suspend fun checkToken(): Result<Unit> = call("/v1/db/version") { }
 
     /**
-     * 按番号搜影片。[provider] 为空时服务端在全部数据源里找。
+     * 按番号搜影片。[provider] 为空时服务端在全部数据源里找；默认开启 `fallback=true` 以允许服务端在本地库未命中时回源查询上游（如 FC2/FC2PPVDB）。
      * 哪里都没有时服务端回 404「info not found」而不是空表（实测），这里按查不到处理，不算出错。
      */
-    suspend fun search(query: String, provider: String? = null): Result<List<MetaTubeMovie>> =
-        call("/v1/movies/search", { parameter("q", query); provider?.let { parameter("provider", it) } }) { body ->
+    suspend fun search(
+        query: String,
+        provider: String? = null,
+        fallback: Boolean = true,
+    ): Result<List<MetaTubeMovie>> =
+        call(
+            "/v1/movies/search",
+            {
+                parameter("q", query)
+                if (fallback) parameter("fallback", "true")
+                provider?.let { parameter("provider", it) }
+            },
+        ) { body ->
             json.decodeFromString(MovieListResponse.serializer(), body).data
         }.recoverCatching { error ->
             if (error is MetaTubeException && error.status == HttpStatusCode.NotFound) emptyList() else throw error
@@ -145,13 +156,29 @@ data class MetaTubeMovie(
     val score: Double = 0.0,
 ) {
     /** 将 MetaTube 影片详情映射为统一的三层媒体元数据模型 [WorkMetadata]。 */
-    fun toWorkMetadata(canonicalCode: String? = null, updatedAt: Long = 0L): WorkMetadata {
+    fun toWorkMetadata(
+        canonicalCode: String? = null,
+        updatedAt: Long = 0L,
+        imageBaseUrl: String? = null,
+    ): WorkMetadata {
         val resolvedCode = canonicalCode?.trim()?.takeIf { it.isNotEmpty() }
             ?: normalizeAvCode(number)
             ?: number.trim().uppercase()
         val resolvedTitle = title.trim().ifEmpty { resolvedCode }
-        val poster = thumbUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
-        val backdrop = bigCoverUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
+        val cleanBase = imageBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        val hasProxyIdentity = cleanBase != null && provider.isNotBlank() && id.isNotBlank()
+        val rawPoster = thumbUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
+        val rawBackdrop = bigCoverUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
+        val poster = if (hasProxyIdentity) {
+            "$cleanBase/v1/images/primary/${provider.encodeURLPathPart()}/${id.encodeURLPathPart()}"
+        } else {
+            rawPoster
+        }
+        val backdrop = if (hasProxyIdentity) {
+            "$cleanBase/v1/images/backdrop/${provider.encodeURLPathPart()}/${id.encodeURLPathPart()}"
+        } else {
+            rawBackdrop
+        }
         val studioName = maker.trim().ifEmpty { label.trim() }.ifEmpty { null }
         return WorkMetadata(
             canonicalKey = "av:$resolvedCode",

@@ -60,4 +60,22 @@ class MetadataSourcesSettingsTest {
             }
         }
     }
+
+    @Test
+    fun tmdbSetupGuideAndAttributionAreCompleteAndContainNoMiddleDots() {
+        val guide = tmdbSetupGuide()
+        assertTrue(guide.contains("themoviedb.org"))
+        assertTrue(guide.contains("Developer"))
+        assertTrue(guide.contains("Commercial"))
+
+        val attribution = tmdbAttributionText()
+        assertTrue(attribution.contains("TMDB API"))
+        assertTrue(attribution.contains("TMDB"))
+
+        listOf(guide, attribution).forEach { text ->
+            forbiddenDots.forEach { dot ->
+                assertFalse(text.contains(dot), "TMDB dialog copy must not contain '$dot': $text")
+            }
+        }
+    }
 }

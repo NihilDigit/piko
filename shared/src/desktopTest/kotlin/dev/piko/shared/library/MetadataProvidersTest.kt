@@ -233,8 +233,8 @@ class MetadataProvidersTest {
 
         val detail = assertNotNull(provider.fetchDetail("SSIS-123").getOrThrow())
         assertEquals("测试作品完整名", detail.metadata.title)
-        assertEquals("https://img/thumb.jpg", detail.metadata.posterUrl)
-        assertEquals("https://img/big.jpg", detail.metadata.backdropUrl)
+        assertEquals("http://metatube.test/v1/images/primary/FANZA/m1", detail.metadata.posterUrl)
+        assertEquals("http://metatube.test/v1/images/backdrop/FANZA/m1", detail.metadata.backdropUrl)
         assertEquals(listOf("演员A", "演员B"), detail.metadata.actors)
         assertEquals(listOf("剧情", "高画质"), detail.metadata.tags)
         assertEquals("S1", detail.metadata.studio)
