@@ -6,6 +6,8 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.smoke.FakePikPakServer
 import dev.piko.shared.smoke.MemoryCacheStore
 import dev.piko.shared.smoke.MemoryPreferences
 import kotlinx.coroutines.CompletableDeferred
@@ -440,6 +442,76 @@ class LibraryCoordinatorTest {
             assertTrue(bgmAuth.isSuccess)
             assertTrue(bgmAuth.getOrThrow().contains("PikoUser"))
             assertTrue(coordinator.testBangumiConnection(token = "", mirrorUrl = "https://bgm.test").isSuccess)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `DriveTreeLibraryFileSource indexes unindexed section and publishes immediately before debounce`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val server = FakePikPakServer()
+            val movies = server.addFolder("Movies")
+            val movieFile = server.addFile("Dune.Part.Two.2024.2160p.mkv", movies.id, hash = "GCID_DUNE_NEW")
+            val other = server.addFolder("Unscoped")
+            server.addFile("Secret.2024.mkv", other.id, hash = "GCID_SECRET")
+
+            val drive = PikoDriveRepository(server.provider(), MemoryPreferences())
+            // Intentionally long debounce (10s) to verify ensureSectionsIndexed publishes synchronously.
+            val fileSource = DriveTreeLibraryFileSource(
+                driveRepository = drive,
+                scope = scope,
+                debounceMillis = 10_000L,
+            )
+            val tmdb = FakeMetadataProvider(
+                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                onSearch = {
+                    Result.success(
+                        listOf(
+                            MetadataCandidate(
+                                canonicalKey = "tmdb:movie:693134",
+                                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                externalId = "movie:693134",
+                                title = "沙丘2",
+                                kind = WorkKind.MOVIE,
+                                score = 95f,
+                            ),
+                        ),
+                    )
+                },
+                onFetchDetail = { _, _ ->
+                    Result.success(
+                        MetadataFetchResult(
+                            metadata = WorkMetadata(
+                                canonicalKey = "tmdb:movie:693134",
+                                title = "沙丘2",
+                                kind = WorkKind.MOVIE,
+                                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                updatedAt = 1_000L,
+                            ),
+                        ),
+                    )
+                },
+            )
+            val coordinator = LibraryCoordinator(
+                fileSource = fileSource,
+                store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = drive.currentAccount),
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb) },
+                requestDelayMillis = 0L,
+            )
+
+            // Add unindexed section and immediately scan without waiting for debounce.
+            coordinator.addSection(movies.id, "Movies", LibrarySectionKind.MOVIE_TV)
+            coordinator.scanAndScrape(limit = 10).join()
+
+            assertTrue(fileSource.files.value.any { it.fileId == movieFile.id })
+            assertTrue(fileSource.files.value.none { it.name == "Secret.2024.mkv" })
+            assertEquals(1, tmdb.searchCalls)
+            assertEquals(1, coordinator.lastScanSummary.value?.scannedWorks)
+            assertEquals(1, coordinator.lastScanSummary.value?.matchedWorks)
         } finally {
             scope.cancel()
         }

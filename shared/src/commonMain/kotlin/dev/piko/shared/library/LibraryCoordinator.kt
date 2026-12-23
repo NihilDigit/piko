@@ -142,6 +142,7 @@ class DriveTreeLibraryFileSource(
 
     override suspend fun ensureSectionsIndexed(sections: List<LibrarySection>) {
         if (sections.isEmpty()) return
+        val account = _currentAccount.value ?: return
         val tree = driveRepository.driveTreeIndex
         if (tree.isClosed) return
 
@@ -172,6 +173,13 @@ class DriveTreeLibraryFileSource(
                     }
                 }
             }
+        }
+        // Publish immediately so callers (like runScanAndScrape) do not read a stale pre-debounce snapshot.
+        val snapshot = withContext(Dispatchers.Default) {
+            collectScopedIndexedFiles(driveRepository, sections)
+        }
+        if (_currentAccount.value == account) {
+            _files.value = snapshot
         }
         if (listedFolders > 0) {
             refreshNonce.value = refreshNonce.value + 1L
