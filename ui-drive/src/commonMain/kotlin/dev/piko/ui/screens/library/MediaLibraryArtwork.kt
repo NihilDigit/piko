@@ -18,7 +18,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,9 +38,15 @@ import dev.piko.ui.components.PosterSpoilerBlur
 import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
+import kotlinx.coroutines.delay
+
+private const val MAX_PRIMARY_RETRIES = 2
+private const val MAX_FALLBACK_RETRIES = 1
+private val RETRY_BACKOFF_MS = longArrayOf(1_500L, 3_500L)
 
 /**
  * 作品自适应封面：按 [LibraryArtworkSpec] 依次尝试主图与备用图，严格经 [SpoilerThumbnail] 渲染以遵循防窥模糊模式；
+ * 遇到代理限流或瞬时 5xx/超时时自动退避重试，避免单次瞬时失败永久锁死为占位卡；
  * 未刮削合集有缩略图时回退为 2x2 拼贴画，无图时渲染克制的 tonal 占位卡。
  */
 @Composable
@@ -55,6 +64,9 @@ fun LibraryPosterArtwork(
     val isEInk = LocalAppearance.current.isEInk
     var primaryFailed by remember(primaryUrl) { mutableStateOf(false) }
     var fallbackFailed by remember(fallbackUrl) { mutableStateOf(false) }
+    var primaryAttempt by remember(primaryUrl) { mutableIntStateOf(0) }
+    var fallbackAttempt by remember(fallbackUrl) { mutableIntStateOf(0) }
+    var retryPending by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
 
     val activeModel = when {
         primaryUrl != null && !primaryFailed -> primaryUrl
@@ -62,6 +74,24 @@ fun LibraryPosterArtwork(
         else -> null
     }
     val usingPrimary = activeModel != null && activeModel == primaryUrl && !primaryFailed
+    val activeAttempt = if (usingPrimary) primaryAttempt else fallbackAttempt
+    val activeStableId = when {
+        stableId == null -> null
+        usingPrimary -> stableId
+        else -> "$stableId:fallback"
+    }
+
+    LaunchedEffect(activeModel, activeAttempt, retryPending) {
+        if (!retryPending || activeModel == null) return@LaunchedEffect
+        val backoff = RETRY_BACKOFF_MS.getOrElse(activeAttempt) { RETRY_BACKOFF_MS.last() }
+        delay(backoff)
+        if (usingPrimary) {
+            primaryAttempt += 1
+        } else {
+            fallbackAttempt += 1
+        }
+        retryPending = false
+    }
 
     Box(
         modifier = modifier
@@ -74,18 +104,35 @@ fun LibraryPosterArtwork(
             ),
     ) {
         when {
-            activeModel != null -> {
-                SpoilerThumbnail(
-                    model = activeModel,
-                    isBlurred = isSpoilerBlurred,
-                    blur = PosterSpoilerBlur,
-                    showBlurIcon = true,
-                    onError = {
-                        if (usingPrimary) primaryFailed = true else fallbackFailed = true
-                    },
-                    stableId = stableId,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            activeModel != null && !retryPending -> {
+                key(activeModel, activeAttempt) {
+                    SpoilerThumbnail(
+                        model = activeModel,
+                        isBlurred = isSpoilerBlurred,
+                        blur = PosterSpoilerBlur,
+                        showBlurIcon = true,
+                        onError = {
+                            if (usingPrimary) {
+                                if (primaryAttempt < MAX_PRIMARY_RETRIES) {
+                                    retryPending = true
+                                } else {
+                                    primaryFailed = true
+                                }
+                            } else {
+                                if (fallbackAttempt < MAX_FALLBACK_RETRIES) {
+                                    retryPending = true
+                                } else {
+                                    fallbackFailed = true
+                                }
+                            }
+                        },
+                        stableId = activeStableId,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            activeModel != null && retryPending -> {
+                // Keep neutral tonal container during brief backoff instead of flashing fallback icon.
             }
             isUnscrapedCollection && collageThumbnails.isNotEmpty() -> {
                 CollectionCollageArtwork(
