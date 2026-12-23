@@ -109,5 +109,8 @@ fun createIosServices(
         cacheManager = cacheManager,
         syncCipher = PortableSyncCipher(),
         metaTube = MetaTubeService(preferences, cacheStore, appScope) { createIosAuxiliaryHttpClient() },
+        onlineSubtitles = dev.piko.shared.media.subtitle.OnlineSubtitleService(preferences = preferences) {
+            createIosAuxiliaryHttpClient()
+        },
     )
 }

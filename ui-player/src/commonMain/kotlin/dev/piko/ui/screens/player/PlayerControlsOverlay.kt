@@ -186,6 +186,7 @@ fun MobilePlayerControls(
     autoResolvedQuality: String? = null,
     scrubFrameCache: ScrubFrameCache? = null,
     originalSubtitleHints: List<OriginalSubtitleTrackInfo> = emptyList(),
+    externalSubtitleTextProvider: (() -> String?)? = null,
     aiSubtitleState: AiSubtitleUiState = AiSubtitleUiState(),
     onToggleAiSubtitles: ((Boolean) -> Unit)? = null,
     onSelectAiSubtitleLanguage: ((String) -> Unit)? = null,
@@ -1083,10 +1084,16 @@ fun MobilePlayerControls(
                 (previewSubtitleStyle ?: subtitleStyle).sanitize()
             }
             val activeAiCue = aiSubtitleState.activeCueText?.takeIf { aiSubtitleState.on && it.isNotBlank() }
-            var displayedAiCue by remember { mutableStateOf("") }
-            if (activeAiCue != null) displayedAiCue = activeAiCue
+            val activeExternalCue = externalSubtitleTextProvider?.invoke()?.takeIf { it.isNotBlank() }
+            val activeOverlayCue = when {
+                activeExternalCue != null && activeAiCue != null -> "$activeExternalCue\n$activeAiCue"
+                activeExternalCue != null -> activeExternalCue
+                else -> activeAiCue
+            }
+            var displayedOverlayCue by remember { mutableStateOf("") }
+            if (activeOverlayCue != null) displayedOverlayCue = activeOverlayCue
             val density = LocalDensity.current
-            var aiCueHeightPx by remember { mutableIntStateOf(0) }
+            var overlayCueHeightPx by remember { mutableIntStateOf(0) }
             val (videoTopPx, videoHeightPx) = remember(viewportSize, videoAspect, aspectRatio) {
                 val vw = viewportSize.width
                 val vh = viewportSize.height
@@ -1102,35 +1109,35 @@ fun MobilePlayerControls(
                     ((vh - fitHeight) / 2) to fitHeight
                 }
             }
-            val aiFontSp = with(density) {
+            val overlayFontSp = with(density) {
                 val fontPx = (effectiveSubtitleStyle.fontSize / 720f * videoHeightPx * 0.68f)
                     .coerceIn(13.dp.toPx(), 42.dp.toPx())
                 fontPx.toSp()
             }
-            val aiCueOffsetY = with(density) {
+            val overlayCueOffsetY = with(density) {
                 val vh = viewportSize.height.takeIf { it > 0 } ?: return@with 0
                 val videoBottomPx = videoTopPx + videoHeightPx
                 val marginPx = (if (videoHeightPx < vh) 8.dp else 20.dp).roundToPx()
                 val topBoundPx = (videoTopPx + marginPx).coerceAtLeast(24.dp.roundToPx())
                 val chromeBottomLimitPx = if (bottomBarVisible) vh - 88.dp.roundToPx() else vh - 24.dp.roundToPx()
                 val bottomBoundPx = minOf(videoBottomPx - marginPx, chromeBottomLimitPx)
-                val travelPx = (bottomBoundPx - topBoundPx - aiCueHeightPx).coerceAtLeast(0)
+                val travelPx = (bottomBoundPx - topBoundPx - overlayCueHeightPx).coerceAtLeast(0)
                 topBoundPx + (travelPx * (effectiveSubtitleStyle.position / 100f)).roundToInt()
             }
             AnimatedVisibility(
-                visible = activeAiCue != null,
+                visible = activeOverlayCue != null,
                 enter = fadeIn(motion.fastEffectsSpec()),
                 exit = fadeOut(motion.fastEffectsSpec()),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .offset { IntOffset(0, aiCueOffsetY) }
+                    .offset { IntOffset(0, overlayCueOffsetY) }
                     .padding(horizontal = 24.dp),
             ) {
                 SubtitleStyledText(
-                    text = displayedAiCue,
+                    text = displayedOverlayCue,
                     style = effectiveSubtitleStyle,
-                    fontSize = aiFontSp,
-                    modifier = Modifier.onSizeChanged { aiCueHeightPx = it.height },
+                    fontSize = overlayFontSp,
+                    modifier = Modifier.onSizeChanged { overlayCueHeightPx = it.height },
                 )
             }
 

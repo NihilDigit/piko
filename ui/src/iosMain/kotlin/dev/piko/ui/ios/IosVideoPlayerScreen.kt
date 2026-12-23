@@ -43,9 +43,11 @@ import dev.piko.ui.screens.player.ListenScreen
 import dev.piko.ui.screens.player.LocalPlayerLayoutPrefs
 import dev.piko.ui.screens.player.MobilePlayerControls
 import dev.piko.ui.screens.player.PlayerTheme
+import dev.piko.ui.screens.player.SubtitleCalibrationDialogsHost
 import dev.piko.ui.screens.player.playlistOf
 import dev.piko.ui.screens.player.rememberPlayerFileActions
 import dev.piko.ui.screens.player.rememberScrubFrameCache
+import dev.piko.ui.screens.player.rememberSubtitleCalibrationHostController
 import dev.piko.ui.screens.player.siblingMedia
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.flow.first
@@ -111,6 +113,17 @@ internal fun IosVideoPlayerScreen(
             onPersistAiSubtitleOnDemand = { preferences.setAiSubtitleOnDemand(it) },
             initialAiSubtitleSavedSeconds = snapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { preferences.addAiSubtitleSavedSeconds(it) },
+            calibrationStore = services.subtitleCalibrations,
+            driveSubtitleSaver = services.driveSubtitleSaver,
+            resolveVideoParentId = { vid ->
+                services.driveRepository.knownParentOf(vid)
+                    ?: services.driveRepository.knownFile(vid)?.parentId
+                    ?: services.driveRepository.locateFolder(vid).getOrNull()?.lastOrNull()?.id
+                    ?: services.driveRepository.getFileDetail(vid).getOrNull()?.parentId
+            },
+            isTargetFolderLocked = { account, folderId ->
+                folderId in services.receivingActivity.exclusiveRoots(account)
+            },
         ).also { stateRef = it }
     }
 
@@ -302,11 +315,26 @@ internal fun IosVideoPlayerScreen(
     var playerBusyMessage by remember { mutableStateOf<String?>(null) }
     ObserveMessages(state.messages, snackbarHostState)
 
+    val calibrationHost = rememberSubtitleCalibrationHostController(
+        state = state,
+        scope = scope,
+        snackbarHostState = snackbarHostState,
+        platform = platform,
+    )
+    val pickDriveSubtitle: (FileStat) -> Unit = remember(state) {
+        { file -> state.addDriveSubtitle(file.id, file.name) }
+    }
+    val mountOnlineSubtitle: (String, String, ByteArray, String?) -> Unit = remember(state) {
+        { forFileId, name, utf8Bytes, language -> state.addOnlineSubtitle(forFileId, name, utf8Bytes, language) }
+    }
+
     val leave: () -> Unit = {
-        pipController?.updatePolicy(autoEnterEnabled = false)
-        pipController?.exitPictureInPicture()
-        if (isFullscreen) exitFullscreen()
-        onBackClick()
+        calibrationHost.guardUnsavedOnlineBefore {
+            pipController?.updatePolicy(autoEnterEnabled = false)
+            pipController?.exitPictureInPicture()
+            if (isFullscreen) exitFullscreen()
+            onBackClick()
+        }
     }
 
     CompositionLocalProvider(LocalPlayerLayoutPrefs provides playerLayoutPrefs) {
@@ -419,9 +447,9 @@ internal fun IosVideoPlayerScreen(
                         currentFileId = state.fileId,
                         hasPrevious = state.previousEntry != null,
                         hasNext = state.nextEntry != null,
-                        onPrevious = state::playPrevious,
-                        onNext = state::playNext,
-                        onSelectEntry = state::playEntry,
+                        onPrevious = { calibrationHost.guardUnsavedOnlineBefore { state.playPrevious() } },
+                        onNext = { calibrationHost.guardUnsavedOnlineBefore { state.playNext() } },
+                        onSelectEntry = { entry -> calibrationHost.guardUnsavedOnlineBefore { state.playEntry(entry) } },
                         hideEpisodeThumbnails = spoilerBlur,
                         audioTracks = state.audioTracks,
                         selectedAudioTrackId = state.selectedAudioTrackId,
@@ -429,10 +457,16 @@ internal fun IosVideoPlayerScreen(
                         subtitleTracks = state.subtitleTracks,
                         selectedSubtitleTrackId = state.selectedSubtitleTrackId,
                         onSelectSubtitleTrack = state::selectSubtitleTrack,
+                        onPickDriveSubtitle = pickDriveSubtitle.takeIf { state.canAddSubtitle },
+                        subtitleDelayMillis = state.subtitleDelayMillis,
+                        onSubtitleDelayChange = if (state.supportsSubtitleDelay) state::setSubtitleDelay else null,
+                        videoGcid = state.currentGcid,
+                        onMountOnlineSubtitle = mountOnlineSubtitle.takeIf { state.canAddSubtitle && services.onlineSubtitles != null },
                         originalSubtitleHints = state.originalSubtitleHints,
+                        externalSubtitleTextProvider = { backend.activeExternalSubtitleText },
                         subtitleStyle = subtitleStyle,
                         supportsVideoSubtitleStyle = backend.supportsSubtitleStyle,
-                        onSubtitleStylePreview = { /* AI 字幕叠层实时响应 previewSubtitleStyle */ },
+                        onSubtitleStylePreview = { /* Compose 字幕叠层实时响应 previewSubtitleStyle */ },
                         onSubtitleStyleChange = { next: SubtitleStylePrefs ->
                             val sanitized = next.sanitize()
                             scope.launch { preferences.setSubtitleStylePrefs(sanitized) }
@@ -441,6 +475,25 @@ internal fun IosVideoPlayerScreen(
                         onToggleAiSubtitles = state::setAiSubtitlesEnabled,
                         onSelectAiSubtitleLanguage = state::selectAiSubtitleLanguage,
                         onToggleAiSubtitleOnDemand = state::setAiSubtitleOnDemand,
+                        calibrationSession = state.calibrationSession,
+                        saveActionKind = state.activeSubtitleSaveActionKind,
+                        isSavingSubtitle = state.isSavingSubtitleToDrive,
+                        onSaveOrExportSubtitle = calibrationHost::triggerSaveOrExport,
+                        onResetCalibration = state::resetSubtitleCalibration,
+                        calibrationCues = state.calibrationCues,
+                        isLoadingCalibrationCues = state.isLoadingCalibrationCues,
+                        availableReferenceSubtitles = state.availableReferenceSubtitles,
+                        subToSubState = state.subToSubAlignmentState,
+                        vadAlignmentState = state.vadAlignmentState,
+                        onLoadCalibrationCues = state::loadCalibrationCues,
+                        onAlignSubtitleToCue = state::alignSubtitleToCue,
+                        onAddSubtitleCalibrationAnchor = { state.addSubtitleCalibrationAnchor() },
+                        onRemoveSubtitleCalibrationAnchor = state::removeSubtitleCalibrationAnchor,
+                        onApplySubtitleRatePreset = state::applySubtitleRatePreset,
+                        onRunSubToSubAlignment = state::alignSubtitleWithReference,
+                        onRunVadAlignment = state::alignSubtitleWithVad,
+                        onCancelVadAlignment = state::cancelVadSubtitleAlignment,
+                        onApplyAlignmentCandidate = state::applySubtitleAlignmentCandidate,
                         brightness = brightness,
                         volume = volume,
                         seekStepSeconds = seekStepSeconds,
@@ -457,6 +510,7 @@ internal fun IosVideoPlayerScreen(
                             PikoSnackbarHost(hostState = snackbarHostState, busyMessage = playerBusyMessage)
                         },
                     )
+                    SubtitleCalibrationDialogsHost(controller = calibrationHost, state = state)
                 }
             }
         }

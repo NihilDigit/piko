@@ -22,12 +22,17 @@ import dev.piko.shared.media.player.PlaybackBackendEvent
 import dev.piko.shared.media.player.PlaybackFeedbackTracker
 import dev.piko.shared.media.player.PlaybackTarget
 import dev.piko.shared.media.player.PlayerAspectRatio
+import dev.piko.shared.media.subtitle.ExternalSubtitleOverlayParser
+import dev.piko.shared.media.subtitle.ExternalSubtitleTimeline
 import io.github.nihildigit.pikpak.PlaybackBufferSnapshot
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -182,10 +187,37 @@ internal class IosPlaybackBackend(
         private set
 
     override val supportsRotation: Boolean get() = !usingVlc
+    override val canAddSubtitle: Boolean get() = true
+    override val supportsSubtitleDelay: Boolean get() = true
+    override val supportsSubtitleStyle: Boolean get() = true
+
     private var currentRotationDegrees by mutableIntStateOf(0)
     val rotationDegrees: Int get() = currentRotationDegrees
 
     private var audioOnlyMode by mutableStateOf(false)
+
+    private var subtitleDelayMillis by mutableLongStateOf(0L)
+    private var embeddedSubtitleTracks: List<MediaTrack> = emptyList()
+    private var nextExternalSubtitleSeq = 1
+    private val externalSubtitles = ArrayList<MountedExternalSubtitle>()
+    private val externalSubtitleJobs = HashMap<String, Job>()
+    private var externalSubtitleTimelineVersion by mutableIntStateOf(0)
+
+    private class MountedExternalSubtitle(
+        val id: String,
+        val subtitle: ExternalSubtitle,
+        var timeline: ExternalSubtitleTimeline = ExternalSubtitleTimeline.EMPTY,
+    )
+
+    /** 当前选中外挂文本字幕在当前播放时刻的渲染文本（含时间偏移），供 Compose 字幕叠层展示。 */
+    val activeExternalSubtitleText: String?
+        get() {
+            @Suppress("UNUSED_VARIABLE")
+            val rev = externalSubtitleTimelineVersion
+            val selectedId = selectedSubtitleTrackId ?: return null
+            val entry = externalSubtitles.firstOrNull { it.id == selectedId } ?: return null
+            return entry.timeline.activeTextAt(positionMillis, subtitleDelayMillis)
+        }
 
     private var audioSelectionGroup: AVMediaSelectionGroup? = null
     private var subtitleSelectionGroup: AVMediaSelectionGroup? = null
@@ -270,6 +302,14 @@ internal class IosPlaybackBackend(
             isBuffering = true
             pendingStartMillis = startMillis.coerceAtLeast(0L)
             positionMillis = pendingStartMillis
+            if (subtitles.isNotEmpty()) {
+                var firstExtId: String? = null
+                for (sub in subtitles) {
+                    val id = mountExternalSubtitleLocked(sub, next)
+                    if (firstExtId == null) firstExtId = id
+                }
+                selectedSubtitleTrackId = firstExtId
+            }
             next
         }
         if (ticket < 0L) return
@@ -462,8 +502,11 @@ internal class IosPlaybackBackend(
             }
             .orEmpty()
         subtitleOptionsById = nextSubMap
-        subtitleTracks = nextSubList
-        selectedSubtitleTrackId = nextSubMap.entries.firstOrNull { it.value == selectedSub }?.key
+        embeddedSubtitleTracks = nextSubList
+        rebuildSubtitleTracksLocked()
+        if (!isExternalSubtitleId(selectedSubtitleTrackId)) {
+            selectedSubtitleTrackId = nextSubMap.entries.firstOrNull { it.value == selectedSub }?.key
+        }
     }
 
     override fun selectAudioTrack(id: String) {
@@ -481,19 +524,134 @@ internal class IosPlaybackBackend(
     override fun selectSubtitleTrack(id: String?) {
         onMain {
             if (released) return@onMain
-            vlc?.let { engine -> engine.selectSubtitle(id?.toIntOrNull() ?: -1); return@onMain }
-            val item = currentItem ?: return@onMain
-            val group = subtitleSelectionGroup ?: return@onMain
-            if (id == null) {
-                item.selectMediaOption(null, inMediaSelectionGroup = group)
-                selectedSubtitleTrackId = null
-            } else {
-                val option = subtitleOptionsById[id] ?: return@onMain
-                item.selectMediaOption(option, inMediaSelectionGroup = group)
-                selectedSubtitleTrackId = id
+            selectSubtitleTrackLocked(id)
+        }
+    }
+
+    override fun addSubtitle(subtitle: ExternalSubtitle) {
+        onMain {
+            if (released) return@onMain
+            val id = mountExternalSubtitleLocked(subtitle, openTicket)
+            selectSubtitleTrackLocked(id)
+        }
+    }
+
+    override fun removeSubtitle(id: String) {
+        onMain {
+            if (released) return@onMain
+            externalSubtitleJobs.remove(id)?.cancel()
+            val removed = externalSubtitles.removeAll { it.id == id }
+            if (removed) {
+                if (selectedSubtitleTrackId == id) {
+                    selectedSubtitleTrackId = null
+                }
+                rebuildSubtitleTracksLocked()
+                externalSubtitleTimelineVersion++
             }
         }
     }
+
+    override fun setSubtitleDelay(delayMillis: Long) {
+        onMain {
+            if (released) return@onMain
+            subtitleDelayMillis = delayMillis
+        }
+    }
+
+    private fun isExternalSubtitleId(id: String?): Boolean =
+        id != null && externalSubtitles.any { it.id == id }
+
+    private fun rebuildSubtitleTracksLocked() {
+        subtitleTracks = embeddedSubtitleTracks + externalSubtitles.map { entry ->
+            MediaTrack(
+                id = entry.id,
+                title = entry.subtitle.title,
+                language = entry.subtitle.language,
+                isExternal = true,
+            )
+        }
+    }
+
+    private fun selectSubtitleTrackLocked(id: String?) {
+        if (id == null) {
+            deselectNativeSubtitleLocked()
+            selectedSubtitleTrackId = null
+            return
+        }
+        if (isExternalSubtitleId(id)) {
+            deselectNativeSubtitleLocked()
+            selectedSubtitleTrackId = id
+            return
+        }
+        vlc?.let { engine ->
+            engine.selectSubtitle(id.toIntOrNull() ?: -1)
+            selectedSubtitleTrackId = id
+            return
+        }
+        val item = currentItem ?: return
+        val group = subtitleSelectionGroup ?: return
+        val option = subtitleOptionsById[id] ?: return
+        item.selectMediaOption(option, inMediaSelectionGroup = group)
+        selectedSubtitleTrackId = id
+    }
+
+    private fun deselectNativeSubtitleLocked() {
+        vlc?.selectSubtitle(-1)
+        val item = currentItem ?: return
+        val group = subtitleSelectionGroup ?: return
+        item.selectMediaOption(null, inMediaSelectionGroup = group)
+    }
+
+    private fun mountExternalSubtitleLocked(subtitle: ExternalSubtitle, ticket: Long): String {
+        val id = "ext_${nextExternalSubtitleSeq++}"
+        val entry = MountedExternalSubtitle(id = id, subtitle = subtitle)
+        externalSubtitles.add(entry)
+        rebuildSubtitleTracksLocked()
+        externalSubtitleJobs[id] = scope.launch(Dispatchers.IO) {
+            val bytes = loadExternalSubtitleBytes(subtitle.url)
+            val timeline = if (bytes != null) {
+                runCatching { ExternalSubtitleOverlayParser.parse(bytes, subtitle.title) }
+                    .getOrDefault(ExternalSubtitleTimeline.EMPTY)
+            } else {
+                ExternalSubtitleTimeline.EMPTY
+            }
+            onMain {
+                if (released || ticket != openTicket) return@onMain
+                if (externalSubtitles.any { it.id == id }) {
+                    entry.timeline = timeline
+                    externalSubtitleTimelineVersion++
+                }
+                externalSubtitleJobs.remove(id)
+            }
+        }
+        return id
+    }
+
+    private fun loadExternalSubtitleBytes(source: String): ByteArray? = runCatching {
+        val trimmed = source.trim()
+        if (trimmed.isEmpty()) return null
+        val nsData = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            val url = NSURL.URLWithString(trimmed) ?: return null
+            platform.Foundation.NSData.dataWithContentsOfURL(url)
+        } else {
+            val localPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
+                NSURL.URLWithString(trimmed)?.path ?: trimmed.removePrefix("file://")
+            } else {
+                trimmed
+            }
+            platform.Foundation.NSData.dataWithContentsOfFile(localPath)
+        } ?: return null
+        val length = nsData.length.toInt()
+        if (length <= 0) return ByteArray(0)
+        val out = ByteArray(length)
+        val ptr = nsData.bytes ?: return null
+        out.usePinned { pinned ->
+            platform.posix.memcpy(pinned.addressOf(0), ptr, nsData.length)
+        }
+        out
+    }.onFailure { err ->
+        PikoLog.w(TAG, "Failed to load external subtitle bytes for iOS overlay", err)
+    }.getOrNull()
 
     private fun registerItemObservers(item: AVPlayerItem, ticket: Long) {
         val center = NSNotificationCenter.defaultCenter
@@ -548,6 +706,12 @@ internal class IosPlaybackBackend(
         wrappedUrl?.close()
         wrappedUrl = null
         audioTracks = emptyList()
+        embeddedSubtitleTracks = emptyList()
+        externalSubtitleJobs.values.forEach { it.cancel() }
+        externalSubtitleJobs.clear()
+        externalSubtitles.clear()
+        subtitleDelayMillis = 0L
+        externalSubtitleTimelineVersion++
         subtitleTracks = emptyList()
         selectedAudioTrackId = null
         selectedSubtitleTrackId = null
@@ -625,9 +789,12 @@ internal class IosPlaybackBackend(
                     updateEffectiveVideoAspect()
                 }
                 audioTracks = engine.audioTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
-                subtitleTracks = engine.subtitleTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
+                embeddedSubtitleTracks = engine.subtitleTracks.map { MediaTrack(it.id.toString(), it.title.ifBlank { null }, null) }
+                rebuildSubtitleTracksLocked()
                 selectedAudioTrackId = engine.selectedAudio.takeIf { it >= 0 }?.toString()
-                selectedSubtitleTrackId = engine.selectedSubtitle.takeIf { it >= 0 }?.toString()
+                if (!isExternalSubtitleId(selectedSubtitleTrackId)) {
+                    selectedSubtitleTrackId = engine.selectedSubtitle.takeIf { it >= 0 }?.toString()
+                }
                 isPlaying = desiredPlaying && state != "paused"
                 isBuffering = !readyEmitted || isSeeking || (desiredPlaying && state == "opening")
                 if (vlcDeadline == null) {
@@ -930,6 +1097,12 @@ internal class IosPlaybackBackend(
         rawVideoAspect = null
         videoAspect = null
         audioTracks = emptyList()
+        embeddedSubtitleTracks = emptyList()
+        externalSubtitleJobs.values.forEach { it.cancel() }
+        externalSubtitleJobs.clear()
+        externalSubtitles.clear()
+        subtitleDelayMillis = 0L
+        externalSubtitleTimelineVersion++
         subtitleTracks = emptyList()
         selectedAudioTrackId = null
         selectedSubtitleTrackId = null
