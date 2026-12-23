@@ -12,6 +12,8 @@ data class MetadataQuery(
     val code: String? = null,
     val externalId: String? = null,
     val language: String = "zh-CN",
+    val seasonNumber: Int? = null,
+    val isEpisodic: Boolean = false,
 )
 
 /** Lightweight search hit returned by [MetadataProvider.search]. */
@@ -22,9 +24,11 @@ data class MetadataCandidate(
     val externalId: String,
     val title: String,
     val originalTitle: String? = null,
+    val aliases: List<String> = emptyList(),
     val releaseDate: String? = null,
     val posterUrl: String? = null,
     val kind: WorkKind = WorkKind.OTHER,
+    val isMovieOrTheatrical: Boolean = false,
     val score: Float = 0f,
 )
 

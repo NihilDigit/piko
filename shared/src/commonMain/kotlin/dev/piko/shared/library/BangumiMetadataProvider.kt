@@ -75,38 +75,32 @@ class BangumiMetadataProvider(
             WorkKind.ANIME -> listOf(SUBJECT_TYPE_ANIME)
             else -> listOf(SUBJECT_TYPE_ANIME, SUBJECT_TYPE_REAL)
         }
-        val payload = requestJson.encodeToString(
-            BgmSearchRequest.serializer(),
-            BgmSearchRequest(
-                keyword = keyword,
-                filter = BgmSearchFilter(type = subjectTypes),
-            ),
-        )
 
-        val primary = post("/v0/search/subjects", payload) { body ->
-            val response = json.decodeFromString(BgmSearchResponse.serializer(), body)
-            response.data.mapNotNull { item ->
-                if (item.id <= 0L) return@mapNotNull null
-                val displayTitle = item.nameCn.trim().ifEmpty { item.name.trim() }
-                if (displayTitle.isEmpty()) return@mapNotNull null
-                val originalTitle = item.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
-                val resolvedScore = if (item.score > 0.0) item.score else item.rating?.score ?: 0.0
-                MetadataCandidate(
-                    canonicalKey = "bgm:${item.id}",
-                    providerId = PROVIDER_ID,
-                    externalId = item.id.toString(),
-                    title = displayTitle,
-                    originalTitle = originalTitle,
-                    releaseDate = item.date?.trim()?.ifEmpty { null },
-                    posterUrl = item.images?.bestPoster(),
-                    kind = if (item.type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
-                    score = resolvedScore.toFloat(),
-                )
+        // For season-specific queries (Season >= 2) where the keyword does not already encode a season,
+        // query with "Season N" first and merge with base keyword results so Bangumi returns the target season entry.
+        val seasonNum = query.seasonNumber
+        val keywords = buildList {
+            if (seasonNum != null && seasonNum > 1 && !SEASON_IN_TEXT_REGEX.containsMatchIn(keyword)) {
+                add("$keyword Season $seasonNum")
+            }
+            add(keyword)
+        }
+
+        val merged = LinkedHashMap<String, MetadataCandidate>()
+        var lastFailure: Result<List<MetadataCandidate>>? = null
+        for (kw in keywords) {
+            val res = searchV0(kw, subjectTypes)
+            if (res.isSuccess) {
+                for (cand in res.getOrNull().orEmpty()) {
+                    merged.putIfAbsent(cand.canonicalKey, cand)
+                }
+            } else if (lastFailure == null) {
+                lastFailure = res
             }
         }
 
-        if (primary.isSuccess && !primary.getOrNull().isNullOrEmpty()) {
-            return primary
+        if (merged.isNotEmpty()) {
+            return Result.success(merged.values.toList())
         }
 
         // Fallback to legacy GET /search/subject/{keyword} when v0 POST fails or returns empty.
@@ -114,7 +108,52 @@ class BangumiMetadataProvider(
         if (legacy.isSuccess && !legacy.getOrNull().isNullOrEmpty()) {
             return legacy
         }
-        return if (primary.isFailure) primary else Result.success(emptyList())
+        return lastFailure ?: Result.success(emptyList())
+    }
+
+    private suspend fun searchV0(
+        keyword: String,
+        subjectTypes: List<Int>,
+    ): Result<List<MetadataCandidate>> {
+        val payload = requestJson.encodeToString(
+            BgmSearchRequest.serializer(),
+            BgmSearchRequest(
+                keyword = keyword,
+                filter = BgmSearchFilter(type = subjectTypes),
+            ),
+        )
+        return post("/v0/search/subjects", payload) { body ->
+            val response = json.decodeFromString(BgmSearchResponse.serializer(), body)
+            response.data.mapNotNull { item ->
+                if (item.id <= 0L) return@mapNotNull null
+                val displayTitle = item.nameCn.trim().ifEmpty { item.name.trim() }
+                if (displayTitle.isEmpty()) return@mapNotNull null
+                val originalTitle = item.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
+                val resolvedScore = if (item.score > 0.0) item.score else item.rating?.score ?: 0.0
+                val aliases = extractInfoboxValues(item.infobox, ALIAS_INFOBOX_KEYS)
+                    .filter { it != displayTitle && it != originalTitle }
+                val platform = item.platform.trim()
+                val isMovie = platform in MOVIE_PLATFORMS
+                val resolvedKind = when {
+                    item.type == SUBJECT_TYPE_REAL && isMovie -> WorkKind.MOVIE
+                    item.type == SUBJECT_TYPE_REAL -> WorkKind.TV
+                    else -> WorkKind.ANIME
+                }
+                MetadataCandidate(
+                    canonicalKey = "bgm:${item.id}",
+                    providerId = PROVIDER_ID,
+                    externalId = item.id.toString(),
+                    title = displayTitle,
+                    originalTitle = originalTitle,
+                    aliases = aliases,
+                    releaseDate = item.date?.trim()?.ifEmpty { null },
+                    posterUrl = item.images?.bestPoster(),
+                    kind = resolvedKind,
+                    isMovieOrTheatrical = isMovie,
+                    score = resolvedScore.toFloat(),
+                )
+            }
+        }
     }
 
     private suspend fun searchLegacy(
@@ -182,6 +221,12 @@ class BangumiMetadataProvider(
         val canonicalKey = "bgm:${subject.id}"
         val now = clockMillis()
 
+        val displayTitle = subject.nameCn.trim().ifEmpty { subject.name.trim() }
+        val originalTitle = subject.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
+        val subjectSeasonNumber = MetadataTitleMatcher.extractSeasonNumber(displayTitle)
+            ?: originalTitle?.let { MetadataTitleMatcher.extractSeasonNumber(it) }
+            ?: 1
+
         // Episodes endpoint is best-effort; if it fails we still return the subject metadata.
         val units = get(
             path = "/v0/episodes",
@@ -195,9 +240,9 @@ class BangumiMetadataProvider(
             eps.data.map { ep ->
                 val epNum = ep.ep?.toInt() ?: ep.sort.toInt()
                 WorkUnit(
-                    unitKey = WorkUnit.canonicalUnitKey(seasonNumber = 1, episodeNumber = epNum),
+                    unitKey = WorkUnit.canonicalUnitKey(seasonNumber = subjectSeasonNumber, episodeNumber = epNum),
                     workKey = canonicalKey,
-                    seasonNumber = 1,
+                    seasonNumber = subjectSeasonNumber,
                     episodeNumber = epNum,
                     title = ep.nameCn.trim().ifEmpty { ep.name.trim() }.ifEmpty { null },
                     overview = ep.desc.trim().ifEmpty { null },
@@ -206,11 +251,15 @@ class BangumiMetadataProvider(
             }
         }.getOrDefault(emptyList())
 
-        val displayTitle = subject.nameCn.trim().ifEmpty { subject.name.trim() }
-        val originalTitle = subject.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
         val studio = extractInfoboxValues(subject.infobox, setOf("动画制作", "制作", "制作会社", "Studio")).firstOrNull()
         val actors = extractInfoboxValues(subject.infobox, setOf("主演", "配音", "声优", "Cast"))
         val tags = subject.tags.map { it.name.trim() }.filter(String::isNotEmpty).distinct().take(MAX_TAGS)
+        val isMovie = subject.platform.trim() in MOVIE_PLATFORMS
+        val resolvedKind = when {
+            subject.type == SUBJECT_TYPE_REAL && isMovie -> WorkKind.MOVIE
+            subject.type == SUBJECT_TYPE_REAL -> WorkKind.TV
+            else -> WorkKind.ANIME
+        }
 
         val metadata = WorkMetadata(
             canonicalKey = canonicalKey,
@@ -224,7 +273,7 @@ class BangumiMetadataProvider(
             tags = tags,
             studio = studio,
             series = subject.series.takeIf { it }?.let { displayTitle },
-            kind = if (subject.type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
+            kind = resolvedKind,
             providerId = PROVIDER_ID,
             updatedAt = now,
         )
@@ -320,6 +369,9 @@ class BangumiMetadataProvider(
         private const val SUBJECT_TYPE_ANIME = 2
         private const val SUBJECT_TYPE_REAL = 6
         private const val MAX_TAGS = 12
+        private val ALIAS_INFOBOX_KEYS = setOf("别名", "中文名", "英文名")
+        private val MOVIE_PLATFORMS = setOf("剧场版", "电影", "劇場版", "電影")
+        private val SEASON_IN_TEXT_REGEX = Regex("""(?i)(?:season\s*[0-9]+|第\s*[0-9一二三四五六七八九十]+\s*季|\b(?:II|III|IV|V|VI)\b)""")
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
         private val requestJson = Json { encodeDefaults = true }
 
@@ -359,12 +411,14 @@ private data class BgmRating(
 private data class BgmSearchItem(
     val id: Long = 0L,
     val type: Int = 2,
+    val platform: String = "",
     val name: String = "",
     @SerialName("name_cn") val nameCn: String = "",
     val date: String? = null,
     val score: Double = 0.0,
     val rating: BgmRating? = null,
     val images: BgmImages? = null,
+    val infobox: List<BgmInfoboxItem> = emptyList(),
 )
 
 @Serializable
@@ -401,6 +455,7 @@ private data class BgmInfoboxItem(
 private data class BgmSubjectDetail(
     val id: Long = 0L,
     val type: Int = 2,
+    val platform: String = "",
     val name: String = "",
     @SerialName("name_cn") val nameCn: String = "",
     val summary: String = "",
