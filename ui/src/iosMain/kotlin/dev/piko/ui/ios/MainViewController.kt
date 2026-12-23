@@ -3,6 +3,8 @@
 package dev.piko.ui.ios
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.piko.ui.LocalNativeHomeNavigation
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -160,12 +162,17 @@ private fun IosRoot(
     LaunchedEffect(interfaceStyle) {
         IosHostBridge.setUserInterfaceStyle(interfaceStyle)
     }
-    PikoApp(
-        services = services,
-        platform = platform,
-        appearance = appearance,
-        videoPlayer = videoPlayer,
-    )
+    CompositionLocalProvider(
+        LocalNativeHomeNavigation provides IosHomeBridge.activeRenderer,
+        dev.piko.ui.screens.settings.LocalGlassPreferences provides IosHomeBridge.preferences,
+    ) {
+        PikoApp(
+            services = services,
+            platform = platform,
+            appearance = appearance,
+            videoPlayer = videoPlayer,
+        )
+    }
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"
