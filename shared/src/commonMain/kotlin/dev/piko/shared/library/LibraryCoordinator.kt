@@ -316,13 +316,15 @@ data class ConfiguredMetadataProviders(
     val metaTube: MetadataProvider? = null,
     val tmdb: MetadataProvider? = null,
     val bangumi: MetadataProvider? = null,
+    val tvMaze: MetadataProvider? = null,
 ) {
-    fun all(): List<MetadataProvider> = listOfNotNull(metaTube, tmdb, bangumi)
+    fun all(): List<MetadataProvider> = listOfNotNull(metaTube, tmdb, bangumi, tvMaze)
 
     fun byId(providerId: String): MetadataProvider? = when (providerId.lowercase()) {
         MetaTubeMetadataProvider.PROVIDER_ID -> metaTube
         TmdbMetadataProvider.PROVIDER_ID -> tmdb
         BangumiMetadataProvider.PROVIDER_ID -> bangumi
+        TvMazeMetadataProvider.PROVIDER_ID -> tvMaze
         else -> all().firstOrNull { it.providerId.equals(providerId, ignoreCase = true) }
     }
 }
@@ -446,6 +448,7 @@ class LibraryCoordinator(
                             unitsByWorkKey = snapshot.unitsByWorkKey,
                             bindings = snapshot.bindings,
                             aliases = snapshot.aliases,
+                            sectionRootFolderIds = snapshot.sections.mapTo(HashSet()) { it.folderId },
                         )
                     }
                 }
@@ -607,12 +610,14 @@ class LibraryCoordinator(
 
         val targets: List<MetadataProvider> = when (kind) {
             WorkKind.AV -> listOfNotNull(providers.metaTube)
-            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb)
-            WorkKind.MOVIE, WorkKind.TV -> listOfNotNull(providers.tmdb, providers.bangumi)
+            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb, providers.tvMaze)
+            WorkKind.MOVIE -> listOfNotNull(providers.tmdb, providers.bangumi)
+            WorkKind.TV -> listOfNotNull(providers.tmdb, providers.tvMaze, providers.bangumi)
             else -> buildList {
                 if (parsedClue.avCode != null) providers.metaTube?.let(::add)
                 providers.tmdb?.let(::add)
                 providers.bangumi?.let(::add)
+                providers.tvMaze?.let(::add)
                 if (parsedClue.avCode == null) providers.metaTube?.let(::add)
             }.distinctBy { it.providerId }
         }
@@ -764,22 +769,36 @@ class LibraryCoordinator(
             val identityKey: String,
         )
 
+        val sectionRootFolderIds = snapshot.sections.mapTo(HashSet()) { it.folderId }
+        val auxStaleIdentities = HashSet<String>()
         val groupedTargets = LinkedHashMap<String, MutableList<FileWithClue>>()
         for (file in files) {
             if (file.isFolder || !file.isVideo) continue
             val sectionKind = file.sectionKind ?: LibrarySectionKind.AUTO
             if (sectionKind == LibrarySectionKind.COLLECTION) continue
-            if (isInsideAuxiliaryFolder(file.parentId, foldersById)) continue
 
             val normalizedGcid = file.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
             val gcidUsable = normalizedGcid != null &&
                 normalizedGcid !in blacklistedGcids &&
                 file.sizeBytes >= GcidGuard.DEFAULT_MIN_FILE_SIZE_BYTES
             val identityKey = if (gcidUsable) "gcid:$normalizedGcid" else "file:${file.fileId}"
+
+            if (isInsideAuxiliaryFolder(file.parentId, foldersById)) {
+                if (identityKey in staleAutoIdentities) {
+                    auxStaleIdentities.add(identityKey)
+                }
+                continue
+            }
+
             if (identityKey in manualIdentities || identityKey in upToDateAutoIdentities) continue
 
-            val parentFolder = foldersById[file.parentId]
-            val grandParentFolder = parentFolder?.let { foldersById[it.parentId] }
+            // Loose files sitting directly inside a section root (e.g. /Dramas/Show - 01.mkv) must NOT
+            // inherit the section folder name ("Dramas") as their parent work title.
+            val isLooseInSectionRoot = file.parentId in sectionRootFolderIds
+            val parentFolder = if (isLooseInSectionRoot) null else foldersById[file.parentId]
+            val grandParentFolder = parentFolder
+                ?.takeUnless { it.parentId in sectionRootFolderIds }
+                ?.let { foldersById[it.parentId] }
             val clue = LibraryClueExtractor.extract(
                 file = file,
                 parentFolderName = parentFolder?.name,
@@ -791,8 +810,13 @@ class LibraryCoordinator(
             )
         }
 
+        if (auxStaleIdentities.isNotEmpty()) {
+            store.pruneStaleAutoBindings(auxStaleIdentities, LibraryClueExtractor.EXTRACTOR_VERSION)
+        }
+
         val workBatches = groupedTargets.values.take(limit)
         if (workBatches.isEmpty()) {
+            if (auxStaleIdentities.isNotEmpty()) store.flush()
             _lastScanSummary.value = LibraryScanSummary()
             return
         }
@@ -809,16 +833,53 @@ class LibraryCoordinator(
         var lastError: String? = null
         _scanProgress.value = 0 to total
 
+        suspend fun persistBatchMatch(
+            targetBatch: List<FileWithClue>,
+            fetched: MetadataFetchResult,
+        ) {
+            val batchStaleIds = targetBatch.mapNotNullTo(HashSet()) { item ->
+                item.identityKey.takeIf { it in staleAutoIdentities }
+            }
+            if (batchStaleIds.isNotEmpty()) {
+                store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
+            }
+            val bindings = targetBatch.map { (file, clue, _, _) ->
+                WorkBinding(
+                    gcid = file.gcid,
+                    fallbackFileId = file.fileId,
+                    workKey = fetched.metadata.canonicalKey,
+                    unitKey = clue.unitKey,
+                    partIndex = clue.partIndex,
+                    role = clue.role,
+                    versionAttrs = clue.versionAttrs,
+                    source = BindingSource.AUTO,
+                    confidence = clue.confidence,
+                    extractorVersion = LibraryClueExtractor.EXTRACTOR_VERSION,
+                )
+            }
+            store.upsertWork(
+                metadata = fetched.metadata,
+                units = fetched.units,
+                bindings = bindings,
+                aliases = fetched.aliases,
+                fileSizesByFileId = fileSizesByFileId,
+                blacklistedGcids = blacklistedGcids,
+            )
+        }
+
         coroutineScope {
             workBatches.map { batch ->
                 async {
                     semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
                         val representative = batch.firstOrNull { it.clue.role == BindingRole.MAIN } ?: batch.first()
+                        val distinctSeasons = batch.mapNotNull { it.clue.seasonNumber }.distinct()
+                        val isMultiSeasonBatch = distinctSeasons.size > 1
                         val (orderedProviders, effectiveKind) = resolveProvidersForSection(
                             sectionKind = representative.sectionKind,
                             clue = representative.clue,
                             providers = providers,
+                            isMultiSeasonBatch = isMultiSeasonBatch,
                         )
                         if (orderedProviders.isEmpty()) {
                             progressLock.withLock {
@@ -829,56 +890,88 @@ class LibraryCoordinator(
                             return@withPermit
                         }
 
-                        val batchStaleIds = batch.mapNotNullTo(HashSet()) { item ->
-                            item.identityKey.takeIf { it in staleAutoIdentities }
-                        }
-                        val attempt = scrapeOneWork(representative.clue, effectiveKind, orderedProviders)
-                        val fetched = attempt.result
-                        if (fetched != null && fetched.metadata.title.isNotBlank()) {
-                            if (batchStaleIds.isNotEmpty()) {
-                                store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
-                            }
-                            val bindings = batch.map { (file, clue, _, _) ->
-                                WorkBinding(
-                                    gcid = file.gcid,
-                                    fallbackFileId = file.fileId,
-                                    workKey = fetched.metadata.canonicalKey,
-                                    unitKey = clue.unitKey,
-                                    partIndex = clue.partIndex,
-                                    role = clue.role,
-                                    versionAttrs = clue.versionAttrs,
-                                    source = BindingSource.AUTO,
-                                    confidence = clue.confidence,
-                                    extractorVersion = LibraryClueExtractor.EXTRACTOR_VERSION,
+                        // Multi-season batches (e.g. Silicon Valley S01..S06 or Yuru Camp S1 + S2):
+                        // 1. Try series-level providers (TMDB, TVMaze) on the whole batch first so all seasons
+                        //    bind cleanly to one series work with proper SxxEyy units.
+                        // 2. For season-split providers (Bangumi), split by seasonNumber so S02..S06 are NEVER
+                        //    attached to Season 1 (e.g. "硅谷 第一季 共 53 集").
+                        val seriesProviders = orderedProviders.filter { it.providerId != BangumiMetadataProvider.PROVIDER_ID }
+                        val seasonSplitProviders = orderedProviders.filter { it.providerId == BangumiMetadataProvider.PROVIDER_ID }
+
+                        var matchedAny = false
+                        var batchError: String? = null
+
+                        if (isMultiSeasonBatch && seasonSplitProviders.isNotEmpty()) {
+                            if (seriesProviders.isNotEmpty()) {
+                                val seriesAttempt = scrapeOneWork(
+                                    clue = representative.clue.copy(seasonNumber = null),
+                                    effectiveKind = effectiveKind,
+                                    orderedProviders = seriesProviders,
+                                    isEpisodic = true,
                                 )
+                                if (seriesAttempt.error != null) batchError = seriesAttempt.error
+                                val seriesFetched = seriesAttempt.result
+                                if (seriesFetched != null && seriesFetched.metadata.title.isNotBlank()) {
+                                    persistBatchMatch(batch, seriesFetched)
+                                    matchedAny = true
+                                }
                             }
-                            store.upsertWork(
-                                metadata = fetched.metadata,
-                                units = fetched.units,
-                                bindings = bindings,
-                                aliases = fetched.aliases,
-                                fileSizesByFileId = fileSizesByFileId,
-                                blacklistedGcids = blacklistedGcids,
-                            )
-                            progressLock.withLock {
-                                scannedWorks++
-                                matchedWorks++
-                                done++
-                                _scanProgress.value = done to total
+                            if (!matchedAny) {
+                                val bySeason = batch.groupBy { it.clue.seasonNumber ?: 1 }
+                                for ((seasonNum, seasonFiles) in bySeason) {
+                                    val seasonRep = seasonFiles.firstOrNull { it.clue.role == BindingRole.MAIN } ?: seasonFiles.first()
+                                    val seasonAttempt = scrapeOneWork(
+                                        clue = seasonRep.clue.copy(seasonNumber = seasonNum),
+                                        effectiveKind = effectiveKind,
+                                        orderedProviders = seasonSplitProviders,
+                                        isEpisodic = true,
+                                    )
+                                    if (seasonAttempt.error != null) batchError = seasonAttempt.error
+                                    val seasonFetched = seasonAttempt.result
+                                    if (seasonFetched != null && seasonFetched.metadata.title.isNotBlank()) {
+                                        persistBatchMatch(seasonFiles, seasonFetched)
+                                        matchedAny = true
+                                    } else if (seasonAttempt.error == null) {
+                                        val staleIds = seasonFiles.mapNotNullTo(HashSet()) { it.identityKey.takeIf { id -> id in staleAutoIdentities } }
+                                        if (staleIds.isNotEmpty()) {
+                                            store.pruneStaleAutoBindings(staleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
+                                        }
+                                    }
+                                }
                             }
                         } else {
-                            if (attempt.error == null && batchStaleIds.isNotEmpty()) {
-                                store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
-                            }
-                            progressLock.withLock {
-                                scannedWorks++
-                                if (attempt.error != null) {
-                                    failedWorks++
-                                    lastError = attempt.error
+                            val isEpisodic = batch.any { it.clue.episodeNumber != null || it.clue.seasonNumber != null } || batch.size > 1
+                            val attempt = scrapeOneWork(
+                                clue = representative.clue,
+                                effectiveKind = effectiveKind,
+                                orderedProviders = orderedProviders,
+                                isEpisodic = isEpisodic,
+                            )
+                            batchError = attempt.error
+                            val fetched = attempt.result
+                            if (fetched != null && fetched.metadata.title.isNotBlank()) {
+                                persistBatchMatch(batch, fetched)
+                                matchedAny = true
+                            } else if (attempt.error == null) {
+                                val batchStaleIds = batch.mapNotNullTo(HashSet()) { item ->
+                                    item.identityKey.takeIf { it in staleAutoIdentities }
                                 }
-                                done++
-                                _scanProgress.value = done to total
+                                if (batchStaleIds.isNotEmpty()) {
+                                    store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
+                                }
                             }
+                        }
+
+                        progressLock.withLock {
+                            scannedWorks++
+                            if (matchedAny) {
+                                matchedWorks++
+                            } else if (batchError != null) {
+                                failedWorks++
+                                lastError = batchError
+                            }
+                            done++
+                            _scanProgress.value = done to total
                         }
                         if (requestDelayMillis > 0L) {
                             delay(requestDelayMillis)
@@ -906,22 +999,42 @@ class LibraryCoordinator(
         sectionKind: LibrarySectionKind,
         clue: ExtractedMediaClue,
         providers: ConfiguredMetadataProviders,
-    ): Pair<List<MetadataProvider>, WorkKind?> = when (sectionKind) {
-        LibrarySectionKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to WorkKind.ANIME
-        LibrarySectionKind.MOVIE_TV -> {
-            val movieOrTv = clue.kindHint.takeIf { it == WorkKind.MOVIE || it == WorkKind.TV }
-            listOfNotNull(providers.tmdb, providers.bangumi) to movieOrTv
+        isMultiSeasonBatch: Boolean = false,
+    ): Pair<List<MetadataProvider>, WorkKind?> {
+        val hasCjkTitle = (listOfNotNull(clue.title) + clue.alternateTitles).any { text ->
+            text.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF' }
         }
-        LibrarySectionKind.CODED -> listOfNotNull(providers.metaTube) to WorkKind.AV
-        LibrarySectionKind.COLLECTION -> emptyList<MetadataProvider>() to WorkKind.COLLECTION
-        LibrarySectionKind.AUTO -> when (clue.kindHint) {
-            WorkKind.AV -> listOfNotNull(providers.metaTube) to WorkKind.AV
-            // In AUTO sections, BDRip/fansub naming can belong to live-action dramas (e.g. Legal High / 胜者即是正义),
-            // so pass null kind to let Bangumi search both anime (2) and real (6) instead of restricting to anime-only.
-            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to null
-            WorkKind.MOVIE -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.MOVIE
-            WorkKind.TV -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.TV
-            else -> listOfNotNull(providers.tmdb, providers.bangumi) to null
+        return when (sectionKind) {
+            LibrarySectionKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb, providers.tvMaze) to WorkKind.ANIME
+            LibrarySectionKind.MOVIE_TV -> {
+                val movieOrTv = clue.kindHint.takeIf { it == WorkKind.MOVIE || it == WorkKind.TV }
+                val list = if (movieOrTv == WorkKind.MOVIE) {
+                    listOfNotNull(providers.tmdb, providers.bangumi)
+                } else if (hasCjkTitle && !isMultiSeasonBatch) {
+                    listOfNotNull(providers.tmdb, providers.bangumi, providers.tvMaze)
+                } else {
+                    listOfNotNull(providers.tmdb, providers.tvMaze, providers.bangumi)
+                }
+                list to movieOrTv
+            }
+            LibrarySectionKind.CODED -> listOfNotNull(providers.metaTube) to WorkKind.AV
+            LibrarySectionKind.COLLECTION -> emptyList<MetadataProvider>() to WorkKind.COLLECTION
+            LibrarySectionKind.AUTO -> when (clue.kindHint) {
+                WorkKind.AV -> listOfNotNull(providers.metaTube) to WorkKind.AV
+                // In AUTO sections, BDRip/fansub naming can belong to live-action dramas (e.g. Legal High / 胜者即是正义),
+                // so pass null kind to let Bangumi search both anime (2) and real (6) instead of restricting to anime-only.
+                WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb, providers.tvMaze) to null
+                WorkKind.MOVIE -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.MOVIE
+                WorkKind.TV -> {
+                    val ordered = if (hasCjkTitle && !isMultiSeasonBatch) {
+                        listOfNotNull(providers.tmdb, providers.bangumi, providers.tvMaze)
+                    } else {
+                        listOfNotNull(providers.tmdb, providers.tvMaze, providers.bangumi)
+                    }
+                    ordered to WorkKind.TV
+                }
+                else -> listOfNotNull(providers.tmdb, providers.bangumi, providers.tvMaze) to null
+            }
         }
     }
 
@@ -929,63 +1042,83 @@ class LibraryCoordinator(
         clue: ExtractedMediaClue,
         effectiveKind: WorkKind?,
         orderedProviders: List<MetadataProvider>,
+        isEpisodic: Boolean = clue.episodeNumber != null || clue.seasonNumber != null,
     ): ScrapeAttempt {
-        val query = MetadataQuery(
-            title = clue.title ?: clue.avCode.orEmpty(),
-            year = clue.year,
-            kind = effectiveKind,
-            code = clue.avCode,
-        )
+        val candidateTitles = buildList {
+            clue.title?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            for (alt in clue.alternateTitles) {
+                val trimmed = alt.trim()
+                if (trimmed.isNotEmpty() && none { it.equals(trimmed, ignoreCase = true) }) {
+                    add(trimmed)
+                }
+            }
+            if (isEmpty() && !clue.avCode.isNullOrBlank()) {
+                add(clue.avCode)
+            }
+        }
+        if (candidateTitles.isEmpty()) return ScrapeAttempt()
+
         var lastError: String? = null
 
         for (provider in orderedProviders) {
             currentCoroutineContext().ensureActive()
-            val negKey = negativeCacheKey(provider.providerId, query)
-            val isCachedNegative = negativeCacheLock.withLock { negKey in negativeQueryCache }
-            if (isCachedNegative) continue
+            for (titleCandidate in candidateTitles) {
+                currentCoroutineContext().ensureActive()
+                val query = MetadataQuery(
+                    title = titleCandidate,
+                    year = clue.year,
+                    kind = effectiveKind,
+                    code = clue.avCode,
+                    seasonNumber = clue.seasonNumber,
+                    isEpisodic = isEpisodic,
+                )
+                val negKey = negativeCacheKey(provider.providerId, query)
+                val isCachedNegative = negativeCacheLock.withLock { negKey in negativeQueryCache }
+                if (isCachedNegative) continue
 
-            val searchResult = provider.search(query)
-            if (searchResult.isFailure) {
-                val err = searchResult.exceptionOrNull()!!
-                if (err is CancellationException) throw err
-                val detail = err.message ?: err::class.simpleName ?: "error"
-                lastError = "${provider.providerId}: $detail"
-                negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
-                PikoLog.w(TAG, "Scrape search failed on provider=${provider.providerId} query='${query.title}': $detail")
-                continue
-            }
-            val candidates = searchResult.getOrNull().orEmpty()
-            val best = MetadataTitleMatcher.selectBestCandidate(query, candidates)
-            if (best == null) {
-                negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
-                continue
-            }
-            val detailResult = provider.fetchDetail(best.externalId, best.kind)
-            if (detailResult.isFailure) {
-                val err = detailResult.exceptionOrNull()!!
-                if (err is CancellationException) throw err
-                val detail = err.message ?: err::class.simpleName ?: "error"
-                lastError = "${provider.providerId}: $detail"
-                PikoLog.w(TAG, "Scrape detail failed on provider=${provider.providerId} id=${best.externalId}: $detail")
-            }
-            val detail = detailResult.getOrNull()
-            if (detail != null && detail.metadata.title.isNotBlank()) {
-                return ScrapeAttempt(result = detail)
-            }
-            return ScrapeAttempt(
-                result = MetadataFetchResult(
-                    metadata = WorkMetadata(
-                        canonicalKey = best.canonicalKey,
-                        title = best.title.trim(),
-                        originalTitle = best.originalTitle?.trim()?.takeIf { it.isNotEmpty() },
-                        releaseDate = best.releaseDate?.trim()?.takeIf { it.isNotEmpty() },
-                        posterUrl = best.posterUrl?.trim()?.takeIf { it.isNotEmpty() },
-                        kind = best.kind,
-                        providerId = best.providerId,
-                        updatedAt = clockMillis(),
+                val searchResult = provider.search(query)
+                if (searchResult.isFailure) {
+                    val err = searchResult.exceptionOrNull()!!
+                    if (err is CancellationException) throw err
+                    val detail = err.message ?: err::class.simpleName ?: "error"
+                    lastError = "${provider.providerId}: $detail"
+                    negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
+                    PikoLog.w(TAG, "Scrape search failed on provider=${provider.providerId} query='${query.title}': $detail")
+                    continue
+                }
+                val candidates = searchResult.getOrNull().orEmpty()
+                val best = MetadataTitleMatcher.selectBestCandidate(query, candidates)
+                if (best == null) {
+                    negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
+                    continue
+                }
+                val detailResult = provider.fetchDetail(best.externalId, best.kind)
+                if (detailResult.isFailure) {
+                    val err = detailResult.exceptionOrNull()!!
+                    if (err is CancellationException) throw err
+                    val detail = err.message ?: err::class.simpleName ?: "error"
+                    lastError = "${provider.providerId}: $detail"
+                    PikoLog.w(TAG, "Scrape detail failed on provider=${provider.providerId} id=${best.externalId}: $detail")
+                }
+                val detail = detailResult.getOrNull()
+                if (detail != null && detail.metadata.title.isNotBlank()) {
+                    return ScrapeAttempt(result = detail)
+                }
+                return ScrapeAttempt(
+                    result = MetadataFetchResult(
+                        metadata = WorkMetadata(
+                            canonicalKey = best.canonicalKey,
+                            title = best.title.trim(),
+                            originalTitle = best.originalTitle?.trim()?.takeIf { it.isNotEmpty() },
+                            releaseDate = best.releaseDate?.trim()?.takeIf { it.isNotEmpty() },
+                            posterUrl = best.posterUrl?.trim()?.takeIf { it.isNotEmpty() },
+                            kind = best.kind,
+                            providerId = best.providerId,
+                            updatedAt = clockMillis(),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
         return ScrapeAttempt(result = null, error = lastError)
     }
@@ -1010,7 +1143,7 @@ class LibraryCoordinator(
         private fun negativeCacheKey(providerId: String, query: MetadataQuery): String {
             val normTitle = query.title.trim().lowercase().replace(WHITESPACE_REGEX, " ")
             val normCode = query.code?.trim()?.uppercase().orEmpty()
-            return "${providerId.lowercase()}|${query.kind?.name.orEmpty()}|$normCode|$normTitle|${query.year ?: ""}"
+            return "${providerId.lowercase()}|${query.kind?.name.orEmpty()}|$normCode|$normTitle|${query.year ?: ""}|${query.seasonNumber ?: ""}"
         }
 
         private val EMPTY_PROJECTION = LibraryProjection(
@@ -1119,10 +1252,16 @@ class LibraryCoordinator(
                 } else {
                     null
                 }
+                val tvMazeProvider = if (http != null) {
+                    TvMazeMetadataProvider(http = http)
+                } else {
+                    null
+                }
                 ConfiguredMetadataProviders(
                     metaTube = metaTubeProvider,
                     tmdb = tmdbProvider,
                     bangumi = bangumiProvider,
+                    tvMaze = tvMazeProvider,
                 )
             }
         }

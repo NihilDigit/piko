@@ -164,6 +164,9 @@ private val AUXILIARY_MODIFIER_TOKENS: Set<String> = setOf(
 private val AUXILIARY_BRACKET_QUALIFIER_REGEX = Regex("""[\[\(【（][^\]\)】）]{1,48}[\]\)】）]""")
 private val AUXILIARY_TOKEN_SPLIT_REGEX = Regex("""[\s._\-/&+]+""")
 private val AUXILIARY_MULTI_SPACE_REGEX = Regex("""\s+""")
+private val AUXILIARY_EXTRAS_SUFFIX_REGEX = Regex("""(?i)[._\-\s](?:extras?|bonus|featurettes?|specials?)(?:$|-[a-z0-9]+$)""")
+private val UNIT_KEY_SEASON_EP_REGEX = Regex("""^S([0-9]{1,2})E([0-9]{1,4})$""")
+private val UNIT_KEY_EP_ONLY_REGEX = Regex("""^E([0-9]{1,4})$""")
 
 /**
  * Returns `true` when [folderName] is an auxiliary/junk subfolder commonly bundled inside
@@ -174,6 +177,7 @@ fun isAuxiliaryMediaFolder(folderName: String?): Boolean {
     val raw = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     val lower = raw.lowercase()
     if (lower in AUXILIARY_MEDIA_FOLDER_NAMES) return true
+    if (AUXILIARY_EXTRAS_SUFFIX_REGEX.containsMatchIn(lower)) return true
 
     val stripped = AUXILIARY_BRACKET_QUALIFIER_REGEX.replace(lower, " ")
         .replace(AUXILIARY_MULTI_SPACE_REGEX, " ")
@@ -236,6 +240,7 @@ fun projectLibrary(
     gcidMinFileSizeBytes: Long = GcidGuard.DEFAULT_MIN_FILE_SIZE_BYTES,
     gcidMaxFrequency: Int = GcidGuard.DEFAULT_MAX_FREQUENCY,
     explicitGcidBlacklist: Set<String> = emptySet(),
+    sectionRootFolderIds: Set<String> = emptySet(),
 ): LibraryProjection {
     val aliasResolver = WorkKeyAliasResolver(aliases)
     val blacklistedGcids = GcidGuard.detectBlacklistedGcids(
@@ -411,10 +416,11 @@ fun projectLibrary(
             if (group.hasMultipleVersions && sortedParts.size < versionList.size) {
                 multiVersionGroups.add(group)
             }
+            val (parsedSeason, parsedEpisode) = parseUnitKeyFallback(uKey)
             LibraryUnitDetail(
                 unitKey = uKey,
-                seasonNumber = unitMeta?.seasonNumber,
-                episodeNumber = unitMeta?.episodeNumber,
+                seasonNumber = unitMeta?.seasonNumber ?: parsedSeason,
+                episodeNumber = unitMeta?.episodeNumber ?: parsedEpisode,
                 title = unitMeta?.title,
                 parts = sortedParts,
                 versions = group,
@@ -504,7 +510,7 @@ fun projectLibrary(
         )
     }
 
-    // 2. Non-persisted on-the-fly folder projection for unscraped collections with V/P counts.
+    // 2. Non-persisted on-the-fly projection for unscraped works/collections with V/P counts.
     val unboundMediaByParent = LinkedHashMap<String, MutableList<LibraryFileInput>>()
     for (file in filesById.values) {
         if (file.fileId in boundFileIds) continue
@@ -512,21 +518,21 @@ fun projectLibrary(
         unboundMediaByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
     }
 
-    for ((folderId, mediaFiles) in unboundMediaByParent) {
-        val folder = foldersById[folderId]
-        val canonicalKey = "folder:$folderId"
-        if (canonicalKey in detailsByKey) continue
-        if (isInsideAuxiliaryFolder(folderId, foldersById)) continue
-        val title = folder?.name?.takeIf { it.isNotBlank() } ?: mediaFiles.first().name
+    fun emitUnscrapedCard(
+        canonicalKey: String,
+        title: String,
+        folderId: String,
+        mediaFiles: List<LibraryFileInput>,
+        kind: WorkKind = WorkKind.COLLECTION,
+        fallbackModifiedAt: Long = 0L,
+    ) {
+        if (canonicalKey in detailsByKey) return
         val videoCount = mediaFiles.count { it.isVideo }
         val imageCount = mediaFiles.count { it.isImage }
-        val effectiveSectionKind = folder?.sectionKind
-            ?: mediaFiles.firstNotNullOfOrNull { it.sectionKind }
-        if (effectiveSectionKind != LibrarySectionKind.COLLECTION && videoCount == 0) continue
         val thumbnails = mediaFiles.mapNotNull { it.thumbnailUrl?.takeIf(String::isNotBlank) }
             .distinct()
             .take(MAX_COLLAGE_THUMBNAILS)
-        val latestModified = mediaFiles.maxOfOrNull { it.modifiedAt } ?: folder?.modifiedAt ?: 0L
+        val latestModified = mediaFiles.maxOfOrNull { it.modifiedAt } ?: fallbackModifiedAt
 
         val entries = mediaFiles.map { file ->
             MultiVersionEntry(
@@ -552,7 +558,7 @@ fun projectLibrary(
         val metadata = WorkMetadata(
             canonicalKey = canonicalKey,
             title = title,
-            kind = WorkKind.COLLECTION,
+            kind = kind,
             providerId = LOCAL_FOLDER_PROVIDER_ID,
             updatedAt = latestModified,
         )
@@ -578,8 +584,8 @@ fun projectLibrary(
             LibraryWorkCard(
                 canonicalKey = canonicalKey,
                 title = title,
-                kind = WorkKind.COLLECTION,
-                category = LibraryCategory.COLLECTION,
+                kind = kind,
+                category = kind.toLibraryCategory(),
                 posterUrl = thumbnails.firstOrNull(),
                 isUnscrapedCollection = true,
                 videoCount = videoCount,
@@ -591,6 +597,55 @@ fun projectLibrary(
                 primaryParentId = folderId,
                 updatedAt = latestModified,
             ),
+        )
+    }
+
+    for ((folderId, mediaFiles) in unboundMediaByParent) {
+        val folder = foldersById[folderId]
+        if (isInsideAuxiliaryFolder(folderId, foldersById)) continue
+        val videoCount = mediaFiles.count { it.isVideo }
+        val effectiveSectionKind = folder?.sectionKind
+            ?: mediaFiles.firstNotNullOfOrNull { it.sectionKind }
+        if (effectiveSectionKind != LibrarySectionKind.COLLECTION && videoCount == 0) continue
+
+        // Loose video files sitting directly inside a non-COLLECTION section root (e.g. /Dramas/Show - 01.mkv)
+        // must be projected individually (grouped by their own extracted title) rather than lumped into a single
+        // folder card named after the section root ("Dramas").
+        val isNonCollectionSectionRoot = effectiveSectionKind != LibrarySectionKind.COLLECTION &&
+            folderId in sectionRootFolderIds
+        if (isNonCollectionSectionRoot) {
+            val looseVideos = mediaFiles.filter { it.isVideo }
+            val looseImages = mediaFiles.filter { it.isImage }
+            val groupedLoose = LinkedHashMap<String, Pair<String, MutableList<LibraryFileInput>>>()
+            for (video in looseVideos) {
+                val clue = LibraryClueExtractor.extract(video)
+                val groupKey = clue.scrapeGroupKey ?: "file:${video.fileId}"
+                val displayTitle = clue.title?.takeIf { it.isNotBlank() } ?: video.name.substringBeforeLast('.')
+                groupedLoose.getOrPut(groupKey) { displayTitle to mutableListOf() }.second.add(video)
+            }
+            val attachImages = groupedLoose.size == 1 && looseImages.isNotEmpty()
+            for ((groupKey, pair) in groupedLoose) {
+                val (groupTitle, groupVideos) = pair
+                val combined = if (attachImages) groupVideos + looseImages else groupVideos
+                emitUnscrapedCard(
+                    canonicalKey = "loose:$folderId:$groupKey",
+                    title = groupTitle,
+                    folderId = folderId,
+                    mediaFiles = combined,
+                    fallbackModifiedAt = folder?.modifiedAt ?: 0L,
+                )
+            }
+            continue
+        }
+
+        val canonicalKey = "folder:$folderId"
+        val title = folder?.name?.takeIf { it.isNotBlank() } ?: mediaFiles.first().name
+        emitUnscrapedCard(
+            canonicalKey = canonicalKey,
+            title = title,
+            folderId = folderId,
+            mediaFiles = mediaFiles,
+            fallbackModifiedAt = folder?.modifiedAt ?: 0L,
         )
     }
 
@@ -632,6 +687,16 @@ private fun mergeMetadataPreferringPrimary(primary: WorkMetadata, secondary: Wor
         kind = if (primary.kind != WorkKind.OTHER) primary.kind else secondary.kind,
         updatedAt = maxOf(primary.updatedAt, secondary.updatedAt),
     )
+
+private fun parseUnitKeyFallback(unitKey: String): Pair<Int?, Int?> {
+    UNIT_KEY_SEASON_EP_REGEX.matchEntire(unitKey)?.let { m ->
+        return m.groupValues[1].toIntOrNull() to m.groupValues[2].toIntOrNull()
+    }
+    UNIT_KEY_EP_ONLY_REGEX.matchEntire(unitKey)?.let { m ->
+        return null to m.groupValues[1].toIntOrNull()
+    }
+    return null to null
+}
 
 private fun sortVersionEntries(entries: List<MultiVersionEntry>): List<MultiVersionEntry> =
     entries.sortedWith(
