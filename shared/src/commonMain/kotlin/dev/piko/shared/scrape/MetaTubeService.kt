@@ -3,13 +3,16 @@ package dev.piko.shared.scrape
 import dev.piko.data.auth.PikoUserPreferences
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.runSuspendCatching
+import dev.piko.shared.library.WorkMetadata
 import dev.piko.shared.log.LogLevel
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.naming.av.AvInfo
 import dev.piko.shared.naming.av.AvKind
 import dev.piko.shared.naming.av.normalizeAvCode
+import dev.piko.shared.naming.parseMediaName
 import io.ktor.client.HttpClient
+import kotlin.time.Clock
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +64,8 @@ class MetaTubeService(
     private val cache = HashMap<String, String?>()
     private val persisted = LinkedHashMap<String, String>()
     private val inFlight = HashMap<String, Deferred<Result<String?>>>()
+    private val metadataCache = HashMap<String, WorkMetadata?>()
+    private val metadataInFlight = HashMap<String, Deferred<Result<WorkMetadata?>>>()
     private val cacheLock = Mutex()
     private val permits = Semaphore(CONCURRENCY)
     private var diskLoaded = cacheStore == null
@@ -231,6 +236,104 @@ class MetaTubeService(
         )
         return MetaTubeTitles(found, failed)
     }
+
+    /**
+     * 按番号字符串拉取完整作品元数据（标题、封面与背景图、演员、标签、发行日期、厂牌、系列、简介）。
+     * 复用与 [titles] 相同的单飞合并、并发信号量与内存缓存纪律；未配置地址时返回 `Result.success(null)`。
+     */
+    suspend fun workMetadata(code: String): Result<WorkMetadata?> {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) return Result.success(null)
+        val parsed = parseMediaName("$trimmed.mp4").av ?: run {
+            val normalized = normalizeAvCode(trimmed) ?: trimmed.uppercase()
+            val dash = normalized.indexOf('-')
+            val prefix = if (dash > 0) normalized.substring(0, dash) else ""
+            val number = if (dash > 0) normalized.substring(dash + 1) else normalized
+            AvInfo(code = normalized, prefix = prefix, number = number, kind = AvKind.STANDARD)
+        }
+        return workMetadata(parsed)
+    }
+
+    /** 按已解析的 [AvInfo] 拉取完整作品元数据。 */
+    suspend fun workMetadata(info: AvInfo): Result<WorkMetadata?> {
+        val base = preferences.metaTubeUrlFlow.first().trim().trimEnd('/').ifEmpty { return Result.success(null) }
+        val token = preferences.metaTubeTokenFlow.first().trim()
+        val client = MetaTubeClient(http, base, token)
+        val cacheKey = "$base|${info.code}"
+        val flightKey = "$base|$token|${info.code}"
+
+        val deferred = cacheLock.withLock {
+            if (cacheKey in metadataCache) {
+                return Result.success(metadataCache[cacheKey])
+            }
+            metadataInFlight[flightKey]?.let { return@withLock it }
+            val created = serviceScope.async(start = CoroutineStart.LAZY) {
+                try {
+                    val fetched = permits.withPermit { lookUpMetadata(client, info) }
+                    fetched.onSuccess { meta ->
+                        cacheLock.withLock {
+                            metadataCache[cacheKey] = meta
+                            if (meta != null && meta.title.isNotBlank()) {
+                                cache[cacheKey] = meta.title
+                                persisted.remove(cacheKey)
+                                persisted[cacheKey] = meta.title
+                                trimPersistedLocked()
+                                schedulePersistLocked()
+                            }
+                        }
+                    }.onFailure { err ->
+                        PikoLog.d(TAG, "MetaTube metadata lookup failed for code=${info.code}: ${describeLookupError(err)}")
+                    }
+                } finally {
+                    cacheLock.withLock {
+                        metadataInFlight.remove(flightKey)
+                    }
+                }
+            }
+            metadataInFlight[flightKey] = created
+            created
+        }
+        deferred.start()
+        return deferred.await()
+    }
+
+    private suspend fun lookUpMetadata(client: MetaTubeClient, info: AvInfo): Result<WorkMetadata?> {
+        for (query in queriesOf(info)) {
+            val movies = client.search(query).getOrElse { return Result.failure(it) }
+            val match = movies.firstOrNull { sameCode(it.number, info) } ?: continue
+            val detail = if (match.provider.isNotBlank() && match.id.isNotBlank()) {
+                client.movie(match.provider, match.id).getOrElse { match }
+            } else {
+                match
+            }
+            val merged = mergeMovieDetail(detail, match)
+            val now = Clock.System.now().toEpochMilliseconds()
+            return Result.success(merged.toWorkMetadata(canonicalCode = info.code, updatedAt = now))
+        }
+        return Result.success(null)
+    }
+
+    private fun mergeMovieDetail(primary: MetaTubeMovie, fallback: MetaTubeMovie): MetaTubeMovie =
+        primary.copy(
+            id = primary.id.ifBlank { fallback.id },
+            number = primary.number.ifBlank { fallback.number },
+            title = primary.title.ifBlank { fallback.title },
+            provider = primary.provider.ifBlank { fallback.provider },
+            homepage = primary.homepage.ifBlank { fallback.homepage },
+            coverUrl = primary.coverUrl.ifBlank { fallback.coverUrl },
+            bigCoverUrl = primary.bigCoverUrl.ifBlank { fallback.bigCoverUrl },
+            thumbUrl = primary.thumbUrl.ifBlank { fallback.thumbUrl },
+            releaseDate = primary.releaseDate.ifBlank { fallback.releaseDate },
+            summary = primary.summary.ifBlank { fallback.summary },
+            actors = primary.actors.ifEmpty { fallback.actors },
+            genres = primary.genres.ifEmpty { fallback.genres },
+            maker = primary.maker.ifBlank { fallback.maker },
+            label = primary.label.ifBlank { fallback.label },
+            series = primary.series.ifBlank { fallback.series },
+            director = primary.director.ifBlank { fallback.director },
+            runtime = if (primary.runtime > 0) primary.runtime else fallback.runtime,
+            score = if (primary.score > 0.0) primary.score else fallback.score,
+        )
 
     private enum class LookupSource { POSITIVE_CACHE, NEGATIVE_CACHE, COALESCED, NETWORK }
 
