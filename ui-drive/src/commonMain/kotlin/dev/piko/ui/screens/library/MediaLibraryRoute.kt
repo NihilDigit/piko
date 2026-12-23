@@ -60,6 +60,8 @@ import dev.piko.shared.library.BindingRole as DomainBindingRole
 import dev.piko.shared.library.BindingSource as DomainBindingSource
 import dev.piko.shared.library.LibraryCategory as DomainLibraryCategory
 import dev.piko.shared.library.LibraryProjection as DomainLibraryProjection
+import dev.piko.shared.library.LibraryScanSummary
+import dev.piko.shared.library.LibrarySectionKind
 import dev.piko.shared.library.LibraryUnitDetail as DomainLibraryUnitDetail
 import dev.piko.shared.library.LibraryWorkCard as DomainLibraryWorkCard
 import dev.piko.shared.library.LibraryWorkDetail as DomainLibraryWorkDetail
@@ -69,6 +71,7 @@ import dev.piko.shared.library.WorkKind
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.components.CompactProgressIndicator
+import dev.piko.ui.components.FolderPickerDialog
 import dev.piko.ui.components.ListSpoilerBlur
 import dev.piko.ui.components.MetaRow
 import dev.piko.ui.components.PikoDialog
@@ -103,17 +106,37 @@ fun MediaLibraryRoute(
     val scope = rememberCoroutineScope()
 
     val projection by coordinator.projection.collectAsStateWithLifecycle()
+    val sections by coordinator.sections.collectAsStateWithLifecycle()
     val isScanning by coordinator.isScanning.collectAsStateWithLifecycle()
     val scanProgress by coordinator.scanProgress.collectAsStateWithLifecycle()
+    val lastScanSummary by coordinator.lastScanSummary.collectAsStateWithLifecycle()
     val isSpoilerBlurred by services.preferences.spoilerBlurFlow.collectAsStateWithLifecycle(
         initialValue = services.preferences.currentSnapshot.spoilerBlurEnabled,
     )
 
     var selectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
     var rematchTargetKey by remember { mutableStateOf<String?>(null) }
+    var showManageSections by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+    var dismissedSummary by remember { mutableStateOf<LibraryScanSummary?>(null) }
 
     LaunchedEffect(coordinator) {
         coordinator.refreshFiles()
+    }
+
+    LaunchedEffect(isScanning) {
+        if (isScanning) {
+            dismissedSummary = null
+        }
+    }
+
+    val activeScanFeedback = remember(lastScanSummary, dismissedSummary, sections) {
+        val summary = lastScanSummary
+        if (summary == null || summary == dismissedSummary || sections.isEmpty()) {
+            null
+        } else {
+            formatLibraryScanSummary(summary)
+        }
     }
 
     val uiWorks by remember {
@@ -157,10 +180,69 @@ fun MediaLibraryRoute(
         )
     }
 
+    if (showManageSections) {
+        ManageLibrarySectionsDialog(
+            sections = sections,
+            onChangeKind = { sectionId, kind ->
+                scope.launch {
+                    coordinator.updateSectionKind(sectionId, kind)
+                }
+            },
+            onRemoveSection = { sectionId ->
+                scope.launch {
+                    coordinator.removeSection(sectionId)
+                }
+            },
+            onAddFolder = {
+                showFolderPicker = true
+            },
+            onDismiss = { showManageSections = false },
+        )
+    }
+
+    if (showFolderPicker) {
+        val existingFolderIds = remember(sections) { sections.mapTo(HashSet()) { it.folderId } }
+        FolderPickerDialog(
+            title = tr("添加媒体文件夹", "Add media folder", "メディアフォルダーを追加", "미디어 폴더 추가", "新增媒體資料夾"),
+            confirmLabel = tr("添加到媒体库", "Add to library", "ライブラリに追加", "라이브러리에 추가", "新增至媒體庫"),
+            onDismiss = { showFolderPicker = false },
+            confirmBlockedReason = { current ->
+                when {
+                    current.id.isEmpty() -> tr(
+                        "请选择具体子文件夹",
+                        "Choose a specific subfolder",
+                        "具体的なサブフォルダーを選択してください",
+                        "구체적인 하위 폴더를 선택해 주세요",
+                        "請選擇具體子資料夾",
+                    )
+                    current.id in existingFolderIds -> tr(
+                        "该文件夹已在媒体库中",
+                        "This folder is already in the library",
+                        "このフォルダーはすでにライブラリにあります",
+                        "이 폴더는 이미 라이브러리에 있습니다",
+                        "此資料夾已在媒體庫中",
+                    )
+                    else -> null
+                }
+            },
+            onConfirm = { targetId, targetName ->
+                showFolderPicker = false
+                scope.launch {
+                    coordinator.addSection(targetId, targetName, LibrarySectionKind.AUTO)
+                    coordinator.scanAndScrape()
+                }
+                true
+            },
+        )
+    }
+
     MediaLibraryScreen(
         works = uiWorks,
         detailFor = { key -> uiDetailsByKey[key] },
         isSpoilerBlurred = isSpoilerBlurred,
+        sections = sections,
+        scanFeedback = activeScanFeedback,
+        onDismissScanFeedback = { dismissedSummary = lastScanSummary },
         isLoading = false,
         isScanning = isScanning,
         scanProgress = scanProgress,
@@ -173,6 +255,8 @@ fun MediaLibraryRoute(
             coordinator.scanAndScrape()
         },
         onCancelScan = { coordinator.cancelScan() },
+        onManageSections = { showManageSections = true },
+        onAddSection = { showFolderPicker = true },
         onPlayVersion = { detail, _, version ->
             val domainDetail = projection.detailFor(detail.workKey)
             val parentId = domainDetail?.primaryParentId.orEmpty()

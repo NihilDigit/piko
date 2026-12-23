@@ -3,6 +3,8 @@ package dev.piko.ui.screens.library
 import dev.piko.shared.library.BindingRole
 import dev.piko.shared.library.BindingSource
 import dev.piko.shared.library.LibraryFileInput
+import dev.piko.shared.library.LibraryScanSummary
+import dev.piko.shared.library.LibrarySectionKind
 import dev.piko.shared.library.WorkBinding
 import dev.piko.shared.library.WorkKind
 import dev.piko.shared.library.WorkMetadata
@@ -187,10 +189,40 @@ class MediaLibraryRouteMappingTest {
                 add(formatProviderDisplayName(it))
             }
             WorkKind.entries.forEach { add(formatWorkKindLabel(it)) }
+            LibrarySectionKind.entries.forEach { add(formatSectionKindLabel(it)) }
         }
         labels.forEach { text ->
             forbiddenDots.forEach { dot ->
                 assertFalse(text.contains(dot), "Label must not contain '$dot': $text")
+            }
+        }
+    }
+
+    @Test
+    fun scanSummaryFeedbackCoversSuccessErrorsAndMissingProvidersWithoutMiddleDots() {
+        val matched = formatLibraryScanSummary(LibraryScanSummary(scannedWorks = 12, matchedWorks = 12))
+        assertFalse(matched.isError)
+        assertTrue(matched.message.contains("12"))
+
+        val failed = formatLibraryScanSummary(
+            LibraryScanSummary(scannedWorks = 5, matchedWorks = 2, failedWorks = 3, lastError = "tmdb: HTTP 401"),
+        )
+        assertTrue(failed.isError)
+        assertTrue(failed.message.contains("tmdb: HTTP 401"))
+
+        val noProvider = formatLibraryScanSummary(LibraryScanSummary(skippedNoProvider = 4))
+        assertTrue(noProvider.isError)
+        assertTrue(noProvider.message.contains("TMDB"))
+
+        val noMatch = formatLibraryScanSummary(LibraryScanSummary(scannedWorks = 3, matchedWorks = 0))
+        assertFalse(noMatch.isError)
+
+        val empty = formatLibraryScanSummary(LibraryScanSummary())
+        assertFalse(empty.isError)
+
+        listOf(matched, failed, noProvider, noMatch, empty).forEach { feedback ->
+            forbiddenDots.forEach { dot ->
+                assertFalse(feedback.message.contains(dot), "Feedback must not contain '$dot': ${feedback.message}")
             }
         }
     }
