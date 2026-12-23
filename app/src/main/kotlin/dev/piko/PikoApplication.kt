@@ -235,6 +235,18 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
                     }
                 }
             },
+            libraryMetadataHttp = dev.piko.shared.library.LibraryMetadataHttp {
+                createPikoAuxiliaryHttpClient(OkHttp) {
+                    engine {
+                        config {
+                            dispatcher(okhttp3.Dispatcher().apply {
+                                maxRequests = 32
+                                maxRequestsPerHost = 8
+                            })
+                        }
+                    }
+                }
+            },
         )
         appScope.launch {
             combine(sessionManager.cacheMaxBytesFlow, sessionManager.cacheMaxAgeDaysFlow) { cap, days -> cap to days }

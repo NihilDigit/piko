@@ -776,10 +776,78 @@ class StoredPikoPreferences(
         metaTubeTokenState(account).value = token
     }
 
+    private val tmdbApiKey = MutableStateFlow<String?>(null)
+    override val tmdbApiKeyFlow: Flow<String> = tmdbApiKey.onStart {
+        if (tmdbApiKey.value == null) {
+            val stored = withSecrets { runCatching { secrets.read(SECRET_TMDB_API_KEY)?.decodeToString() } }
+            tmdbApiKey.compareAndSet(
+                null,
+                stored.onFailure { PikoLog.w(TAG, "Failed to read TMDB API key from secret vault", it) }
+                    .getOrNull().orEmpty(),
+            )
+        }
+    }.filterNotNull()
+
+    override suspend fun setTmdbApiKey(apiKey: String) {
+        withSecrets {
+            runCatching {
+                if (apiKey.isEmpty()) secrets.delete(SECRET_TMDB_API_KEY) else secrets.write(SECRET_TMDB_API_KEY, apiKey.encodeToByteArray())
+            }.onFailure { PikoLog.w(TAG, "Failed to update TMDB API key in secret vault", it) }.getOrThrow()
+        }
+        tmdbApiKey.value = apiKey
+    }
+
+    private val tmdbMirrorUrl = MutableStateFlow(settings.get(KEY_TMDB_MIRROR_URL))
+    override val tmdbMirrorUrlFlow: Flow<String> = tmdbMirrorUrl.asStateFlow()
+    override suspend fun setTmdbMirrorUrl(url: String) {
+        settings.set(KEY_TMDB_MIRROR_URL, url)
+        tmdbMirrorUrl.value = url
+    }
+
+    private val bangumiToken = MutableStateFlow<String?>(null)
+    override val bangumiTokenFlow: Flow<String> = bangumiToken.onStart {
+        if (bangumiToken.value == null) {
+            val stored = withSecrets { runCatching { secrets.read(SECRET_BANGUMI_TOKEN)?.decodeToString() } }
+            bangumiToken.compareAndSet(
+                null,
+                stored.onFailure { PikoLog.w(TAG, "Failed to read Bangumi token from secret vault", it) }
+                    .getOrNull().orEmpty(),
+            )
+        }
+    }.filterNotNull()
+
+    override suspend fun setBangumiToken(token: String) {
+        withSecrets {
+            runCatching {
+                if (token.isEmpty()) secrets.delete(SECRET_BANGUMI_TOKEN) else secrets.write(SECRET_BANGUMI_TOKEN, token.encodeToByteArray())
+            }.onFailure { PikoLog.w(TAG, "Failed to update Bangumi token in secret vault", it) }.getOrThrow()
+        }
+        bangumiToken.value = token
+    }
+
+    private val bangumiMirrorUrl = MutableStateFlow(settings.get(KEY_BANGUMI_MIRROR_URL))
+    override val bangumiMirrorUrlFlow: Flow<String> = bangumiMirrorUrl.asStateFlow()
+    override suspend fun setBangumiMirrorUrl(url: String) {
+        settings.set(KEY_BANGUMI_MIRROR_URL, url)
+        bangumiMirrorUrl.value = url
+    }
+
+    private val nfoMetadataEnabled = MutableStateFlow(settings.get(KEY_NFO_METADATA_ENABLED, "true") != "false")
+    override val nfoMetadataEnabledFlow: Flow<Boolean> = nfoMetadataEnabled.asStateFlow()
+    override suspend fun setNfoMetadataEnabled(enabled: Boolean) {
+        settings.set(KEY_NFO_METADATA_ENABLED, enabled.toString())
+        nfoMetadataEnabled.value = enabled
+    }
+
     private companion object {
         const val TAG = "Credentials"
         const val SECRET_METATUBE_TOKEN = "metatube-token"
         const val KEY_METATUBE_URL = "scrape.metaTubeUrl"
+        const val SECRET_TMDB_API_KEY = "tmdb-api-key"
+        const val KEY_TMDB_MIRROR_URL = "scrape.tmdbMirrorUrl"
+        const val SECRET_BANGUMI_TOKEN = "bangumi-token"
+        const val KEY_BANGUMI_MIRROR_URL = "scrape.bangumiMirrorUrl"
+        const val KEY_NFO_METADATA_ENABLED = "scrape.nfoMetadataEnabled"
         fun metaTubeUrlAccountKey(account: String) = "$KEY_METATUBE_URL.${accountPreferenceKey(account)}"
         fun metaTubeTokenAccountKey(account: String) = "$SECRET_METATUBE_TOKEN-${accountPreferenceKey(account)}"
         const val KEY_SAVE_AS_REFERENCE = "instant.saveAsReference"

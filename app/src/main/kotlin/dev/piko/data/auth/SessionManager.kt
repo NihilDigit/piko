@@ -272,6 +272,11 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
         val METATUBE_URL = stringPreferencesKey("metatube_url")
         val METATUBE_TOKEN = stringPreferencesKey("metatube_token")
+        val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
+        val TMDB_MIRROR_URL = stringPreferencesKey("tmdb_mirror_url")
+        val BANGUMI_TOKEN = stringPreferencesKey("bangumi_token")
+        val BANGUMI_MIRROR_URL = stringPreferencesKey("bangumi_mirror_url")
+        val NFO_METADATA_ENABLED = booleanPreferencesKey("nfo_metadata_enabled")
         fun metaTubeUrlFor(account: String) = stringPreferencesKey("metatube_url_${accountPreferenceKey(account)}")
         fun metaTubeTokenFor(account: String) = stringPreferencesKey("metatube_token_${accountPreferenceKey(account)}")
     }
@@ -1053,6 +1058,71 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val key = PreferencesKeys.metaTubeTokenFor(account)
         context.dataStore.edit { preferences ->
             if (sealed.isEmpty()) preferences.remove(key) else preferences[key] = sealed
+        }
+    }
+
+    override val tmdbApiKeyFlow: Flow<String> = preference { it[PreferencesKeys.TMDB_API_KEY] }.map { stored ->
+        if (stored.isNullOrEmpty()) {
+            ""
+        } else {
+            CredentialCipher.decrypt(stored)
+                ?: "".also { PikoLog.w(TAG, "Failed to decrypt TMDB API key; treating as unset") }
+        }
+    }.distinctUntilChanged()
+
+    override suspend fun setTmdbApiKey(apiKey: String) {
+        val sealed = if (apiKey.isEmpty()) {
+            ""
+        } else {
+            runCatching { CredentialCipher.encrypt(apiKey) }
+                .onFailure { PikoLog.w(TAG, "Failed to encrypt TMDB API key; skipping save", it) }
+                .getOrNull() ?: return
+        }
+        context.dataStore.edit { preferences ->
+            if (sealed.isEmpty()) preferences.remove(PreferencesKeys.TMDB_API_KEY) else preferences[PreferencesKeys.TMDB_API_KEY] = sealed
+        }
+    }
+
+    override val tmdbMirrorUrlFlow: Flow<String> = preference { it[PreferencesKeys.TMDB_MIRROR_URL].orEmpty() }
+    override suspend fun setTmdbMirrorUrl(url: String) {
+        context.dataStore.edit { preferences ->
+            if (url.isEmpty()) preferences.remove(PreferencesKeys.TMDB_MIRROR_URL) else preferences[PreferencesKeys.TMDB_MIRROR_URL] = url
+        }
+    }
+
+    override val bangumiTokenFlow: Flow<String> = preference { it[PreferencesKeys.BANGUMI_TOKEN] }.map { stored ->
+        if (stored.isNullOrEmpty()) {
+            ""
+        } else {
+            CredentialCipher.decrypt(stored)
+                ?: "".also { PikoLog.w(TAG, "Failed to decrypt Bangumi token; treating as unset") }
+        }
+    }.distinctUntilChanged()
+
+    override suspend fun setBangumiToken(token: String) {
+        val sealed = if (token.isEmpty()) {
+            ""
+        } else {
+            runCatching { CredentialCipher.encrypt(token) }
+                .onFailure { PikoLog.w(TAG, "Failed to encrypt Bangumi token; skipping save", it) }
+                .getOrNull() ?: return
+        }
+        context.dataStore.edit { preferences ->
+            if (sealed.isEmpty()) preferences.remove(PreferencesKeys.BANGUMI_TOKEN) else preferences[PreferencesKeys.BANGUMI_TOKEN] = sealed
+        }
+    }
+
+    override val bangumiMirrorUrlFlow: Flow<String> = preference { it[PreferencesKeys.BANGUMI_MIRROR_URL].orEmpty() }
+    override suspend fun setBangumiMirrorUrl(url: String) {
+        context.dataStore.edit { preferences ->
+            if (url.isEmpty()) preferences.remove(PreferencesKeys.BANGUMI_MIRROR_URL) else preferences[PreferencesKeys.BANGUMI_MIRROR_URL] = url
+        }
+    }
+
+    override val nfoMetadataEnabledFlow: Flow<Boolean> = preference { it[PreferencesKeys.NFO_METADATA_ENABLED] ?: true }
+    override suspend fun setNfoMetadataEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.NFO_METADATA_ENABLED] = enabled
         }
     }
 }

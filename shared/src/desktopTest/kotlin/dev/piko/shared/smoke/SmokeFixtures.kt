@@ -205,6 +205,16 @@ class MemoryPreferences : PikoUserPreferences {
             metaTubeTokensByAccount.computeIfAbsent(account) { MutableStateFlow("") }.value = token
         }
     }
+    override val tmdbApiKeyFlow = MutableStateFlow("")
+    override suspend fun setTmdbApiKey(apiKey: String) { tmdbApiKeyFlow.value = apiKey }
+    override val tmdbMirrorUrlFlow = MutableStateFlow("")
+    override suspend fun setTmdbMirrorUrl(url: String) { tmdbMirrorUrlFlow.value = url }
+    override val bangumiTokenFlow = MutableStateFlow("")
+    override suspend fun setBangumiToken(token: String) { bangumiTokenFlow.value = token }
+    override val bangumiMirrorUrlFlow = MutableStateFlow("")
+    override suspend fun setBangumiMirrorUrl(url: String) { bangumiMirrorUrlFlow.value = url }
+    override val nfoMetadataEnabledFlow = MutableStateFlow(true)
+    override suspend fun setNfoMetadataEnabled(enabled: Boolean) { nfoMetadataEnabledFlow.value = enabled }
 }
 
 /** 内存会话存储，行为与两端的实现一致：会话、上次账号、密码三份各自独立。 */

@@ -46,6 +46,8 @@ import dev.piko.shared.upload.PikoUploadSources
 import dev.piko.shared.net.PikPakDomainSelector
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
+import dev.piko.shared.library.LibraryCoordinator
+import dev.piko.shared.library.LibraryMetadataHttp
 import dev.piko.shared.media.subtitle.OnlineSubtitleService
 import dev.piko.shared.scrape.MetaTubeService
 import kotlinx.coroutines.CancellationException
@@ -86,6 +88,8 @@ class PikoServices(
     val metaTube: MetaTubeService? = null,
     /** 播放器在线字幕检索服务（迅雷 / SubtitleCat），两端传入；为 null 时隐藏在线字幕入口（iOS / 截图环境）。 */
     val onlineSubtitles: OnlineSubtitleService? = null,
+    /** 媒体库远程元数据（TMDB / Bangumi）使用的 HTTP 客户端工厂。 */
+    libraryMetadataHttp: LibraryMetadataHttp? = null,
     localFileAccess: (((String) -> Unit) -> dev.piko.shared.data.LocalFileAccess)? = null,
     treeDatabaseFactory: PikoTreeDatabaseFactory? = null,
     durableDatabaseFactory: PikoTreeDatabaseFactory? = null,
@@ -149,6 +153,14 @@ class PikoServices(
         driveRepository, CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate),
     )
     val driveWorkspace by lazy { dev.piko.shared.presentation.DriveWorkspace(driveRepository, cacheStore, backgroundScope) }
+    val libraryCoordinator: LibraryCoordinator = LibraryCoordinator(
+        driveRepository = driveRepository,
+        preferences = preferences,
+        cacheStore = cacheStore,
+        metaTubeService = metaTube,
+        scope = backgroundScope,
+        metadataHttp = libraryMetadataHttp,
+    )
     val saveTargets = dev.piko.shared.state.SaveTargetBinding({ driveRepository.currentAccount }, driveRepository.accountChanges)
     private val _openDriveRequested = MutableStateFlow(false)
     val openDriveRequested: StateFlow<Boolean> = _openDriveRequested.asStateFlow()
