@@ -369,11 +369,20 @@ fun projectLibrary(
             )
         }
 
-        val mainEntries = entries.filter { it.role == BindingRole.MAIN }
-        val extraEntries = entries.filter {
-            it.role == BindingRole.EXTRA || it.role == BindingRole.TRAILER || it.role == BindingRole.SAMPLE
-        }
-        val subtitleEntries = entries.filter { it.role == BindingRole.SUBTITLE }
+        val mainEntries = deduplicateVersionEntries(
+            entries.filter { it.role == BindingRole.MAIN },
+            foldersById,
+        )
+        val extraEntries = deduplicateVersionEntries(
+            entries.filter {
+                it.role == BindingRole.EXTRA || it.role == BindingRole.TRAILER || it.role == BindingRole.SAMPLE
+            },
+            foldersById,
+        )
+        val subtitleEntries = deduplicateVersionEntries(
+            entries.filter { it.role == BindingRole.SUBTITLE },
+            foldersById,
+        )
 
         // Group main entries by unitKey when episodic units exist.
         val unitMetadataMap = canonicalUnitsByWork[workKey].orEmpty()
@@ -404,8 +413,8 @@ fun projectLibrary(
 
         val unitDetails = mainByUnit.entries.map { (uKey, uEntries) ->
             val unitMeta = unitMetadataMap[uKey]
-            val sortedParts = uEntries.filter { it.partIndex != null }.sortedBy { it.partIndex }
-            val versionList = sortVersionEntries(uEntries)
+            val versionList = deduplicateVersionEntries(uEntries, foldersById)
+            val sortedParts = versionList.filter { it.partIndex != null }.sortedBy { it.partIndex }
             val group = MultiVersionGroup(
                 workKey = workKey,
                 unitKey = uKey,
@@ -433,8 +442,8 @@ fun projectLibrary(
             ),
         )
 
-        val sortedUnitlessMain = sortVersionEntries(unitlessMain)
-        val topLevelParts = unitlessMain.filter { it.partIndex != null }.sortedBy { it.partIndex }
+        val sortedUnitlessMain = deduplicateVersionEntries(unitlessMain, foldersById)
+        val topLevelParts = sortedUnitlessMain.filter { it.partIndex != null }.sortedBy { it.partIndex }
         val mainVersions = MultiVersionGroup(
             workKey = workKey,
             unitKey = null,
@@ -454,9 +463,19 @@ fun projectLibrary(
             multiVersionGroups.add(mainVersions)
         }
 
-        val primaryEntry = mainVersions.versions.firstOrNull() ?: entries.firstOrNull()
-        val videoCount = resolvedFiles.count { it.file.isVideo }
-        val imageCount = resolvedFiles.count { it.file.isImage }
+        val primaryEntry = mainVersions.versions.firstOrNull() ?: mainEntries.firstOrNull() ?: entries.firstOrNull()
+        val seenWorkFileIds = HashSet<String>()
+        val seenWorkGcids = HashSet<String>()
+        var videoCount = 0
+        var imageCount = 0
+        for (resolved in resolvedFiles) {
+            val file = resolved.file
+            if (!seenWorkFileIds.add(file.fileId)) continue
+            val normGcid = file.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+            if (normGcid != null && !seenWorkGcids.add(normGcid)) continue
+            if (file.isVideo) videoCount++
+            if (file.isImage) imageCount++
+        }
         val thumbnails = resolvedFiles.mapNotNull { it.file.thumbnailUrl?.takeIf(String::isNotBlank) }
             .distinct()
             .take(MAX_COLLAGE_THUMBNAILS)
@@ -696,6 +715,61 @@ private fun parseUnitKeyFallback(unitKey: String): Pair<Int?, Int?> {
         return null to m.groupValues[1].toIntOrNull()
     }
     return null to null
+}
+
+private fun folderPathMetrics(
+    parentId: String,
+    foldersById: Map<String, LibraryFileInput>,
+): Pair<Int, Int> {
+    var depth = 0
+    var charLength = 0
+    var currentId = parentId
+    val visited = HashSet<String>()
+    while (currentId.isNotEmpty() && visited.add(currentId)) {
+        val folder = foldersById[currentId] ?: break
+        depth++
+        charLength += folder.name.length
+        currentId = folder.parentId
+    }
+    return depth to charLength
+}
+
+/**
+ * Deduplicates [MultiVersionEntry] items within a unit or work by [MultiVersionEntry.fileId] and by
+ * normalized content hash ([MultiVersionEntry.gcid]): identical byte copies in different folders are
+ * duplicates, not distinct playback versions. Keeps the highest-priority copy (MANUAL > higher
+ * confidence > shorter folder path > shorter file name) before sorting for playback display.
+ */
+private fun deduplicateVersionEntries(
+    entries: List<MultiVersionEntry>,
+    foldersById: Map<String, LibraryFileInput>,
+): List<MultiVersionEntry> {
+    if (entries.size <= 1) return entries
+    val pathCache = HashMap<String, Pair<Int, Int>>()
+    fun pathOf(parentId: String): Pair<Int, Int> =
+        pathCache.getOrPut(parentId) { folderPathMetrics(parentId, foldersById) }
+
+    val prioritized = entries.sortedWith(
+        compareBy<MultiVersionEntry>(
+            { if (it.source == BindingSource.MANUAL) 0 else 1 },
+        ).thenByDescending { it.confidence }
+            .thenBy { pathOf(it.parentId).first }
+            .thenBy { pathOf(it.parentId).second }
+            .thenBy { it.fileName.length }
+            .thenBy { it.fileName.lowercase() }
+            .thenBy { it.fileId },
+    )
+
+    val seenFileIds = HashSet<String>(prioritized.size)
+    val seenGcids = HashSet<String>(prioritized.size)
+    val unique = ArrayList<MultiVersionEntry>(prioritized.size)
+    for (entry in prioritized) {
+        if (!seenFileIds.add(entry.fileId)) continue
+        val normGcid = entry.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+        if (normGcid != null && !seenGcids.add(normGcid)) continue
+        unique.add(entry)
+    }
+    return sortVersionEntries(unique)
 }
 
 private fun sortVersionEntries(entries: List<MultiVersionEntry>): List<MultiVersionEntry> =

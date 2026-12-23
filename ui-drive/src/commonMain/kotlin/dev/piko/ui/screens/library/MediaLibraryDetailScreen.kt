@@ -608,12 +608,19 @@ private fun WorkVersionSwitcherSection(
 ) {
     val isEInk = LocalAppearance.current.isEInk
     val borderColor = MaterialTheme.colorScheme.islandBorderColor
+    val isMultiVersion = versions.size > 1
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeading(tr("播放版本", "Versions", "再生バージョン", "재생 버전", "播放版本"))
+        SectionHeading(
+            if (isMultiVersion) {
+                tr("播放版本", "Versions", "再生バージョン", "재생 버전", "播放版本")
+            } else {
+                tr("媒体文件", "Media file", "メディアファイル", "미디어 파일", "媒體檔案")
+            },
+        )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             versions.forEach { version ->
-                val isSelected = version.versionId == selectedVersionId
+                val isSelected = isMultiVersion && version.versionId == selectedVersionId
                 val shape = MaterialTheme.shapes.medium
                 val containerColor = when {
                     isEInk -> Color.White
@@ -632,7 +639,7 @@ private fun WorkVersionSwitcherSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(shape)
-                        .clickable { onSelectVersion(version) },
+                        .then(if (isMultiVersion) Modifier.clickable { onSelectVersion(version) } else Modifier),
                 ) {
                     Row(
                         modifier = Modifier

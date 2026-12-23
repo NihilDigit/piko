@@ -56,7 +56,7 @@ object LibraryClueExtractor {
      * Bumped whenever extraction semantics improve materially so stale [BindingSource.AUTO] bindings
      * from earlier versions are re-evaluated on the next scan while preserving [BindingSource.MANUAL] bindings.
      */
-    const val EXTRACTOR_VERSION: Int = 3
+    const val EXTRACTOR_VERSION: Int = 4
 
     fun extract(
         file: LibraryFileInput,
@@ -83,7 +83,7 @@ object LibraryClueExtractor {
         val avCode = avInfo?.code
 
         val anitomy = if (avCode == null) parseMediaFilenameWithAnitomy(file.name) else ParsedMediaFilename()
-        val role = resolveRole(file.name, parsed, anitomy)
+        val role = resolveRole(file.name, parsed, anitomy, parentFolderName)
         val versionAttrs = extractVersionAttrs(file.name, parsed, anitomy, parentFolderName)
         val partIndex = extractPartIndex(file.name, parsed)
 
@@ -181,6 +181,7 @@ object LibraryClueExtractor {
         fileName: String,
         parsed: ParsedName,
         anitomy: ParsedMediaFilename,
+        parentFolderName: String? = null,
     ): BindingRole {
         if (parsed.fileKind == FileKind.SUBTITLE) return BindingRole.SUBTITLE
         val stem = stripKnownExtension(fileName)
@@ -198,6 +199,11 @@ object LibraryClueExtractor {
             val normalized = token.trim().lowercase()
             if (isTrailerToken(normalized)) return BindingRole.TRAILER
             if (isExtraToken(normalized)) return BindingRole.EXTRA
+        }
+
+        val trimmedParent = parentFolderName?.trim()?.lowercase()
+        if (trimmedParent != null && EXTRA_PARENT_FOLDER_REGEX.matches(trimmedParent)) {
+            return BindingRole.EXTRA
         }
 
         return when (parsed.section) {
@@ -279,6 +285,11 @@ object LibraryClueExtractor {
         val year: Int?,
     )
 
+    private data class BracketTitleExtraction(
+        val title: String,
+        val isCompound: Boolean,
+    )
+
     private fun extractTitleAndYearFromCandidates(
         anitomy: ParsedMediaFilename,
         parsed: ParsedName,
@@ -292,8 +303,15 @@ object LibraryClueExtractor {
         val bracketTitle = extractTitleFromAllBracketedName(stem, anitomy.releaseGroup)
 
         val fileCandidates = buildList {
+            if (bracketTitle?.isCompound == true) {
+                // All-bracketed spin-off/subtitled releases like `[Group][Series][Spin-off Title][01]...`:
+                // AnitomyJ truncates at the first `]`, so prefer the complete compound title first.
+                add(bracketTitle.title)
+            }
             anitomy.title?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-            bracketTitle?.let(::add)
+            if (bracketTitle != null && !bracketTitle.isCompound) {
+                add(bracketTitle.title)
+            }
             parsed.title?.takeUnless { parsed.opaque || parsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
         }
 
@@ -301,7 +319,7 @@ object LibraryClueExtractor {
             val parentIsSeasonFolder = parentFolderName?.trim()?.let { SEASON_FOLDER_ONLY_REGEX.matches(it) } == true
             if (!parentIsSeasonFolder) {
                 parentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let { rawParent ->
-                    extractTitleFromAllBracketedName(rawParent, null)?.let(::add)
+                    extractTitleFromAllBracketedName(rawParent, null)?.title?.let(::add)
                     add(rawParent)
                 }
                 parentParsed?.title?.takeUnless { parentParsed.opaque || parentParsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -309,7 +327,7 @@ object LibraryClueExtractor {
             val grandIsSeasonFolder = grandParentFolderName?.trim()?.let { SEASON_FOLDER_ONLY_REGEX.matches(it) } == true
             if (!grandIsSeasonFolder) {
                 grandParentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let { rawGrand ->
-                    extractTitleFromAllBracketedName(rawGrand, null)?.let(::add)
+                    extractTitleFromAllBracketedName(rawGrand, null)?.title?.let(::add)
                     add(rawGrand)
                 }
                 grandParentParsed?.title?.takeUnless { grandParentParsed.opaque || grandParentParsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -344,15 +362,20 @@ object LibraryClueExtractor {
         // 2. Folder candidates: supply fallback primary title when filename had none, OR supply alternate
         // titles (e.g. Korean folder "[2005][한] 제5공화국 E01-E41 [완]" for "The Fifth Republic", or
         // "Dr House - House M.D. S01 - S08 (2004 - 2012)" for "Dr House").
-        for (candidate in folderCandidates) {
-            val (segments, year) = cleanTitleSegmentsAndYear(candidate)
-            if (chosenYear == null && year != null) chosenYear = year
-            if (segments.isEmpty()) continue
-            if (chosenTitle == null) {
-                chosenTitle = segments.first()
-                for (seg in segments.drop(1)) addAlternate(seg)
-            } else {
-                for (seg in segments) addAlternate(seg)
+        // Skip folder alternates for compound spin-off titles (e.g. `[Steins;Gate][Soumei Eichi ...]`)
+        // so they never fall back to the parent series pack folder title and collide with main episodes.
+        val allowFolderAlternates = chosenTitle == null || bracketTitle?.isCompound != true
+        if (allowFolderAlternates) {
+            for (candidate in folderCandidates) {
+                val (segments, year) = cleanTitleSegmentsAndYear(candidate)
+                if (chosenYear == null && year != null) chosenYear = year
+                if (segments.isEmpty()) continue
+                if (chosenTitle == null) {
+                    chosenTitle = segments.first()
+                    for (seg in segments.drop(1)) addAlternate(seg)
+                } else {
+                    for (seg in segments) addAlternate(seg)
+                }
             }
         }
 
@@ -380,27 +403,45 @@ object LibraryClueExtractor {
     /**
      * Handles all-bracketed CJK/fansub filenames such as
      * `[DBD-Raws][胜者即是正义][片段][01][1080P][BDRip][HEVC-10bit][FLAC]`
+     * and compound spin-off releases such as
+     * `[DBD-Raws][Steins;Gate][Soumei Eichi no Cognitive Computing][01][1080P][BDRip][HEVC-10bit][FLAC]`
      * where every component is enclosed in `[...]` or `【...】`.
+     *
+     * Collects consecutive title tokens before the episode/extra/tech boundary so spin-off subtitles
+     * remain part of the work title while post-episode version tags (e.g. `[23][Beta.Ver]`) do not.
      */
     private fun extractTitleFromAllBracketedName(
         stem: String,
         anitomyReleaseGroup: String?,
-    ): String? {
+    ): BracketTitleExtraction? {
         val tokens = extractBracketTokens(stem)
         if (tokens.size < 2) return null
+        val outsideBrackets = BRACKET_TAG_REGEX.replace(stem, " ")
+            .replace(DUPLICATE_COPY_SUFFIX_REGEX, " ")
+            .trim()
+        if (outsideBrackets.isNotEmpty()) return null
 
-        val meaningful = mutableListOf<Pair<Int, String>>()
+        val meaningful = mutableListOf<String>()
         for ((index, rawToken) in tokens.withIndex()) {
             val token = rawToken.trim()
             if (token.isEmpty()) continue
             val lower = token.lowercase()
-            if (isTechBracketToken(lower)) continue
-            if (isEpisodeBracketToken(lower)) continue
-            if (isExtraToken(lower) || isTrailerToken(lower)) continue
+            val isBoundary = isTechBracketToken(lower) ||
+                isEpisodeBracketToken(lower) ||
+                isExtraToken(lower) ||
+                isTrailerToken(lower)
+            if (isBoundary) {
+                if (meaningful.isNotEmpty()) break
+                continue
+            }
             if (isReleaseGroupToken(token, lower, index, tokens.size, anitomyReleaseGroup)) continue
-            meaningful.add(index to token)
+            meaningful.add(token)
         }
-        return meaningful.firstOrNull()?.second
+        if (meaningful.isEmpty()) return null
+        return BracketTitleExtraction(
+            title = meaningful.joinToString(" "),
+            isCompound = meaningful.size >= 2,
+        )
     }
 
     private fun extractBracketTokens(stem: String): List<String> =
@@ -598,10 +639,12 @@ object LibraryClueExtractor {
         if (HDR_REGEX.containsMatchIn(combined)) attrs.add("HDR")
         if (DOLBY_VISION_REGEX.containsMatchIn(combined)) attrs.add("Dolby Vision")
         if (REMUX_REGEX.containsMatchIn(combined)) attrs.add("Remux")
-        if (CHINESE_SUB_REGEX.containsMatchIn(combined)) attrs.add(MediaTag.CHINESE_SUBTITLES)
+        // Subtitle and audio-track tags must come from the video filename itself, never leaked
+        // from a parent pack folder (e.g. "[简繁日双语外挂]") onto raw MKV files.
+        if (CHINESE_SUB_REGEX.containsMatchIn(fileName)) attrs.add(MediaTag.CHINESE_SUBTITLES)
         if (UNCENSORED_REGEX.containsMatchIn(combined)) attrs.add(MediaTag.UNCENSORED)
-        if (MANDARIN_REGEX.containsMatchIn(combined)) attrs.add("国语")
-        if (CANTONESE_REGEX.containsMatchIn(combined)) attrs.add("粤语")
+        if (MANDARIN_REGEX.containsMatchIn(fileName)) attrs.add("国语")
+        if (CANTONESE_REGEX.containsMatchIn(fileName)) attrs.add("粤语")
 
         return attrs
     }
@@ -681,10 +724,12 @@ object LibraryClueExtractor {
     private val HDR_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(hdr10\+?|hdr)(?=$|[\s._\-\]\)])""")
     private val DOLBY_VISION_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(dovi|dv|dolby[\s._]?vision|杜比视界)(?=$|[\s._\-\]\)])""")
     private val REMUX_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(remux)(?=$|[\s._\-\]\)])""")
-    private val CHINESE_SUB_REGEX = Regex("""(?i)(?:中字|中文字幕|简中|繁中|简繁|双语|雙語|chs|cht|chi)""")
+    private val EXTRA_PARENT_FOLDER_REGEX = Regex("""^(?:sp|sps|special|specials|ova|oad|extra|extras|bonus|特典|映像特典|特典映像|花絮)$""")
+    private val DUPLICATE_COPY_SUFFIX_REGEX = Regex("""\(\d+\)""")
+    private val CHINESE_SUB_REGEX = Regex("""(?i)(?:中字|中文字幕|简中|繁中|简繁|双语|雙語|(?:^|[\s._\-\[\(])(?:chs|cht|chi)(?=$|[\s._\-\]\)]))""")
     private val UNCENSORED_REGEX = Regex("""(?i)(?:无码|無碼|uncensored|破解|流出)""")
-    private val MANDARIN_REGEX = Regex("""(?i)(?:国语|國語|mandarin)""")
-    private val CANTONESE_REGEX = Regex("""(?i)(?:粤语|粵語|cantonese)""")
+    private val MANDARIN_REGEX = Regex("""(?i)(?:国语|國語|(?:^|[\s._\-\[\(])mandarin(?=$|[\s._\-\]\)]))""")
+    private val CANTONESE_REGEX = Regex("""(?i)(?:粤语|粵語|(?:^|[\s._\-\[\(])cantonese(?=$|[\s._\-\]\)]))""")
 
     private val ANIME_SUBTITLE_MARKERS = setOf("简日", "繁日", "简繁", "简中", "繁中")
     private val SUBTITLE_ATTRS = setOf("简日", "繁日", "简繁", "简中", "繁中", "内封", "内嵌")
