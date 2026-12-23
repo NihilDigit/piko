@@ -510,4 +510,24 @@ interface PikoUserPreferences {
     suspend fun setMetaTubeTokenFor(account: String, token: String) {
         if (account.isNotBlank()) setMetaTubeToken(token)
     }
+
+    /** TMDB API Key 或 v4 Read Access Token。机密，由平台加密存放。空串表示未配置。 */
+    val tmdbApiKeyFlow: Flow<String> get() = flowOf("")
+    suspend fun setTmdbApiKey(apiKey: String) {}
+
+    /** TMDB 自定义镜像基址（如 https://tmdb-mirror.example/3），空串表示使用官方默认地址。 */
+    val tmdbMirrorUrlFlow: Flow<String> get() = flowOf("")
+    suspend fun setTmdbMirrorUrl(url: String) {}
+
+    /** Bangumi API 访问令牌（可选，用于提升限额或访问个人条目）。机密，由平台加密存放。 */
+    val bangumiTokenFlow: Flow<String> get() = flowOf("")
+    suspend fun setBangumiToken(token: String) {}
+
+    /** Bangumi 自定义镜像基址（如 https://bgm-mirror.example），空串表示使用官方默认地址。 */
+    val bangumiMirrorUrlFlow: Flow<String> get() = flowOf("")
+    suspend fun setBangumiMirrorUrl(url: String) {}
+
+    /** 解析网盘同目录 .nfo 元数据文件（Kodi / Emby / Jellyfin 规范），默认开启。 */
+    val nfoMetadataEnabledFlow: Flow<Boolean> get() = flowOf(true)
+    suspend fun setNfoMetadataEnabled(enabled: Boolean) {}
 }

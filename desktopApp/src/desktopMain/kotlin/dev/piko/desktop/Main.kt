@@ -1011,6 +1011,18 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
                 }
             }
         },
+        libraryMetadataHttp = dev.piko.shared.library.LibraryMetadataHttp {
+            createPikoAuxiliaryHttpClient(OkHttp) {
+                engine {
+                    config {
+                        dispatcher(okhttp3.Dispatcher().apply {
+                            maxRequests = 32
+                            maxRequestsPerHost = 8
+                        })
+                    }
+                }
+            }
+        },
     )
 }
 

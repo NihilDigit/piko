@@ -112,5 +112,8 @@ fun createIosServices(
         onlineSubtitles = dev.piko.shared.media.subtitle.OnlineSubtitleService(preferences = preferences) {
             createIosAuxiliaryHttpClient()
         },
+        libraryMetadataHttp = dev.piko.shared.library.LibraryMetadataHttp {
+            createIosAuxiliaryHttpClient()
+        },
     )
 }
