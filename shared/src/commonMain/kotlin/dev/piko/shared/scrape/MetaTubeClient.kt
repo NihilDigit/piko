@@ -106,8 +106,11 @@ class MetaTubeClient(
     }.getOrNull()
 
     companion object {
-        const val DEFAULT_TIMEOUT_MILLIS = 15_000L
-        private val json = Json { ignoreUnknownKeys = true }
+        const val DEFAULT_TIMEOUT_MILLIS = 25_000L
+        private val json = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+        }
     }
 }
 
@@ -180,12 +183,15 @@ data class MetaTubeMovie(
             rawBackdrop
         }
         val studioName = maker.trim().ifEmpty { label.trim() }.ifEmpty { null }
+        val normalizedReleaseDate = releaseDate.trim()
+            .takeIf { it.isNotEmpty() && !it.startsWith("0001-01-01") }
+            ?.removeSuffix("T00:00:00Z")
         return WorkMetadata(
             canonicalKey = "av:$resolvedCode",
             title = resolvedTitle,
             originalTitle = null,
             overview = summary.trim().ifEmpty { null },
-            releaseDate = releaseDate.trim().ifEmpty { null },
+            releaseDate = normalizedReleaseDate,
             posterUrl = poster,
             backdropUrl = backdrop,
             actors = actors.map(String::trim).filter(String::isNotEmpty).distinct(),

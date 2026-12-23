@@ -256,7 +256,10 @@ class MetaTubeService(
 
     /** 按已解析的 [AvInfo] 拉取完整作品元数据。 */
     suspend fun workMetadata(info: AvInfo): Result<WorkMetadata?> {
-        val base = preferences.metaTubeUrlFlow.first().trim().trimEnd('/').ifEmpty { return Result.success(null) }
+        val base = preferences.metaTubeUrlFlow.first().trim().trimEnd('/').ifEmpty {
+            PikoLog.w(TAG, "MetaTube workMetadata skipped for code=${info.code}: server URL is blank")
+            return Result.success(null)
+        }
         val token = preferences.metaTubeTokenFlow.first().trim()
         val client = MetaTubeClient(http, base, token)
         val cacheKey = "$base|${info.code}"
@@ -282,7 +285,7 @@ class MetaTubeService(
                             }
                         }
                     }.onFailure { err ->
-                        PikoLog.d(TAG, "MetaTube metadata lookup failed for code=${info.code}: ${describeLookupError(err)}")
+                        PikoLog.w(TAG, "MetaTube metadata lookup failed for code=${info.code}: ${describeLookupError(err)}")
                     }
                 } finally {
                     cacheLock.withLock {
@@ -381,7 +384,7 @@ class MetaTubeService(
                             }
                         }
                     }.onFailure { err ->
-                        PikoLog.d(TAG, "MetaTube lookup failed for code=${info.code}: ${describeLookupError(err)}")
+                        PikoLog.w(TAG, "MetaTube lookup failed for code=${info.code}: ${describeLookupError(err)}")
                     }
                 } finally {
                     cacheLock.withLock {

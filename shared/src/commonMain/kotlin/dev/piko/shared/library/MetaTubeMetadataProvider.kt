@@ -51,7 +51,12 @@ class MetaTubeMetadataProvider(
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         parseMediaName("$trimmed.mp4").av?.let { return it.code }
-        return normalizeAvCode(trimmed) ?: trimmed.takeIf { it.any(Char::isDigit) && it.any(Char::isLetter) }?.uppercase()
+        normalizeAvCode(trimmed)?.let { return it }
+        val isCompactAsciiCode = trimmed.length in 4..24 &&
+            trimmed.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' } &&
+            trimmed.any { it in '0'..'9' } &&
+            trimmed.any { it in 'A'..'Z' || it in 'a'..'z' }
+        return if (isCompactAsciiCode) trimmed.uppercase() else null
     }
 
     companion object {

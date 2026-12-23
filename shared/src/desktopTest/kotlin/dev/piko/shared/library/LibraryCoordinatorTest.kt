@@ -1106,4 +1106,77 @@ class LibraryCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `CODED section skips uncoded folders and scrapes FC2 and JAV works with MetaTube`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val queries = mutableListOf<String>()
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+            val mockEngine = MockEngine { req ->
+                when (req.url.encodedPath) {
+                    "/v1/movies/search" -> {
+                        val q = req.url.parameters["q"].orEmpty()
+                        queries.add(q)
+                        when (q) {
+                            "FC2-3121790" -> respond(
+                                """{"data":[{"id":"3121790","number":"FC2-3121790","title":"【衝撃の問題作】","provider":"FC2DB","release_date":"2022-11-03T00:00:00Z"}]}""",
+                                headers = jsonHeaders,
+                            )
+                            "AVOP-069" -> respond(
+                                """{"data":[{"id":"AVOP-069","number":"AVOP-069","title":"100人×中出し 上原亜衣","provider":"JavBus","actors":["上原亜衣"],"release_date":"2014-08-01T00:00:00Z"}]}""",
+                                headers = jsonHeaders,
+                            )
+                            else -> respond("""{"error":{"code":404,"message":"info not found"}}""", HttpStatusCode.NotFound, jsonHeaders)
+                        }
+                    }
+                    "/v1/movies/FC2DB/3121790" -> respond(
+                        """{"data":{"id":"3121790","number":"FC2-3121790","title":"【衝撃の問題作】","provider":"FC2DB","maker":"KING POWER D","release_date":"2022-11-03T00:00:00Z"}}""",
+                        headers = jsonHeaders,
+                    )
+                    "/v1/movies/JavBus/AVOP-069" -> respond(
+                        """{"data":{"id":"AVOP-069","number":"AVOP-069","title":"100人×中出し 上原亜衣","provider":"JavBus","actors":["上原亜衣"],"release_date":"2014-08-01T00:00:00Z"}}""",
+                        headers = jsonHeaders,
+                    )
+                    else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, jsonHeaders)
+                }
+            }
+
+            val prefs = MemoryPreferences().apply {
+                metaTubeUrlFlow.value = "https://metatube-server.hf.space/"
+            }
+            val metaTubeService = MetaTubeService(prefs, scope = scope) { HttpClient(mockEngine) }
+            val metaTubeProvider = MetaTubeMetadataProvider(metaTubeService)
+
+            val files = listOf(
+                LibraryFileInput("coded-root", "", "FC2", isFolder = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("uncoded-dir", "coded-root", "英文学を学ぶ有名大学1年生 ちあき", isFolder = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("uncoded-vid", "uncoded-dir", "clip1.mp4", gcid = "GCID_UNCODED", sizeBytes = 900_000_000L, isVideo = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("fc2-vid", "coded-root", "FC2-PPV-3121790.mp4", gcid = "GCID_3121790", sizeBytes = 1_500_000_000L, isVideo = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+                LibraryFileInput("jav-vid", "coded-root", "AVOP-069-U 100人×中出し 上原亜衣.mkv", gcid = "GCID_AVOP069", sizeBytes = 1_800_000_000L, isVideo = true, sectionId = "sec-coded", sectionKind = LibrarySectionKind.CODED),
+            )
+
+            val store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = "test@example.com", saveDelayMillis = 10L)
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = prefs,
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(metaTube = metaTubeProvider) },
+                requestDelayMillis = 0L,
+            )
+            coordinator.addSection("coded-root", "FC2", LibrarySectionKind.CODED)
+
+            // Even with limit = 2, the uncoded folder must NOT consume a scan slot or hit MetaTube.
+            coordinator.scanAndScrape(limit = 2).join()
+
+            assertEquals(setOf("FC2-3121790", "AVOP-069"), queries.toSet(), "Uncoded folders must not be queried on MetaTube")
+            val summary = assertNotNull(coordinator.lastScanSummary.value)
+            assertEquals(2, summary.scannedWorks)
+            assertEquals(2, summary.matchedWorks)
+            assertEquals(0, summary.failedWorks)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

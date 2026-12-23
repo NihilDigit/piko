@@ -246,4 +246,58 @@ class MetaTubeServiceTest {
         assertEquals("http://metatube.test/v1/images/backdrop/FC2/1234567", meta.backdropUrl)
         assertEquals("FC2 卖家", meta.studio)
     }
+
+    @Test
+    fun `handles Go null slices and zero release_date from MetaTube server`() = runBlocking<Unit> {
+        val nullFieldEngine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/movies/search" -> respond(
+                    """{"data":[{"id":"2519228","number":"FC2-2519228","title":"作品标题","provider":"FC2DB","cover_url":"https://img.fc2db.net/2519228.webp","actors":null,"release_date":"0001-01-01T00:00:00Z"}]}""",
+                    headers = json,
+                )
+                "/v1/movies/FC2DB/2519228" -> respond(
+                    """{"data":{"id":"2519228","number":"FC2-2519228","title":"作品标题","summary":null,"provider":"FC2DB","actors":null,"genres":null,"thumb_url":"https://img.fc2db.net/2519228.webp","cover_url":"https://img.fc2db.net/2519228.webp","maker":"KING POWER D","score":0,"runtime":0,"release_date":"0001-01-01T00:00:00Z"}}""",
+                    headers = json,
+                )
+                else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        val prefs = MemoryPreferences().apply {
+            metaTubeUrlFlow.value = "https://metatube-server.hf.space/"
+        }
+        val service = MetaTubeService(prefs) { HttpClient(nullFieldEngine) }
+
+        val meta = service.workMetadata("FC2-PPV-2519228").getOrThrow()!!
+        assertEquals("av:FC2-PPV-2519228", meta.canonicalKey)
+        assertEquals("作品标题", meta.title)
+        assertEquals(null, meta.releaseDate, "Go zero time 0001-01-01T00:00:00Z should normalize to null")
+        assertEquals(emptyList(), meta.actors)
+        assertEquals(emptyList(), meta.tags)
+        assertEquals("https://metatube-server.hf.space/v1/images/primary/FC2DB/2519228", meta.posterUrl)
+    }
+
+    @Test
+    fun `normalizes ISO midnight release_date to YYYY-MM-DD`() = runBlocking<Unit> {
+        val isoEngine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/movies/search" -> respond(
+                    """{"data":[{"id":"3121790","number":"FC2-3121790","title":"地上波ドラマ女優","provider":"FC2DB","release_date":"2022-11-03T00:00:00Z"}]}""",
+                    headers = json,
+                )
+                "/v1/movies/FC2DB/3121790" -> respond(
+                    """{"data":{"id":"3121790","number":"FC2-3121790","title":"地上波ドラマ女優","provider":"FC2DB","maker":"KING POWER D","release_date":"2022-11-03T00:00:00Z"}}""",
+                    headers = json,
+                )
+                else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        val prefs = MemoryPreferences().apply {
+            metaTubeUrlFlow.value = "https://metatube-server.hf.space"
+        }
+        val service = MetaTubeService(prefs) { HttpClient(isoEngine) }
+
+        val meta = service.workMetadata("FC2-PPV-3121790").getOrThrow()!!
+        assertEquals("2022-11-03", meta.releaseDate)
+        assertEquals("KING POWER D", meta.studio)
+    }
 }
