@@ -1,5 +1,13 @@
 package dev.piko.shared.library
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.smoke.FakePikPakServer
 import dev.piko.shared.smoke.MemoryCacheStore
 import dev.piko.shared.smoke.MemoryPreferences
 import kotlinx.coroutines.CompletableDeferred
@@ -124,6 +132,14 @@ class LibraryCoordinatorTest {
                 requestDelayMillis = 0L,
             )
 
+            // When no sections are configured, projection MUST stay empty (no full-Drive dump).
+            assertTrue(coordinator.projection.value.works.isEmpty())
+            coordinator.scanAndScrape(limit = 10).join()
+            assertEquals(0, tmdb.searchCalls)
+
+            // Configure dir1 as a MOVIE_TV section.
+            coordinator.addSection(folderId = "dir1", folderName = "SciFi", kind = LibrarySectionKind.MOVIE_TV)
+
             // Before scraping: unscraped folder collection is projected on the fly.
             val initial = withTimeout(5_000) {
                 coordinator.projection.first { it.works.isNotEmpty() }
@@ -138,6 +154,9 @@ class LibraryCoordinatorTest {
             assertFalse(coordinator.isScanning.value)
             assertNull(coordinator.scanProgress.value)
             assertEquals(1, tmdb.searchCalls)
+            assertEquals(1, coordinator.lastScanSummary.value?.scannedWorks)
+            assertEquals(1, coordinator.lastScanSummary.value?.matchedWorks)
+            assertEquals(0, coordinator.lastScanSummary.value?.failedWorks)
 
             val scraped = withTimeout(5_000) {
                 coordinator.projection.first { p -> p.works.any { it.canonicalKey == "tmdb:movie:693134" } }
@@ -240,6 +259,7 @@ class LibraryCoordinatorTest {
                 providerResolver = { ConfiguredMetadataProviders(metaTube = metaTube, tmdb = tmdb) },
                 requestDelayMillis = 0L,
             )
+            coordinator.addSection(folderId = "root", folderName = "Root", kind = LibrarySectionKind.AUTO)
 
             val hits = coordinator.searchCandidates("User Chosen", kind = WorkKind.MOVIE)
             assertEquals(1, hits.size)
@@ -300,6 +320,7 @@ class LibraryCoordinatorTest {
                 providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb) },
                 requestDelayMillis = 0L,
             )
+            coordinator.addSection(folderId = "root", folderName = "Movies", kind = LibrarySectionKind.MOVIE_TV)
 
             val job = coordinator.scanAndScrape(limit = 5)
             withTimeout(5_000) { entered.await() }
@@ -310,6 +331,187 @@ class LibraryCoordinatorTest {
 
             assertFalse(coordinator.isScanning.value)
             assertNull(coordinator.scanProgress.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `scopes projection and scraping routing strictly to configured sections and reports scan summary`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = listOf(
+                LibraryFileInput(fileId = "anime_dir", parentId = "", name = "Anime", isFolder = true),
+                LibraryFileInput(fileId = "anime_ep", parentId = "anime_dir", name = "Frieren.S01E01.mkv", gcid = "G_ANIME", sizeBytes = 1_000_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "coll_dir", parentId = "", name = "HomeVideos", isFolder = true),
+                LibraryFileInput(fileId = "coll_vid", parentId = "coll_dir", name = "Trip.2024.mp4", gcid = "G_COLL", sizeBytes = 500_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "other_dir", parentId = "", name = "Unscoped", isFolder = true),
+                LibraryFileInput(fileId = "other_vid", parentId = "other_dir", name = "Secret.2024.mkv", gcid = "G_OTHER", sizeBytes = 1_000_000_000L, isVideo = true),
+                // Cyclic folder under anime_dir to verify infinite-loop guard
+                LibraryFileInput(fileId = "cycle_a", parentId = "anime_dir", name = "CycleA", isFolder = true),
+                LibraryFileInput(fileId = "cycle_b", parentId = "cycle_a", name = "CycleB", isFolder = true),
+                LibraryFileInput(fileId = "cycle_back", parentId = "cycle_b", name = "CycleA", isFolder = true),
+            )
+            val cache = MemoryCacheStore()
+            val store = LibraryStore(cacheStore = cache, scope = scope, initialAccount = "test@example.com", saveDelayMillis = 10L)
+
+            val callOrder = mutableListOf<String>()
+            val bangumi = FakeMetadataProvider(
+                providerId = BangumiMetadataProvider.PROVIDER_ID,
+                onSearch = {
+                    callOrder += "bangumi"
+                    Result.failure(RuntimeException("bgm timeout"))
+                },
+            )
+            val tmdb = FakeMetadataProvider(
+                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                onSearch = {
+                    callOrder += "tmdb"
+                    Result.success(emptyList())
+                },
+            )
+
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb, bangumi = bangumi) },
+                requestDelayMillis = 0L,
+            )
+
+            val animeSec = coordinator.addSection("anime_dir", "Anime", LibrarySectionKind.ANIME)
+            val collSec = coordinator.addSection("coll_dir", "HomeVideos", LibrarySectionKind.COLLECTION)
+            assertEquals(2, coordinator.sections.value.size)
+
+            val proj = withTimeout(5_000) {
+                coordinator.projection.first { it.works.size == 2 }
+            }
+            // other_dir MUST NOT appear in projection
+            assertTrue(proj.works.none { it.title == "Unscoped" })
+
+            // Scan: COLLECTION is skipped, ANIME tries Bangumi first then TMDB, and failure is surfaced in lastScanSummary
+            coordinator.scanAndScrape(limit = 10).join()
+            assertEquals(listOf("bangumi", "tmdb"), callOrder)
+            val summary = assertNotNull(coordinator.lastScanSummary.value)
+            assertEquals(1, summary.scannedWorks)
+            assertEquals(0, summary.matchedWorks)
+            assertEquals(1, summary.failedWorks)
+            assertTrue(summary.lastError.orEmpty().contains("bgm timeout"))
+
+            // Update section kind & remove section persist across store reload
+            coordinator.updateSectionKind(animeSec.id, LibrarySectionKind.MOVIE_TV)
+            coordinator.removeSection(collSec.id)
+            assertEquals(1, coordinator.sections.value.size)
+            assertEquals(LibrarySectionKind.MOVIE_TV, coordinator.sections.value.single().kind)
+
+            val reloadedStore = LibraryStore(cacheStore = cache, scope = scope, initialAccount = "test@example.com")
+            reloadedStore.ensureLoaded()
+            assertEquals(1, reloadedStore.state.value.sections.size)
+            assertEquals(LibrarySectionKind.MOVIE_TV, reloadedStore.state.value.sections.single().kind)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `testTmdbConnection and testBangumiConnection verify provider reachability`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+            val engine = MockEngine { req ->
+                when (req.url.encodedPath) {
+                    "/3/configuration" -> respond("""{"images":{}}""", headers = jsonHeaders)
+                    "/v0/me" -> respond("""{"username":"piko","nickname":"PikoUser"}""", headers = jsonHeaders)
+                    "/v0/subjects/1" -> respond("""{"id":1,"name":"Test"}""", headers = jsonHeaders)
+                    else -> respond("""{"status_message":"Not found"}""", HttpStatusCode.NotFound, jsonHeaders)
+                }
+            }
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(),
+                store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = "test@example.com"),
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders() },
+                metadataHttpClient = { HttpClient(engine) },
+            )
+
+            assertTrue(coordinator.testTmdbConnection(apiKey = "test-key", mirrorUrl = "https://tmdb.test").isSuccess)
+            assertTrue(coordinator.testTmdbConnection(apiKey = "", mirrorUrl = "https://tmdb.test").isFailure)
+            val bgmAuth = coordinator.testBangumiConnection(token = "my-token", mirrorUrl = "https://bgm.test")
+            assertTrue(bgmAuth.isSuccess)
+            assertTrue(bgmAuth.getOrThrow().contains("PikoUser"))
+            assertTrue(coordinator.testBangumiConnection(token = "", mirrorUrl = "https://bgm.test").isSuccess)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `DriveTreeLibraryFileSource indexes unindexed section and publishes immediately before debounce`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val server = FakePikPakServer()
+            val movies = server.addFolder("Movies")
+            val movieFile = server.addFile("Dune.Part.Two.2024.2160p.mkv", movies.id, hash = "GCID_DUNE_NEW")
+            val other = server.addFolder("Unscoped")
+            server.addFile("Secret.2024.mkv", other.id, hash = "GCID_SECRET")
+
+            val drive = PikoDriveRepository(server.provider(), MemoryPreferences())
+            // Intentionally long debounce (10s) to verify ensureSectionsIndexed publishes synchronously.
+            val fileSource = DriveTreeLibraryFileSource(
+                driveRepository = drive,
+                scope = scope,
+                debounceMillis = 10_000L,
+            )
+            val tmdb = FakeMetadataProvider(
+                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                onSearch = {
+                    Result.success(
+                        listOf(
+                            MetadataCandidate(
+                                canonicalKey = "tmdb:movie:693134",
+                                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                externalId = "movie:693134",
+                                title = "沙丘2",
+                                kind = WorkKind.MOVIE,
+                                score = 95f,
+                            ),
+                        ),
+                    )
+                },
+                onFetchDetail = { _, _ ->
+                    Result.success(
+                        MetadataFetchResult(
+                            metadata = WorkMetadata(
+                                canonicalKey = "tmdb:movie:693134",
+                                title = "沙丘2",
+                                kind = WorkKind.MOVIE,
+                                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                updatedAt = 1_000L,
+                            ),
+                        ),
+                    )
+                },
+            )
+            val coordinator = LibraryCoordinator(
+                fileSource = fileSource,
+                store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = drive.currentAccount),
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb) },
+                requestDelayMillis = 0L,
+            )
+
+            // Add unindexed section and immediately scan without waiting for debounce.
+            coordinator.addSection(movies.id, "Movies", LibrarySectionKind.MOVIE_TV)
+            coordinator.scanAndScrape(limit = 10).join()
+
+            assertTrue(fileSource.files.value.any { it.fileId == movieFile.id })
+            assertTrue(fileSource.files.value.none { it.name == "Secret.2024.mkv" })
+            assertEquals(1, tmdb.searchCalls)
+            assertEquals(1, coordinator.lastScanSummary.value?.scannedWorks)
+            assertEquals(1, coordinator.lastScanSummary.value?.matchedWorks)
         } finally {
             scope.cancel()
         }

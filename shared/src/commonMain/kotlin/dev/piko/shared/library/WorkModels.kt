@@ -23,6 +23,35 @@ enum class LibraryCategory {
     COLLECTION,
 }
 
+/** Content routing mode for a user-configured Media Library folder section. */
+@Serializable
+enum class LibrarySectionKind {
+    AUTO,
+    MOVIE_TV,
+    ANIME,
+    CODED,
+    COLLECTION,
+}
+
+/** User-selected Drive folder subtree included in the Media Library. */
+@Serializable
+data class LibrarySection(
+    val id: String,
+    val folderId: String,
+    val folderName: String,
+    val kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+)
+
+/** Diagnostic summary emitted at the end of a [LibraryCoordinator.scanAndScrape] pass. */
+@Serializable
+data class LibraryScanSummary(
+    val scannedWorks: Int = 0,
+    val matchedWorks: Int = 0,
+    val failedWorks: Int = 0,
+    val skippedNoProvider: Int = 0,
+    val lastError: String? = null,
+)
+
 /** Maps a [WorkKind] to its primary [LibraryCategory] filter bucket. */
 fun WorkKind.toLibraryCategory(): LibraryCategory = when (this) {
     WorkKind.MOVIE, WorkKind.TV -> LibraryCategory.MOVIE_TV

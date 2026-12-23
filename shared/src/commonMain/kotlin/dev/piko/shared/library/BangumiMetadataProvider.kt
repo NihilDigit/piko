@@ -14,7 +14,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
+import io.ktor.http.content.TextContent
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.cancel
@@ -28,6 +28,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Pure-Kotlin Ktor [MetadataProvider] for Bangumi API v0 (`https://api.bgm.tv`),
@@ -36,25 +40,42 @@ import kotlinx.serialization.json.contentOrNull
 class BangumiMetadataProvider(
     private val http: HttpClient,
     baseUrl: String = DEFAULT_BASE_URL,
-    private val accessToken: String = "",
+    accessToken: String = "",
     private val userAgent: String = DEFAULT_USER_AGENT,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
     private val clockMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : MetadataProvider {
     override val providerId: String = PROVIDER_ID
 
-    private val base = baseUrl.trim().trimEnd('/')
+    private val base = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE_URL }
+    private val cleanToken = normalizeToken(accessToken)
+
+    /**
+     * Verifies connectivity (and optional Bearer token validity) against Bangumi API v0.
+     */
+    suspend fun testConnection(): Result<String> {
+        return if (cleanToken.isNotBlank()) {
+            get("/v0/me") { body ->
+                val user = json.decodeFromString(BgmUserResponse.serializer(), body)
+                val label = user.nickname.trim().ifEmpty { user.username.trim() }
+                if (label.isNotEmpty()) "Bangumi 连接成功（已认证：$label）" else "Bangumi 连接成功"
+            }
+        } else {
+            get("/v0/subjects/1") {
+                "Bangumi 连接成功"
+            }
+        }
+    }
 
     override suspend fun search(query: MetadataQuery): Result<List<MetadataCandidate>> {
         val keyword = query.title.trim()
         if (keyword.isEmpty()) return Result.success(emptyList())
 
         val subjectTypes = when (query.kind) {
-            WorkKind.MOVIE, WorkKind.TV -> listOf(SUBJECT_TYPE_REAL)
             WorkKind.ANIME -> listOf(SUBJECT_TYPE_ANIME)
             else -> listOf(SUBJECT_TYPE_ANIME, SUBJECT_TYPE_REAL)
         }
-        val payload = json.encodeToString(
+        val payload = requestJson.encodeToString(
             BgmSearchRequest.serializer(),
             BgmSearchRequest(
                 keyword = keyword,
@@ -62,11 +83,14 @@ class BangumiMetadataProvider(
             ),
         )
 
-        return post("/v0/search/subjects", payload) { body ->
+        val primary = post("/v0/search/subjects", payload) { body ->
             val response = json.decodeFromString(BgmSearchResponse.serializer(), body)
-            response.data.map { item ->
+            response.data.mapNotNull { item ->
+                if (item.id <= 0L) return@mapNotNull null
                 val displayTitle = item.nameCn.trim().ifEmpty { item.name.trim() }
+                if (displayTitle.isEmpty()) return@mapNotNull null
                 val originalTitle = item.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
+                val resolvedScore = if (item.score > 0.0) item.score else item.rating?.score ?: 0.0
                 MetadataCandidate(
                     canonicalKey = "bgm:${item.id}",
                     providerId = PROVIDER_ID,
@@ -76,9 +100,67 @@ class BangumiMetadataProvider(
                     releaseDate = item.date?.trim()?.ifEmpty { null },
                     posterUrl = item.images?.bestPoster(),
                     kind = if (item.type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
-                    score = item.score.toFloat(),
+                    score = resolvedScore.toFloat(),
                 )
             }
+        }
+
+        if (primary.isSuccess && !primary.getOrNull().isNullOrEmpty()) {
+            return primary
+        }
+
+        // Fallback to legacy GET /search/subject/{keyword} when v0 POST fails or returns empty.
+        val legacy = searchLegacy(keyword, query.kind)
+        if (legacy.isSuccess && !legacy.getOrNull().isNullOrEmpty()) {
+            return legacy
+        }
+        return if (primary.isFailure) primary else Result.success(emptyList())
+    }
+
+    private suspend fun searchLegacy(
+        keyword: String,
+        kind: WorkKind?,
+    ): Result<List<MetadataCandidate>> = get(
+        path = "/search/subject/${keyword.encodeURLPathPart()}",
+        params = {
+            parameter("responseGroup", "small")
+            if (kind == WorkKind.ANIME) {
+                parameter("type", SUBJECT_TYPE_ANIME)
+            }
+        },
+    ) { body ->
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return@get emptyList()
+        val list = root["list"] as? JsonArray ?: return@get emptyList()
+        list.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val id = (obj["id"] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+            if (id <= 0L) return@mapNotNull null
+            val type = (obj["type"] as? JsonPrimitive)?.intOrNull ?: SUBJECT_TYPE_ANIME
+            if (kind == WorkKind.ANIME && type != SUBJECT_TYPE_ANIME) return@mapNotNull null
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val nameCn = (obj["name_cn"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val displayTitle = nameCn.ifEmpty { name }
+            if (displayTitle.isEmpty()) return@mapNotNull null
+            val originalTitle = name.takeIf { it.isNotEmpty() && it != displayTitle }
+            val date = (obj["air_date"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+            val imagesObj = obj["images"] as? JsonObject
+            val poster = imagesObj?.let { imgs ->
+                (imgs["common"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+                    ?: (imgs["large"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+                    ?: (imgs["medium"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+            }
+            val score = ((obj["rating"] as? JsonObject)?.get("score") as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            MetadataCandidate(
+                canonicalKey = "bgm:$id",
+                providerId = PROVIDER_ID,
+                externalId = id.toString(),
+                title = displayTitle,
+                originalTitle = originalTitle,
+                releaseDate = date,
+                posterUrl = poster,
+                kind = if (type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
+                score = score.toFloat(),
+            )
         }
     }
 
@@ -176,9 +258,10 @@ class BangumiMetadataProvider(
         val body = withTimeoutOrNull(timeoutMillis) {
             http.prepareGet(base + path) {
                 expectSuccess = false
+                header(HttpHeaders.Accept, "application/json")
                 header(HttpHeaders.UserAgent, userAgent)
-                if (accessToken.isNotBlank()) {
-                    header(HttpHeaders.Authorization, "Bearer ${accessToken.trim()}")
+                if (cleanToken.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $cleanToken")
                 }
                 params()
             }.execute { response ->
@@ -204,12 +287,12 @@ class BangumiMetadataProvider(
         val body = withTimeoutOrNull(timeoutMillis) {
             http.preparePost(base + path) {
                 expectSuccess = false
+                header(HttpHeaders.Accept, "application/json")
                 header(HttpHeaders.UserAgent, userAgent)
-                if (accessToken.isNotBlank()) {
-                    header(HttpHeaders.Authorization, "Bearer ${accessToken.trim()}")
+                if (cleanToken.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $cleanToken")
                 }
-                contentType(ContentType.Application.Json)
-                setBody(jsonBody)
+                setBody(TextContent(jsonBody, ContentType.Application.Json))
             }.execute { response ->
                 try {
                     val text = response.bodyAsText()
@@ -238,6 +321,16 @@ class BangumiMetadataProvider(
         private const val SUBJECT_TYPE_REAL = 6
         private const val MAX_TAGS = 12
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+        private val requestJson = Json { encodeDefaults = true }
+
+        internal fun normalizeToken(raw: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed.startsWith("Bearer ", ignoreCase = true)) {
+                trimmed.substring(7).trim()
+            } else {
+                trimmed
+            }
+        }
     }
 }
 
@@ -258,6 +351,11 @@ private data class BgmSearchResponse(
 )
 
 @Serializable
+private data class BgmRating(
+    val score: Double = 0.0,
+)
+
+@Serializable
 private data class BgmSearchItem(
     val id: Long = 0L,
     val type: Int = 2,
@@ -265,7 +363,14 @@ private data class BgmSearchItem(
     @SerialName("name_cn") val nameCn: String = "",
     val date: String? = null,
     val score: Double = 0.0,
+    val rating: BgmRating? = null,
     val images: BgmImages? = null,
+)
+
+@Serializable
+private data class BgmUserResponse(
+    val username: String = "",
+    val nickname: String = "",
 )
 
 @Serializable

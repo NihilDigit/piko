@@ -26,13 +26,14 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class LibrarySnapshot(
     val version: Int = CURRENT_VERSION,
+    val sections: List<LibrarySection> = emptyList(),
     val metadataByKey: Map<String, WorkMetadata> = emptyMap(),
     val unitsByWorkKey: Map<String, List<WorkUnit>> = emptyMap(),
     val bindings: List<WorkBinding> = emptyList(),
     val aliases: List<WorkKeyAlias> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = metadataByKey.isEmpty() && unitsByWorkKey.isEmpty() && bindings.isEmpty() && aliases.isEmpty()
+        get() = sections.isEmpty() && metadataByKey.isEmpty() && unitsByWorkKey.isEmpty() && bindings.isEmpty() && aliases.isEmpty()
 
     companion object {
         const val CURRENT_VERSION = 1
@@ -126,6 +127,84 @@ class LibraryStore(
     }
 
     /**
+     * Adds or updates a configured [LibrarySection] for [folderId] in the active account's snapshot.
+     */
+    suspend fun addSection(
+        folderId: String,
+        folderName: String,
+        kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+    ): LibrarySection {
+        val normalizedFolderId = folderId.trim()
+        val normalizedName = folderName.trim().ifEmpty { if (normalizedFolderId.isEmpty()) "网盘根目录" else normalizedFolderId }
+        ensureLoaded()
+        return lock.withLock {
+            val current = _state.value
+            val existing = current.sections.firstOrNull { it.folderId == normalizedFolderId }
+            val section = if (existing != null) {
+                existing.copy(folderName = normalizedName, kind = kind)
+            } else {
+                LibrarySection(
+                    id = sectionIdFor(normalizedFolderId),
+                    folderId = normalizedFolderId,
+                    folderName = normalizedName,
+                    kind = kind,
+                )
+            }
+            val updatedSections = if (existing != null) {
+                current.sections.map { if (it.id == existing.id) section else it }
+            } else {
+                current.sections + section
+            }
+            if (updatedSections != current.sections) {
+                _state.value = current.copy(sections = updatedSections)
+                dirty = true
+                scheduleSaveLocked()
+            }
+            section
+        }
+    }
+
+    /** Removes a configured [LibrarySection] by [id]. */
+    suspend fun removeSection(id: String): Boolean {
+        val normalizedId = id.trim()
+        if (normalizedId.isEmpty()) return false
+        ensureLoaded()
+        return lock.withLock {
+            val current = _state.value
+            val updatedSections = current.sections.filterNot { it.id == normalizedId }
+            if (updatedSections.size == current.sections.size) return@withLock false
+            _state.value = current.copy(sections = updatedSections)
+            dirty = true
+            scheduleSaveLocked()
+            true
+        }
+    }
+
+    /** Updates the [LibrarySectionKind] of an existing [LibrarySection]. */
+    suspend fun updateSectionKind(id: String, kind: LibrarySectionKind): Boolean {
+        val normalizedId = id.trim()
+        if (normalizedId.isEmpty()) return false
+        ensureLoaded()
+        return lock.withLock {
+            val current = _state.value
+            var changed = false
+            val updatedSections = current.sections.map { sec ->
+                if (sec.id == normalizedId && sec.kind != kind) {
+                    changed = true
+                    sec.copy(kind = kind)
+                } else {
+                    sec
+                }
+            }
+            if (!changed) return@withLock false
+            _state.value = current.copy(sections = updatedSections)
+            dirty = true
+            scheduleSaveLocked()
+            true
+        }
+    }
+
+    /**
      * Upserts scraped work metadata, optional episodic units, bindings, and aliases.
      *
      * - Never overwrites valid existing metadata with blank/empty metadata.
@@ -180,6 +259,7 @@ class LibraryStore(
 
             val next = LibrarySnapshot(
                 version = LibrarySnapshot.CURRENT_VERSION,
+                sections = current.sections,
                 metadataByKey = updatedMetaMap,
                 unitsByWorkKey = updatedUnitsMap,
                 bindings = mergedBindings,
@@ -241,6 +321,7 @@ class LibraryStore(
 
             val next = LibrarySnapshot(
                 version = LibrarySnapshot.CURRENT_VERSION,
+                sections = current.sections,
                 metadataByKey = updatedMetaMap,
                 unitsByWorkKey = updatedUnitsMap,
                 bindings = mergedBindings,
@@ -340,8 +421,10 @@ class LibraryStore(
             incoming = overlay.bindings,
             aliases = aliases,
         )
+        val sections = mergeSections(base.sections, overlay.sections)
         return LibrarySnapshot(
             version = LibrarySnapshot.CURRENT_VERSION,
+            sections = sections,
             metadataByKey = metadata,
             unitsByWorkKey = units,
             bindings = bindings,
@@ -361,6 +444,25 @@ class LibraryStore(
 
         internal fun snapshotKey(account: String): String =
             "library-metadata-${accountPreferenceKey(account)}.json"
+
+        internal fun sectionIdFor(folderId: String): String =
+            "sec:${folderId.trim().ifEmpty { "root" }}"
+
+        private fun mergeSections(
+            base: List<LibrarySection>,
+            overlay: List<LibrarySection>,
+        ): List<LibrarySection> {
+            if (overlay.isEmpty()) return base
+            if (base.isEmpty()) return overlay
+            val byFolderId = LinkedHashMap<String, LibrarySection>(base.size + overlay.size)
+            for (sec in base) {
+                byFolderId[sec.folderId] = sec
+            }
+            for (sec in overlay) {
+                byFolderId[sec.folderId] = sec
+            }
+            return byFolderId.values.toList()
+        }
 
         private fun mergeAliases(
             existing: List<WorkKeyAlias>,

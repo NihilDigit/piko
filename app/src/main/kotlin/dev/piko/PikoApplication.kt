@@ -239,6 +239,7 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
                 createPikoAuxiliaryHttpClient(OkHttp) {
                     engine {
                         config {
+                            proxySelector(PikoProxySelector)
                             dispatcher(okhttp3.Dispatcher().apply {
                                 maxRequests = 32
                                 maxRequestsPerHost = 8

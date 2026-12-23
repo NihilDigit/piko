@@ -26,71 +26,114 @@ import kotlinx.serialization.json.Json
  */
 class TmdbMetadataProvider(
     private val http: HttpClient,
-    private val apiKey: String,
+    apiKey: String,
     baseUrl: String = DEFAULT_BASE_URL,
     imageBaseUrl: String = DEFAULT_IMAGE_BASE_URL,
-    private val useBearerAuth: Boolean = apiKey.trim().count { it == '.' } == 2,
+    private val useBearerAuth: Boolean = normalizeApiKey(apiKey).count { it == '.' } == 2,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
     private val clockMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : MetadataProvider {
     override val providerId: String = PROVIDER_ID
 
-    private val base = baseUrl.trim().trimEnd('/')
+    private val cleanApiKey = normalizeApiKey(apiKey)
+    private val base = normalizeBaseUrl(baseUrl)
     private val imageBase = imageBaseUrl.trim().trimEnd('/')
+
+    /** Verifies connectivity and API key / Bearer token validity against TMDB `/configuration`. */
+    suspend fun testConnection(): Result<String> {
+        if (cleanApiKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("TMDB API Key 不能为空"))
+        }
+        return get(path = "/configuration") {
+            "TMDB 连接成功"
+        }
+    }
 
     override suspend fun search(query: MetadataQuery): Result<List<MetadataCandidate>> {
         val trimmedTitle = query.title.trim()
-        if (trimmedTitle.isEmpty() || apiKey.isBlank()) return Result.success(emptyList())
+        if (trimmedTitle.isEmpty() || cleanApiKey.isBlank()) return Result.success(emptyList())
+        val language = query.language.trim().ifEmpty { "zh-CN" }
 
-        val endpoint = when (query.kind) {
-            WorkKind.MOVIE -> "/search/movie"
-            WorkKind.TV, WorkKind.ANIME -> "/search/tv"
-            else -> "/search/multi"
-        }
-
-        return get(
-            path = endpoint,
-            params = {
-                parameter("query", trimmedTitle)
-                parameter("language", query.language)
-                parameter("include_adult", "false")
-                if (query.year != null) {
-                    when (query.kind) {
-                        WorkKind.MOVIE -> parameter("year", query.year)
-                        WorkKind.TV, WorkKind.ANIME -> parameter("first_air_date_year", query.year)
-                        else -> Unit
-                    }
+        return when (query.kind) {
+            WorkKind.MOVIE -> {
+                val first = searchEndpoint("/search/movie", trimmedTitle, language, query.year, WorkKind.MOVIE)
+                if (query.year != null && first.isSuccess && first.getOrNull().isNullOrEmpty()) {
+                    searchEndpoint("/search/movie", trimmedTitle, language, null, WorkKind.MOVIE)
+                } else {
+                    first
                 }
-            },
-        ) { body ->
-            val response = json.decodeFromString(TmdbSearchResponse.serializer(), body)
-            response.results.mapNotNull { item ->
-                val resolvedKind = when (item.mediaType) {
-                    "movie" -> WorkKind.MOVIE
-                    "tv" -> WorkKind.TV
-                    else -> when (query.kind) {
-                        WorkKind.MOVIE -> WorkKind.MOVIE
-                        WorkKind.TV, WorkKind.ANIME -> WorkKind.TV
-                        else -> return@mapNotNull null
-                    }
-                }
-                val title = (item.title ?: item.name)?.trim().orEmpty()
-                if (title.isEmpty()) return@mapNotNull null
-                val originalTitle = (item.originalTitle ?: item.originalName)?.trim()?.takeIf { it.isNotEmpty() && it != title }
-                val date = (item.releaseDate ?: item.firstAirDate)?.trim()?.takeIf { it.isNotEmpty() }
-                val typeSegment = if (resolvedKind == WorkKind.TV) "tv" else "movie"
-                MetadataCandidate(
-                    canonicalKey = "tmdb:$typeSegment:${item.id}",
-                    providerId = PROVIDER_ID,
-                    externalId = "$typeSegment:${item.id}",
-                    title = title,
-                    originalTitle = originalTitle,
-                    releaseDate = date,
-                    posterUrl = imageUrl(item.posterPath, POSTER_SIZE),
-                    kind = resolvedKind,
-                    score = item.popularity.toFloat(),
-                )
             }
+            WorkKind.TV -> {
+                val first = searchEndpoint("/search/tv", trimmedTitle, language, query.year, WorkKind.TV)
+                if (query.year != null && first.isSuccess && first.getOrNull().isNullOrEmpty()) {
+                    searchEndpoint("/search/tv", trimmedTitle, language, null, WorkKind.TV)
+                } else {
+                    first
+                }
+            }
+            WorkKind.ANIME -> {
+                val tvFirst = searchEndpoint("/search/tv", trimmedTitle, language, query.year, WorkKind.TV)
+                val tvResult = if (query.year != null && tvFirst.isSuccess && tvFirst.getOrNull().isNullOrEmpty()) {
+                    searchEndpoint("/search/tv", trimmedTitle, language, null, WorkKind.TV)
+                } else {
+                    tvFirst
+                }
+                if (tvResult.isSuccess && tvResult.getOrNull().isNullOrEmpty()) {
+                    // Anime films live under TMDB /search/movie rather than /search/tv.
+                    val movieFallback = searchEndpoint("/search/movie", trimmedTitle, language, null, WorkKind.MOVIE)
+                    if (movieFallback.isSuccess) movieFallback else tvResult
+                } else {
+                    tvResult
+                }
+            }
+            else -> searchEndpoint("/search/multi", trimmedTitle, language, null, null)
+        }
+    }
+
+    private suspend fun searchEndpoint(
+        endpoint: String,
+        trimmedTitle: String,
+        language: String,
+        year: Int?,
+        forcedKind: WorkKind?,
+    ): Result<List<MetadataCandidate>> = get(
+        path = endpoint,
+        params = {
+            parameter("query", trimmedTitle)
+            parameter("language", language)
+            parameter("include_adult", "false")
+            if (year != null) {
+                when (forcedKind) {
+                    WorkKind.MOVIE -> parameter("year", year)
+                    WorkKind.TV, WorkKind.ANIME -> parameter("first_air_date_year", year)
+                    else -> Unit
+                }
+            }
+        },
+    ) { body ->
+        val response = json.decodeFromString(TmdbSearchResponse.serializer(), body)
+        response.results.mapNotNull { item ->
+            val resolvedKind = when (item.mediaType) {
+                "movie" -> WorkKind.MOVIE
+                "tv" -> WorkKind.TV
+                else -> forcedKind ?: return@mapNotNull null
+            }
+            val title = (item.title ?: item.name)?.trim().orEmpty()
+            if (title.isEmpty()) return@mapNotNull null
+            val originalTitle = (item.originalTitle ?: item.originalName)?.trim()?.takeIf { it.isNotEmpty() && it != title }
+            val date = (item.releaseDate ?: item.firstAirDate)?.trim()?.takeIf { it.isNotEmpty() }
+            val typeSegment = if (resolvedKind == WorkKind.TV) "tv" else "movie"
+            MetadataCandidate(
+                canonicalKey = "tmdb:$typeSegment:${item.id}",
+                providerId = PROVIDER_ID,
+                externalId = "$typeSegment:${item.id}",
+                title = title,
+                originalTitle = originalTitle,
+                releaseDate = date,
+                posterUrl = imageUrl(item.posterPath, POSTER_SIZE),
+                kind = resolvedKind,
+                score = item.popularity.toFloat(),
+            )
         }
     }
 
@@ -104,7 +147,7 @@ class TmdbMetadataProvider(
         kind: WorkKind?,
         language: String,
     ): Result<MetadataFetchResult?> {
-        if (apiKey.isBlank()) return Result.success(null)
+        if (cleanApiKey.isBlank()) return Result.success(null)
         val (typeSegment, numericId) = parseExternalId(externalId, kind) ?: return Result.success(null)
         return if (typeSegment == "tv") {
             fetchTvDetail(numericId, language)
@@ -119,7 +162,7 @@ class TmdbMetadataProvider(
         seasonNumber: Int,
         language: String = "zh-CN",
     ): Result<List<WorkUnit>> {
-        if (apiKey.isBlank()) return Result.success(emptyList())
+        if (cleanApiKey.isBlank()) return Result.success(emptyList())
         val workKey = "tmdb:tv:${tvId.trim()}"
         return get(
             path = "/tv/${tvId.trim().encodeURLPathPart()}/season/$seasonNumber",
@@ -249,10 +292,11 @@ class TmdbMetadataProvider(
         val body = withTimeoutOrNull(timeoutMillis) {
             http.prepareGet(base + path) {
                 expectSuccess = false
+                header(HttpHeaders.Accept, "application/json")
                 if (useBearerAuth) {
-                    header(HttpHeaders.Authorization, "Bearer ${apiKey.trim()}")
+                    header(HttpHeaders.Authorization, "Bearer $cleanApiKey")
                 } else {
-                    parameter("api_key", apiKey.trim())
+                    parameter("api_key", cleanApiKey)
                 }
                 params()
             }.execute { response ->
@@ -289,6 +333,23 @@ class TmdbMetadataProvider(
         private const val MAX_ACTORS = 12
         private const val ANIME_GENRE_ID = 16
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+        internal fun normalizeApiKey(raw: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed.startsWith("Bearer ", ignoreCase = true)) {
+                trimmed.substring(7).trim()
+            } else {
+                trimmed
+            }
+        }
+
+        internal fun normalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return DEFAULT_BASE_URL
+            val afterScheme = trimmed.substringAfter("://", missingDelimiterValue = trimmed)
+            // Bare origin (e.g. https://api.themoviedb.org or https://mirror.example.com) -> append /3
+            return if ('/' !in afterScheme) "$trimmed/3" else trimmed
+        }
     }
 }
 

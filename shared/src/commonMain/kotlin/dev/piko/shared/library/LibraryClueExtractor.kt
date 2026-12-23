@@ -51,7 +51,11 @@ data class ExtractedMediaClue(
  */
 object LibraryClueExtractor {
 
-    fun extract(file: LibraryFileInput, parentFolderName: String? = null): ExtractedMediaClue {
+    fun extract(
+        file: LibraryFileInput,
+        parentFolderName: String? = null,
+        grandParentFolderName: String? = null,
+    ): ExtractedMediaClue {
         val knownKind = when {
             file.isVideo -> FileKind.VIDEO
             file.isImage -> FileKind.IMAGE
@@ -64,8 +68,11 @@ object LibraryClueExtractor {
         val parentParsed = parentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let {
             parseMediaName("$it.mp4", FileKind.VIDEO)
         }
+        val grandParentParsed = grandParentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            parseMediaName("$it.mp4", FileKind.VIDEO)
+        }
 
-        val avInfo = parsed.av ?: parentParsed?.av
+        val avInfo = parsed.av ?: parentParsed?.av ?: grandParentParsed?.av
         val avCode = avInfo?.code
 
         val role = resolveRole(file.name, parsed)
@@ -96,8 +103,14 @@ object LibraryClueExtractor {
             null
         }
 
-        val rawTitle = pickCleanTitle(parsed, parentParsed, parentFolderName)
-        val (cleanTitle, extractedYear) = extractTitleAndYear(rawTitle, file.name, parentFolderName)
+        val (cleanTitle, extractedYear) = extractTitleAndYearFromCandidates(
+            parsed = parsed,
+            parentParsed = parentParsed,
+            parentFolderName = parentFolderName,
+            grandParentParsed = grandParentParsed,
+            grandParentFolderName = grandParentFolderName,
+            fileName = file.name,
+        )
 
         val kindHint = inferWorkKind(
             parsed = parsed,
@@ -166,6 +179,8 @@ object LibraryClueExtractor {
                 episode = m.groupValues[2].toIntOrNull()
             } ?: CJK_EPISODE_REGEX.find(stem)?.let { m ->
                 episode = m.groupValues[1].toIntOrNull()
+            } ?: DASH_OR_BRACKET_EPISODE_REGEX.find(stem)?.let { m ->
+                episode = (1..2).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() }
             }
         }
         if (season == null && parentFolderName != null) {
@@ -176,63 +191,102 @@ object LibraryClueExtractor {
         return season to episode
     }
 
-    private fun pickCleanTitle(
+    private fun extractTitleAndYearFromCandidates(
         parsed: ParsedName,
         parentParsed: ParsedName?,
         parentFolderName: String?,
-    ): String? {
-        val fileTitle = parsed.title?.takeUnless { parsed.opaque || parsed.timed }?.trim()?.takeIf { it.isNotEmpty() }
-        if (fileTitle != null && !GENERIC_TITLE_REGEX.matches(fileTitle)) {
-            return fileTitle
+        grandParentParsed: ParsedName?,
+        grandParentFolderName: String?,
+        fileName: String,
+    ): Pair<String?, Int?> {
+        val candidates = buildList {
+            parsed.title?.takeUnless { parsed.opaque || parsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            val parentIsSeasonFolder = parentFolderName?.trim()?.let { SEASON_FOLDER_ONLY_REGEX.matches(it) } == true
+            if (!parentIsSeasonFolder) {
+                parentParsed?.title?.takeUnless { parentParsed.opaque || parentParsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                parentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            val grandIsSeasonFolder = grandParentFolderName?.trim()?.let { SEASON_FOLDER_ONLY_REGEX.matches(it) } == true
+            if (!grandIsSeasonFolder) {
+                grandParentParsed?.title?.takeUnless { grandParentParsed.opaque || grandParentParsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                grandParentFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
         }
-        val folderTitle = parentParsed?.title?.takeUnless { parentParsed.opaque || parentParsed.timed }
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        if (folderTitle != null && !GENERIC_TITLE_REGEX.matches(folderTitle) && !SEASON_FOLDER_ONLY_REGEX.matches(folderTitle)) {
-            return folderTitle
+
+        var chosenTitle: String? = null
+        var chosenYear: Int? = null
+        for (candidate in candidates) {
+            val (cleaned, year) = cleanTitleAndYear(candidate)
+            if (chosenYear == null && year != null) chosenYear = year
+            if (cleaned != null) {
+                chosenTitle = cleaned
+                if (year != null) chosenYear = year
+                break
+            }
         }
-        return parentFolderName?.trim()?.takeIf {
-            it.isNotEmpty() && !SEASON_FOLDER_ONLY_REGEX.matches(it) && !GENERIC_TITLE_REGEX.matches(it)
+
+        if (chosenYear == null) {
+            chosenYear = YEAR_TOKEN_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: parentFolderName?.let { YEAR_TOKEN_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+                ?: grandParentFolderName?.let { YEAR_TOKEN_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
         }
+
+        return chosenTitle to chosenYear
     }
 
-    private fun extractTitleAndYear(
-        rawTitle: String?,
-        fileName: String,
-        parentFolderName: String?,
-    ): Pair<String?, Int?> {
+    private fun cleanTitleAndYear(rawTitle: String): Pair<String?, Int?> {
         var year: Int? = null
-        var cleaned = rawTitle?.trim()
+        var cleaned = rawTitle.trim()
+        if (cleaned.isEmpty() || SEASON_FOLDER_ONLY_REGEX.matches(cleaned) || GENERIC_TITLE_REGEX.matches(cleaned)) {
+            return null to null
+        }
 
-        if (cleaned != null) {
-            YEAR_IN_BRACKETS_REGEX.find(cleaned)?.let { m ->
-                year = m.groupValues[1].toIntOrNull()
-                cleaned = cleaned!!.replace(m.value, " ")
-            }
-            if (year == null) {
-                TRAILING_YEAR_REGEX.find(cleaned!!)?.let { m ->
-                    val candidate = m.groupValues[1].toIntOrNull()
-                    if (candidate != null && candidate in 1900..2099) {
-                        year = candidate
-                        cleaned = cleaned!!.substring(0, m.range.first)
-                    }
+        YEAR_IN_BRACKETS_REGEX.find(cleaned)?.let { m ->
+            year = m.groupValues[1].toIntOrNull()
+            cleaned = cleaned.replace(m.value, " ")
+        }
+        if (year == null) {
+            TRAILING_YEAR_REGEX.find(cleaned)?.let { m ->
+                val candidate = m.groupValues[1].toIntOrNull()
+                if (candidate != null && candidate in 1900..2099) {
+                    year = candidate
+                    cleaned = cleaned.substring(0, m.range.first)
                 }
             }
-            cleaned = cleaned!!
-                .replace(PART_NUMBER_REGEX, " ")
-                .replace(SEASON_ONLY_REGEX, " ")
-                .replace(MULTI_SPACE_REGEX, " ")
-                .trim(' ', '-', '_', '.', '·')
-                .takeIf { it.isNotEmpty() }
         }
-
-        if (year == null) {
-            year = YEAR_TOKEN_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: parentFolderName?.let { YEAR_TOKEN_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+        // Strip bracketed fansub/release tags such as [VCB-Studio], [1080p], 【简日双语】.
+        cleaned = cleaned
+            .replace(BRACKET_TAG_REGEX, " ")
+            .replace(SEASON_EPISODE_REGEX, " ")
+            .replace(CJK_EPISODE_REGEX, " ")
+            .replace(PART_NUMBER_REGEX, " ")
+            .replace(SEASON_ONLY_REGEX, " ")
+        // Cut off trailing technical release metadata (resolution, codec, source, audio).
+        TECH_TOKEN_CUTOFF_REGEX.find(cleaned)?.let { m ->
+            cleaned = cleaned.substring(0, m.range.first)
         }
+        // Normalize bilingual titles like "葬送的芙莉莲 / Sousou no Frieren" -> pick primary segment.
+        cleaned = selectPrimaryBilingualSegment(cleaned)
+        // Normalize dot/underscore word separators.
+        val finalTitle = cleaned
+            .replace(DOT_OR_UNDERSCORE_SEP_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim(' ', '-', '_', '.', '·', '/', '|')
+            .takeIf { it.isNotEmpty() && !GENERIC_TITLE_REGEX.matches(it) && !SEASON_FOLDER_ONLY_REGEX.matches(it) }
 
-        return cleaned to year
+        return finalTitle to year
     }
+
+    private fun selectPrimaryBilingualSegment(raw: String): String {
+        val parts = raw.split(BILINGUAL_SEP_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size <= 1) return raw
+        // Prefer the first CJK segment when bilingual (e.g. "葬送的芙莉莲 / Sousou no Frieren"),
+        // otherwise keep the first non-empty segment.
+        return parts.firstOrNull { seg -> seg.any(::isCjkChar) } ?: parts.first()
+    }
+
+    private fun isCjkChar(c: Char): Boolean =
+        c in '\u4E00'..'\u9FFF' || c in '\u3040'..'\u30FF' || c in '\uAC00'..'\uD7AF'
 
     private fun inferWorkKind(
         parsed: ParsedName,
@@ -314,9 +368,14 @@ object LibraryClueExtractor {
     private val PART_NUMBER_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:cd|disc|disk|part|pt)[\s._\-]?([0-9]{1,2})(?=$|[\s._\-\]\)])""")
     private val SEASON_EPISODE_REGEX = Regex("""(?i)[Ss]([0-9]{1,2})\s*[Ee][Pp]?([0-9]{1,4})""")
     private val CJK_EPISODE_REGEX = Regex("""第\s*([0-9]{1,4})\s*[集话話回]""")
+    private val DASH_OR_BRACKET_EPISODE_REGEX = Regex("""(?:\s+-\s+0?([0-9]{1,3})(?=\s*[\[\(]|$)|\[([0-9]{2,3})(?:[vV][0-9])?\])""")
     private val SEASON_ONLY_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:season\s*([0-9]{1,2})|S([0-9]{1,2})|第\s*([0-9]{1,2})\s*季)(?=$|[\s._\-\]\)])""")
     private val SEASON_FOLDER_ONLY_REGEX = Regex("""(?i)^(?:season\s*[0-9]{1,2}|S[0-9]{1,2}|第\s*[0-9]{1,2}\s*季|specials?|extras?|ova|oad)$""")
-    private val GENERIC_TITLE_REGEX = Regex("""(?i)^(?:video|movie|clip|part\s*[0-9]+|cd\s*[0-9]+|[0-9]{1,4})$""")
+    private val GENERIC_TITLE_REGEX = Regex("""(?i)^(?:video|movie|clip|season|part\s*[0-9]+|cd\s*[0-9]+|[0-9]{1,4}|[Ss][0-9]{1,2}[Ee][Pp]?[0-9]{1,4}|[Ee][Pp]?[0-9]{1,4}|第\s*[0-9]{1,4}\s*[集话話回])$""")
+    private val BRACKET_TAG_REGEX = Regex("""[\[【][^\]】]{1,48}[\]】]""")
+    private val TECH_TOKEN_CUTOFF_REGEX = Regex("""(?i)(?:^|[\s._\-])(?:2160p|1080p|720p|480p|4k|uhd|web-?dl|webrip|blu-?ray|bdrip|remux|hdr10\+?|dovi|hevc|x264|x265|h\.?264|h\.?265|10bit|ma10p|aac|flac|ddp5\.?1)(?=$|[\s._\-])""")
+    private val BILINGUAL_SEP_REGEX = Regex("""\s*(?:/|\|)\s*""")
+    private val DOT_OR_UNDERSCORE_SEP_REGEX = Regex("""[._]+""")
     private val YEAR_IN_BRACKETS_REGEX = Regex("""[\(\[（【]((?:19|20)[0-9]{2})[\)\]）】]""")
     private val TRAILING_YEAR_REGEX = Regex("""[\s._\-]((?:19|20)[0-9]{2})$""")
     private val YEAR_TOKEN_REGEX = Regex("""(?:^|[\s._\-\(\[（【])((?:19|20)[0-9]{2})(?=$|[\s._\-\)\]）】])""")
