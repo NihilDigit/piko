@@ -1,6 +1,7 @@
 package dev.piko.shared.library
 
 import dev.piko.data.auth.PikoUserPreferences
+import dev.piko.shared.data.DriveTreeIndex
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.VaultStore
@@ -63,10 +64,13 @@ interface LibraryFileSource {
     val currentAccount: StateFlow<String?>
     val files: StateFlow<List<LibraryFileInput>>
     fun refresh() {}
+    fun updateSections(sections: List<LibrarySection>) {}
+    suspend fun ensureSectionsIndexed(sections: List<LibrarySection>) {}
 }
 
 /**
- * Bridges [PikoDriveRepository]'s per-account [dev.piko.shared.data.DriveTreeIndex] into [LibraryFileSource].
+ * Bridges [PikoDriveRepository]'s per-account [dev.piko.shared.data.DriveTreeIndex] into [LibraryFileSource],
+ * strictly scoped to user-configured [LibrarySection] subtrees.
  */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class DriveTreeLibraryFileSource(
@@ -81,6 +85,7 @@ class DriveTreeLibraryFileSource(
     private val _files = MutableStateFlow<List<LibraryFileInput>>(emptyList())
     override val files: StateFlow<List<LibraryFileInput>> = _files.asStateFlow()
 
+    private val _sections = MutableStateFlow<List<LibrarySection>>(emptyList())
     private val refreshNonce = MutableStateFlow(0L)
 
     init {
@@ -93,12 +98,17 @@ class DriveTreeLibraryFileSource(
                 }
                 combine(
                     driveRepository.driveTreeIndex.flow.map { it.revision }.distinctUntilChanged(),
+                    _sections,
                     refreshNonce,
-                ) { rev, nonce -> rev to nonce }
+                ) { rev, sections, nonce -> Triple(rev, sections, nonce) }
                     .debounce(debounceMillis)
-                    .collectLatest {
-                        val snapshot = withContext(Dispatchers.Default) {
-                            collectIndexedFiles(driveRepository)
+                    .collectLatest { (_, sections, _) ->
+                        val snapshot = if (sections.isEmpty()) {
+                            emptyList()
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                collectScopedIndexedFiles(driveRepository, sections)
+                            }
                         }
                         if (_currentAccount.value == account) {
                             _files.value = snapshot
@@ -108,45 +118,110 @@ class DriveTreeLibraryFileSource(
         }
     }
 
+    override fun updateSections(sections: List<LibrarySection>) {
+        if (_sections.value == sections) return
+        _sections.value = sections
+        if (sections.isEmpty()) {
+            _files.value = emptyList()
+        } else {
+            sourceScope.launch {
+                ensureSectionsIndexed(sections)
+            }
+        }
+    }
+
     override fun refresh() {
         refreshNonce.value = refreshNonce.value + 1L
+        val current = _sections.value
+        if (current.isNotEmpty()) {
+            sourceScope.launch {
+                ensureSectionsIndexed(current)
+            }
+        }
+    }
+
+    override suspend fun ensureSectionsIndexed(sections: List<LibrarySection>) {
+        if (sections.isEmpty()) return
+        val tree = driveRepository.driveTreeIndex
+        if (tree.isClosed) return
+
+        var listedFolders = 0
+        for (section in sections) {
+            val queue = ArrayDeque<String>()
+            queue.addLast(section.folderId)
+            val visited = HashSet<String>()
+            while (queue.isNotEmpty() && listedFolders < MAX_INDEX_FOLDERS_PER_PASS) {
+                currentCoroutineContext().ensureActive()
+                val folderId = queue.removeFirst()
+                if (!visited.add(folderId)) continue
+
+                val existing = tree.children(folderId)
+                val children = if (existing.coverage != DriveTreeIndex.FolderCoverage.COMPLETE) {
+                    listedFolders++
+                    driveRepository.listAllFiles(folderId)
+                        .onFailure { err ->
+                            PikoLog.w(TAG, "Failed to list library section folder=$folderId: ${err::class.simpleName}")
+                        }
+                        .getOrElse { existing.files }
+                } else {
+                    existing.files
+                }
+                for (child in children) {
+                    if (child.isFolder && !child.trashed && !isPikoInternalFolder(child, child.parentId)) {
+                        queue.addLast(child.id)
+                    }
+                }
+            }
+        }
+        if (listedFolders > 0) {
+            refreshNonce.value = refreshNonce.value + 1L
+        }
     }
 
     companion object {
+        private const val TAG = "DriveTreeLibrarySource"
         private const val DEFAULT_DEBOUNCE_MILLIS = 300L
+        private const val MAX_INDEX_FOLDERS_PER_PASS = 500
 
-        internal fun collectIndexedFiles(driveRepository: PikoDriveRepository): List<LibraryFileInput> {
+        internal fun collectScopedIndexedFiles(
+            driveRepository: PikoDriveRepository,
+            sections: List<LibrarySection>,
+        ): List<LibraryFileInput> {
+            if (sections.isEmpty()) return emptyList()
             val tree = driveRepository.driveTreeIndex
             if (tree.isClosed) return emptyList()
-            val state = tree.flow.value
+            val entries = tree.flow.value.entries
             val out = LinkedHashMap<String, LibraryFileInput>()
 
-            fun accept(file: FileStat) {
-                if (file.trashed) return
-                if (isPikoInternalFolder(file, file.parentId)) return
-                if (VaultStore.looksLikeManifest(file) || VaultStore.isRecoveryFile(file)) return
-                out[file.id] = file.toLibraryFileInput()
-            }
+            for (section in sections) {
+                if (section.folderId.isNotEmpty()) {
+                    val rootEntry = entries[section.folderId]
+                    out[section.folderId] = rootEntry?.toLibraryFileInput(section.id, section.kind)
+                        ?: LibraryFileInput(
+                            fileId = section.folderId,
+                            parentId = "",
+                            name = section.folderName,
+                            isFolder = true,
+                            sectionId = section.id,
+                            sectionKind = section.kind,
+                        )
+                }
 
-            if (!tree.isPersistent) {
-                for (entry in state.entries.values) {
-                    accept(entry)
-                }
-            } else {
-                val folderIds = LinkedHashSet<String>(state.entries.size + 1)
-                folderIds.add("")
-                for (folder in state.entries.values) {
-                    if (!folder.trashed && !isPikoInternalFolder(folder, folder.parentId)) {
-                        accept(folder)
-                        if (folder.isFolder) {
-                            folderIds.add(folder.id)
-                        }
-                    }
-                }
-                for (folderId in folderIds) {
+                val queue = ArrayDeque<String>()
+                queue.addLast(section.folderId)
+                val visited = HashSet<String>()
+                while (queue.isNotEmpty()) {
+                    val folderId = queue.removeFirst()
+                    if (!visited.add(folderId)) continue
                     val children = tree.children(folderId).files
                     for (child in children) {
-                        accept(child)
+                        if (child.trashed) continue
+                        if (isPikoInternalFolder(child, child.parentId)) continue
+                        if (VaultStore.looksLikeManifest(child) || VaultStore.isRecoveryFile(child)) continue
+                        out[child.id] = child.toLibraryFileInput(section.id, section.kind)
+                        if (child.isFolder) {
+                            queue.addLast(child.id)
+                        }
                     }
                 }
             }
@@ -154,7 +229,10 @@ class DriveTreeLibraryFileSource(
             return out.values.toList()
         }
 
-        internal fun FileStat.toLibraryFileInput(): LibraryFileInput {
+        internal fun FileStat.toLibraryFileInput(
+            sectionId: String? = null,
+            sectionKind: LibrarySectionKind? = null,
+        ): LibraryFileInput {
             val kind = if (isFolder) null else fileKindOf(name)
             val video = !isFolder && (
                 mimeType.startsWith("video/", ignoreCase = true) ||
@@ -179,6 +257,8 @@ class DriveTreeLibraryFileSource(
                 isVideo = video,
                 isImage = image,
                 modifiedAt = modifiedMillis,
+                sectionId = sectionId,
+                sectionKind = sectionKind,
             )
         }
     }
@@ -218,7 +298,26 @@ class LibraryCoordinator(
     private val providerResolver: suspend () -> ConfiguredMetadataProviders,
     private val requestDelayMillis: Long = DEFAULT_REQUEST_DELAY_MILLIS,
     private val clockMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val metadataHttpClient: (() -> HttpClient)? = null,
 ) {
+    private constructor(
+        fileSource: LibraryFileSource,
+        store: LibraryStore,
+        preferences: PikoUserPreferences,
+        scope: CoroutineScope,
+        metaTubeService: MetaTubeService?,
+        sharedHttpProvider: (() -> HttpClient)?,
+        requestDelayMillis: Long,
+    ) : this(
+        fileSource = fileSource,
+        store = store,
+        preferences = preferences,
+        scope = scope,
+        providerResolver = defaultProviderResolver(preferences, metaTubeService, sharedHttpProvider),
+        requestDelayMillis = requestDelayMillis,
+        metadataHttpClient = sharedHttpProvider,
+    )
+
     constructor(
         driveRepository: PikoDriveRepository,
         preferences: PikoUserPreferences,
@@ -236,7 +335,8 @@ class LibraryCoordinator(
         ),
         preferences = preferences,
         scope = scope,
-        providerResolver = defaultProviderResolver(preferences, metaTubeService, metadataHttp?.createClient),
+        metaTubeService = metaTubeService,
+        sharedHttpProvider = lazyHttpProvider(metadataHttp),
         requestDelayMillis = requestDelayMillis,
     )
 
@@ -245,11 +345,17 @@ class LibraryCoordinator(
     private val _projection = MutableStateFlow(EMPTY_PROJECTION)
     val projection: StateFlow<LibraryProjection> = _projection.asStateFlow()
 
+    private val _sections = MutableStateFlow<List<LibrarySection>>(store.state.value.sections)
+    val sections: StateFlow<List<LibrarySection>> = _sections.asStateFlow()
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _scanProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val scanProgress: StateFlow<Pair<Int, Int>?> = _scanProgress.asStateFlow()
+
+    private val _lastScanSummary = MutableStateFlow<LibraryScanSummary?>(null)
+    val lastScanSummary: StateFlow<LibraryScanSummary?> = _lastScanSummary.asStateFlow()
 
     private val scanLock = Mutex()
     private var activeScanJob: Job? = null
@@ -262,26 +368,106 @@ class LibraryCoordinator(
                 if (account != lastAccount) {
                     lastAccount = account
                     cancelScan()
+                    _lastScanSummary.value = null
                 }
                 store.switchAccount(account)
+            }
+        }
+        coordinatorScope.launch {
+            store.state.map { it.sections }.distinctUntilChanged().collectLatest { currentSections ->
+                _sections.value = currentSections
+                fileSource.updateSections(currentSections)
             }
         }
         coordinatorScope.launch {
             combine(fileSource.files, store.state) { files, snapshot ->
                 files to snapshot
             }.collectLatest { (files, snapshot) ->
+                if (snapshot.sections.isEmpty()) {
+                    _projection.value = EMPTY_PROJECTION
+                    return@collectLatest
+                }
                 val projected = withContext(Dispatchers.Default) {
-                    projectLibrary(
-                        files = files,
-                        metadataByKey = snapshot.metadataByKey,
-                        unitsByWorkKey = snapshot.unitsByWorkKey,
-                        bindings = snapshot.bindings,
-                        aliases = snapshot.aliases,
-                    )
+                    val scopedFiles = scopeFilesToSections(files, snapshot.sections)
+                    if (scopedFiles.isEmpty()) {
+                        EMPTY_PROJECTION
+                    } else {
+                        projectLibrary(
+                            files = scopedFiles,
+                            metadataByKey = snapshot.metadataByKey,
+                            unitsByWorkKey = snapshot.unitsByWorkKey,
+                            bindings = snapshot.bindings,
+                            aliases = snapshot.aliases,
+                        )
+                    }
                 }
                 _projection.value = projected
             }
         }
+    }
+
+    /** Adds or updates a Media Library folder section for the active account and triggers indexing. */
+    suspend fun addSection(
+        folderId: String,
+        folderName: String,
+        kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+    ): LibrarySection {
+        val added = store.addSection(folderId, folderName, kind)
+        val updated = store.state.value.sections
+        _sections.value = updated
+        fileSource.updateSections(updated)
+        store.flush()
+        return added
+    }
+
+    /** Removes a configured Media Library folder section by [id]. */
+    suspend fun removeSection(id: String) {
+        if (store.removeSection(id)) {
+            val updated = store.state.value.sections
+            _sections.value = updated
+            fileSource.updateSections(updated)
+            store.flush()
+        }
+    }
+
+    /** Updates the scraping routing [kind] of an existing Media Library section. */
+    suspend fun updateSectionKind(id: String, kind: LibrarySectionKind) {
+        if (store.updateSectionKind(id, kind)) {
+            val updated = store.state.value.sections
+            _sections.value = updated
+            fileSource.updateSections(updated)
+            store.flush()
+        }
+    }
+
+    /** Verifies TMDB connectivity and API key / Bearer token validity. */
+    suspend fun testTmdbConnection(
+        apiKey: String,
+        mirrorUrl: String = TmdbMetadataProvider.DEFAULT_BASE_URL,
+    ): Result<String> {
+        val http = metadataHttpClient?.invoke()
+            ?: return Result.failure(IllegalStateException("HTTP 客户端未配置"))
+        val provider = TmdbMetadataProvider(
+            http = http,
+            apiKey = apiKey,
+            baseUrl = mirrorUrl.trim().ifEmpty { TmdbMetadataProvider.DEFAULT_BASE_URL },
+        )
+        return provider.testConnection()
+    }
+
+    /** Verifies Bangumi connectivity and optional Bearer token validity. */
+    suspend fun testBangumiConnection(
+        token: String = "",
+        mirrorUrl: String = BangumiMetadataProvider.DEFAULT_BASE_URL,
+    ): Result<String> {
+        val http = metadataHttpClient?.invoke()
+            ?: return Result.failure(IllegalStateException("HTTP 客户端未配置"))
+        val provider = BangumiMetadataProvider(
+            http = http,
+            baseUrl = mirrorUrl.trim().ifEmpty { BangumiMetadataProvider.DEFAULT_BASE_URL },
+            accessToken = token,
+        )
+        return provider.testConnection()
     }
 
     /** Triggers a fresh snapshot read from the underlying file source. */
@@ -491,10 +677,19 @@ class LibraryCoordinator(
 
     private suspend fun runScanAndScrape(limit: Int) {
         store.ensureLoaded()
-        val files = fileSource.files.value
-        if (files.isEmpty()) return
-
         val snapshot = store.state.value
+        if (snapshot.sections.isEmpty()) {
+            _lastScanSummary.value = LibraryScanSummary()
+            return
+        }
+
+        fileSource.ensureSectionsIndexed(snapshot.sections)
+        val files = scopeFilesToSections(fileSource.files.value, snapshot.sections)
+        if (files.isEmpty()) {
+            _lastScanSummary.value = LibraryScanSummary()
+            return
+        }
+
         val foldersById = files.filter { it.isFolder }.associateBy { it.fileId }
         val blacklistedGcids = GcidGuard.detectBlacklistedGcids(files)
         val fileSizesByFileId = files.filterNot { it.isFolder }.associate { it.fileId to it.sizeBytes }
@@ -509,11 +704,18 @@ class LibraryCoordinator(
             }
         }
 
-        data class FileWithClue(val file: LibraryFileInput, val clue: ExtractedMediaClue)
+        data class FileWithClue(
+            val file: LibraryFileInput,
+            val clue: ExtractedMediaClue,
+            val sectionKind: LibrarySectionKind,
+        )
 
         val groupedTargets = LinkedHashMap<String, MutableList<FileWithClue>>()
         for (file in files) {
             if (file.isFolder || !file.isVideo) continue
+            val sectionKind = file.sectionKind ?: LibrarySectionKind.AUTO
+            if (sectionKind == LibrarySectionKind.COLLECTION) continue
+
             val normalizedGcid = file.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
             val gcidUsable = normalizedGcid != null &&
                 normalizedGcid !in blacklistedGcids &&
@@ -521,27 +723,55 @@ class LibraryCoordinator(
             val identityKey = if (gcidUsable) "gcid:$normalizedGcid" else "file:${file.fileId}"
             if (identityKey in manualIdentities || identityKey in boundIdentities) continue
 
-            val clue = LibraryClueExtractor.extract(file, foldersById[file.parentId]?.name)
+            val parentFolder = foldersById[file.parentId]
+            val grandParentFolder = parentFolder?.let { foldersById[it.parentId] }
+            val clue = LibraryClueExtractor.extract(
+                file = file,
+                parentFolderName = parentFolder?.name,
+                grandParentFolderName = grandParentFolder?.name,
+            )
             val groupKey = clue.scrapeGroupKey ?: continue
-            groupedTargets.getOrPut(groupKey) { mutableListOf() }.add(FileWithClue(file, clue))
+            val compositeKey = "${sectionKind.name}:$groupKey"
+            groupedTargets.getOrPut(compositeKey) { mutableListOf() }.add(FileWithClue(file, clue, sectionKind))
         }
 
         val workBatches = groupedTargets.values.take(limit)
-        if (workBatches.isEmpty()) return
+        if (workBatches.isEmpty()) {
+            _lastScanSummary.value = LibraryScanSummary()
+            return
+        }
 
         val providers = providerResolver()
-        if (providers.all().isEmpty()) return
-
         val total = workBatches.size
         var done = 0
+        var scannedWorks = 0
+        var matchedWorks = 0
+        var failedWorks = 0
+        var skippedNoProvider = 0
+        var lastError: String? = null
         _scanProgress.value = 0 to total
 
         for ((index, batch) in workBatches.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val representative = batch.first().clue
-            val fetched = scrapeOneWork(representative, providers)
+            val first = batch.first()
+            val (orderedProviders, effectiveKind) = resolveProvidersForSection(
+                sectionKind = first.sectionKind,
+                clue = first.clue,
+                providers = providers,
+            )
+            if (orderedProviders.isEmpty()) {
+                skippedNoProvider++
+                done++
+                _scanProgress.value = done to total
+                continue
+            }
+
+            scannedWorks++
+            val attempt = scrapeOneWork(first.clue, effectiveKind, orderedProviders)
+            val fetched = attempt.result
             if (fetched != null && fetched.metadata.title.isNotBlank()) {
-                val bindings = batch.map { (file, clue) ->
+                matchedWorks++
+                val bindings = batch.map { (file, clue, _) ->
                     WorkBinding(
                         gcid = file.gcid,
                         fallbackFileId = file.fileId,
@@ -562,6 +792,9 @@ class LibraryCoordinator(
                     fileSizesByFileId = fileSizesByFileId,
                     blacklistedGcids = blacklistedGcids,
                 )
+            } else if (attempt.error != null) {
+                failedWorks++
+                lastError = attempt.error
             }
             done++
             _scanProgress.value = done to total
@@ -570,57 +803,93 @@ class LibraryCoordinator(
             }
         }
         store.flush()
+        _lastScanSummary.value = LibraryScanSummary(
+            scannedWorks = scannedWorks,
+            matchedWorks = matchedWorks,
+            failedWorks = failedWorks,
+            skippedNoProvider = skippedNoProvider,
+            lastError = lastError,
+        )
+    }
+
+    private data class ScrapeAttempt(
+        val result: MetadataFetchResult? = null,
+        val error: String? = null,
+    )
+
+    private fun resolveProvidersForSection(
+        sectionKind: LibrarySectionKind,
+        clue: ExtractedMediaClue,
+        providers: ConfiguredMetadataProviders,
+    ): Pair<List<MetadataProvider>, WorkKind?> = when (sectionKind) {
+        LibrarySectionKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to WorkKind.ANIME
+        LibrarySectionKind.MOVIE_TV -> {
+            val movieOrTv = clue.kindHint.takeIf { it == WorkKind.MOVIE || it == WorkKind.TV }
+            listOfNotNull(providers.tmdb, providers.bangumi) to movieOrTv
+        }
+        LibrarySectionKind.CODED -> listOfNotNull(providers.metaTube) to WorkKind.AV
+        LibrarySectionKind.COLLECTION -> emptyList<MetadataProvider>() to WorkKind.COLLECTION
+        LibrarySectionKind.AUTO -> when (clue.kindHint) {
+            WorkKind.AV -> listOfNotNull(providers.metaTube) to WorkKind.AV
+            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to WorkKind.ANIME
+            WorkKind.MOVIE -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.MOVIE
+            WorkKind.TV -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.TV
+            else -> listOfNotNull(providers.tmdb, providers.bangumi) to null
+        }
     }
 
     private suspend fun scrapeOneWork(
         clue: ExtractedMediaClue,
-        providers: ConfiguredMetadataProviders,
-    ): MetadataFetchResult? {
+        effectiveKind: WorkKind?,
+        orderedProviders: List<MetadataProvider>,
+    ): ScrapeAttempt {
         val query = MetadataQuery(
             title = clue.title ?: clue.avCode.orEmpty(),
             year = clue.year,
-            kind = clue.kindHint,
+            kind = effectiveKind,
             code = clue.avCode,
         )
-        val orderedProviders: List<MetadataProvider> = when (clue.kindHint) {
-            WorkKind.AV -> listOfNotNull(providers.metaTube)
-            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb)
-            WorkKind.MOVIE -> listOfNotNull(providers.tmdb)
-            WorkKind.TV -> listOfNotNull(providers.tmdb, providers.bangumi)
-            else -> listOfNotNull(providers.tmdb, providers.bangumi)
-        }
+        var lastError: String? = null
 
         for (provider in orderedProviders) {
             currentCoroutineContext().ensureActive()
-            val candidates = provider.search(query)
-                .onFailure { err ->
-                    PikoLog.d(TAG, "Scrape search failed on provider=${provider.providerId}: ${err::class.simpleName}")
-                }
-                .getOrNull()
-                .orEmpty()
-            val best = candidates.firstOrNull { it.title.isNotBlank() } ?: continue
-            val detail = provider.fetchDetail(best.externalId, best.kind)
-                .onFailure { err ->
-                    PikoLog.d(TAG, "Scrape detail failed on provider=${provider.providerId}: ${err::class.simpleName}")
-                }
-                .getOrNull()
-            if (detail != null && detail.metadata.title.isNotBlank()) {
-                return detail
+            val searchResult = provider.search(query)
+            if (searchResult.isFailure) {
+                val err = searchResult.exceptionOrNull()!!
+                val detail = err.message ?: err::class.simpleName ?: "error"
+                lastError = "${provider.providerId}: $detail"
+                PikoLog.w(TAG, "Scrape search failed on provider=${provider.providerId} query='${query.title}': $detail")
+                continue
             }
-            return MetadataFetchResult(
-                metadata = WorkMetadata(
-                    canonicalKey = best.canonicalKey,
-                    title = best.title.trim(),
-                    originalTitle = best.originalTitle?.trim()?.takeIf { it.isNotEmpty() },
-                    releaseDate = best.releaseDate?.trim()?.takeIf { it.isNotEmpty() },
-                    posterUrl = best.posterUrl?.trim()?.takeIf { it.isNotEmpty() },
-                    kind = best.kind,
-                    providerId = best.providerId,
-                    updatedAt = clockMillis(),
+            val candidates = searchResult.getOrNull().orEmpty()
+            val best = candidates.firstOrNull { it.title.isNotBlank() } ?: continue
+            val detailResult = provider.fetchDetail(best.externalId, best.kind)
+            if (detailResult.isFailure) {
+                val err = detailResult.exceptionOrNull()!!
+                val detail = err.message ?: err::class.simpleName ?: "error"
+                lastError = "${provider.providerId}: $detail"
+                PikoLog.w(TAG, "Scrape detail failed on provider=${provider.providerId} id=${best.externalId}: $detail")
+            }
+            val detail = detailResult.getOrNull()
+            if (detail != null && detail.metadata.title.isNotBlank()) {
+                return ScrapeAttempt(result = detail)
+            }
+            return ScrapeAttempt(
+                result = MetadataFetchResult(
+                    metadata = WorkMetadata(
+                        canonicalKey = best.canonicalKey,
+                        title = best.title.trim(),
+                        originalTitle = best.originalTitle?.trim()?.takeIf { it.isNotEmpty() },
+                        releaseDate = best.releaseDate?.trim()?.takeIf { it.isNotEmpty() },
+                        posterUrl = best.posterUrl?.trim()?.takeIf { it.isNotEmpty() },
+                        kind = best.kind,
+                        providerId = best.providerId,
+                        updatedAt = clockMillis(),
+                    ),
                 ),
             )
         }
-        return null
+        return ScrapeAttempt(result = null, error = lastError)
     }
 
     companion object {
@@ -635,12 +904,75 @@ class LibraryCoordinator(
             categoryCounts = LibraryCategory.entries.associateWith { 0 },
         )
 
+        /**
+         * Recursively filters and tags [files] to ONLY those residing under the configured [sections]'
+         * folder subtrees, guarding against parent-child cycles.
+         */
+        internal fun scopeFilesToSections(
+            files: List<LibraryFileInput>,
+            sections: List<LibrarySection>,
+        ): List<LibraryFileInput> {
+            if (sections.isEmpty() || files.isEmpty()) return emptyList()
+            val byId = HashMap<String, LibraryFileInput>(files.size)
+            val childrenByParent = HashMap<String, MutableList<LibraryFileInput>>()
+            for (file in files) {
+                byId[file.fileId] = file
+                childrenByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
+            }
+
+            val sectionsById = sections.associateBy { it.id }
+            val out = LinkedHashMap<String, LibraryFileInput>()
+
+            for (section in sections) {
+                if (section.folderId.isNotEmpty()) {
+                    val rootFolder = byId[section.folderId] ?: LibraryFileInput(
+                        fileId = section.folderId,
+                        parentId = "",
+                        name = section.folderName,
+                        isFolder = true,
+                    )
+                    out[section.folderId] = rootFolder.copy(sectionId = section.id, sectionKind = section.kind)
+                }
+
+                val queue = ArrayDeque<String>()
+                queue.addLast(section.folderId)
+                val visited = HashSet<String>()
+                while (queue.isNotEmpty()) {
+                    val folderId = queue.removeFirst()
+                    if (!visited.add(folderId)) continue
+                    val children = childrenByParent[folderId].orEmpty()
+                    for (child in children) {
+                        out[child.fileId] = child.copy(sectionId = section.id, sectionKind = section.kind)
+                        if (child.isFolder) {
+                            queue.addLast(child.fileId)
+                        }
+                    }
+                }
+            }
+
+            // Preserve any files already tagged with an active section (e.g. from DriveTreeLibraryFileSource).
+            for (file in files) {
+                val secId = file.sectionId ?: continue
+                val sec = sectionsById[secId] ?: continue
+                if (file.fileId !in out) {
+                    out[file.fileId] = file.copy(sectionId = sec.id, sectionKind = sec.kind)
+                }
+            }
+
+            return out.values.toList()
+        }
+
+        private fun lazyHttpProvider(metadataHttp: LibraryMetadataHttp?): (() -> HttpClient)? {
+            val holder = metadataHttp ?: return null
+            val shared = lazy { holder.createClient() }
+            return { shared.value }
+        }
+
         private fun defaultProviderResolver(
             preferences: PikoUserPreferences,
             metaTubeService: MetaTubeService?,
-            newHttpClient: (() -> HttpClient)?,
+            sharedHttpProvider: (() -> HttpClient)?,
         ): suspend () -> ConfiguredMetadataProviders {
-            val sharedHttp by lazy { newHttpClient?.invoke() }
             return {
                 val metaTubeUrl = preferences.metaTubeUrlFlow.first().trim()
                 val metaTubeProvider = if (metaTubeService != null && metaTubeUrl.isNotEmpty()) {
@@ -648,7 +980,7 @@ class LibraryCoordinator(
                 } else {
                     null
                 }
-                val http = sharedHttp
+                val http = sharedHttpProvider?.invoke()
                 val tmdbKey = preferences.tmdbApiKeyFlow.first().trim()
                 val tmdbMirror = preferences.tmdbMirrorUrlFlow.first().trim()
                 val tmdbProvider = if (http != null && tmdbKey.isNotEmpty()) {

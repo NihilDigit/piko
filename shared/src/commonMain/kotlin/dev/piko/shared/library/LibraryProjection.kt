@@ -18,6 +18,8 @@ data class LibraryFileInput(
     val isVideo: Boolean = false,
     val isImage: Boolean = false,
     val modifiedAt: Long = 0L,
+    val sectionId: String? = null,
+    val sectionKind: LibrarySectionKind? = null,
 )
 
 /**

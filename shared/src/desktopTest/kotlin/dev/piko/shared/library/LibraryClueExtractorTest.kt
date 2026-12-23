@@ -108,4 +108,67 @@ class LibraryClueExtractorTest {
         )
         assertEquals(BindingRole.SUBTITLE, sub.role)
     }
+
+    @Test
+    fun `extracts clean primary CJK title from bilingual anime fansub release`() {
+        val ep1 = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "a1",
+                parentId = "anime",
+                name = "[ANi] 葬送的芙莉莲 / Sousou no Frieren - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4",
+                isVideo = true,
+            ),
+        )
+        val ep2 = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "a2",
+                parentId = "anime",
+                name = "[ANi] 葬送的芙莉莲 / Sousou no Frieren - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4",
+                isVideo = true,
+            ),
+        )
+        assertEquals(WorkKind.ANIME, ep1.kindHint)
+        assertEquals("葬送的芙莉莲", ep1.title)
+        assertEquals(1, ep1.episodeNumber)
+        assertEquals(2, ep2.episodeNumber)
+        assertNotNull(ep1.scrapeGroupKey)
+        assertEquals(ep1.scrapeGroupKey, ep2.scrapeGroupKey)
+    }
+
+    @Test
+    fun `falls back to grandparent folder when parent folder is Season 1`() {
+        val clue = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "e3",
+                parentId = "s1",
+                name = "S01E03.1080p.mkv",
+                isVideo = true,
+            ),
+            parentFolderName = "Season 1",
+            grandParentFolderName = "进击的巨人 (2013)",
+        )
+        assertEquals(WorkKind.TV, clue.kindHint)
+        assertEquals("进击的巨人", clue.title)
+        assertEquals(2013, clue.year)
+        assertEquals(1, clue.seasonNumber)
+        assertEquals(3, clue.episodeNumber)
+        assertEquals("S01E03", clue.unitKey)
+    }
+
+    @Test
+    fun `rejects pure CJK episode filename as title and falls back to parent folder`() {
+        val clue = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "e1",
+                parentId = "show",
+                name = "第01集.mkv",
+                isVideo = true,
+            ),
+            parentFolderName = "漫长的季节 (2023)",
+        )
+        assertEquals("漫长的季节", clue.title)
+        assertEquals(2023, clue.year)
+        assertEquals(1, clue.episodeNumber)
+        assertNotNull(clue.scrapeGroupKey)
+    }
 }

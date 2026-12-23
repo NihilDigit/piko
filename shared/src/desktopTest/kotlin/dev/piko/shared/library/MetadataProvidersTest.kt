@@ -241,4 +241,69 @@ class MetadataProvidersTest {
         assertEquals("精选系列", detail.metadata.series)
         assertEquals("2024-05-01", detail.metadata.releaseDate)
     }
+
+    @Test
+    fun `BangumiMetadataProvider falls back to legacy GET search when v0 POST fails or returns empty`() = runBlocking<Unit> {
+        val seenRequests = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            seenRequests += "${req.method.value} ${req.url.encodedPath}"
+            when {
+                req.url.encodedPath == "/v0/search/subjects" -> respond(
+                    """{"title":"Bad Request","description":"invalid filter"}""",
+                    HttpStatusCode.BadRequest,
+                    jsonHeaders,
+                )
+                req.url.encodedPath.startsWith("/search/subject/") -> respond(
+                    """{"results":1,"list":[{"id":311,"type":2,"name":"千と千尋の神隠し","name_cn":"千与千寻","air_date":"2001-07-20","images":false,"rating":{"score":9.3}}]}""",
+                    headers = jsonHeaders,
+                )
+                else -> respond("""{}""", HttpStatusCode.NotFound, jsonHeaders)
+            }
+        }
+
+        val provider = BangumiMetadataProvider(
+            http = HttpClient(engine),
+            baseUrl = "https://bgm.test",
+            accessToken = "Bearer raw-token",
+        )
+        val hits = provider.search(MetadataQuery(title = "千与千寻", kind = WorkKind.ANIME)).getOrThrow()
+        assertEquals(1, hits.size)
+        assertEquals("bgm:311", hits.single().canonicalKey)
+        assertEquals("千与千寻", hits.single().title)
+        assertNull(hits.single().posterUrl)
+        assertEquals(9.3f, hits.single().score)
+        assertTrue(seenRequests.any { it.startsWith("POST /v0/search/subjects") })
+        assertTrue(seenRequests.any { it.startsWith("GET /search/subject/") })
+    }
+
+    @Test
+    fun `TmdbMetadataProvider normalizes bare mirror URL, strips Bearer prefix, and retries without year`() = runBlocking<Unit> {
+        val seenQueries = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            assertEquals("Bearer eyJ.payload.sig", req.headers[HttpHeaders.Authorization])
+            seenQueries += "${req.url.encodedPath}?year=${req.url.parameters["year"]}"
+            when {
+                req.url.encodedPath == "/3/search/movie" && req.url.parameters["year"] != null -> respond(
+                    """{"results":[]}""",
+                    headers = jsonHeaders,
+                )
+                req.url.encodedPath == "/3/search/movie" -> respond(
+                    """{"results":[{"id":129,"title":"千与千寻","original_title":"千と千尋の神隠し","release_date":"2001-07-20","poster_path":"/sp.jpg","popularity":77.0}]}""",
+                    headers = jsonHeaders,
+                )
+                else -> respond("""{}""", HttpStatusCode.NotFound, jsonHeaders)
+            }
+        }
+
+        val provider = TmdbMetadataProvider(
+            http = HttpClient(engine),
+            apiKey = "Bearer eyJ.payload.sig",
+            baseUrl = "https://tmdb-bare.test",
+        )
+        val hits = provider.search(MetadataQuery(title = "千与千寻", year = 2002, kind = WorkKind.MOVIE)).getOrThrow()
+        assertEquals(1, hits.size)
+        assertEquals("tmdb:movie:129", hits.single().canonicalKey)
+        assertEquals("https://image.tmdb.org/t/p/w500/sp.jpg", hits.single().posterUrl)
+        assertEquals(listOf("/3/search/movie?year=2002", "/3/search/movie?year=null"), seenQueries)
+    }
 }

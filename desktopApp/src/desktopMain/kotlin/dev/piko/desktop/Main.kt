@@ -1015,6 +1015,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             createPikoAuxiliaryHttpClient(OkHttp) {
                 engine {
                     config {
+                        proxySelector(PikoProxySelector)
                         dispatcher(okhttp3.Dispatcher().apply {
                             maxRequests = 32
                             maxRequestsPerHost = 8
