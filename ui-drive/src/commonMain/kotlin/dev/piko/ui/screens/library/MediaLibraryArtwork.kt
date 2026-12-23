@@ -37,13 +37,14 @@ import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
 
 /**
- * 作品海报封面：有封面时严格经 [SpoilerThumbnail] 渲染以遵循防窥模糊模式；
+ * 作品自适应封面：按 [LibraryArtworkSpec] 依次尝试主图与备用图，严格经 [SpoilerThumbnail] 渲染以遵循防窥模糊模式；
  * 未刮削合集有缩略图时回退为 2x2 拼贴画，无图时渲染克制的 tonal 占位卡。
  */
 @Composable
 fun LibraryPosterArtwork(
     title: String,
-    posterUrl: Any?,
+    primaryUrl: Any?,
+    fallbackUrl: Any? = null,
     collageThumbnails: List<Any>,
     isUnscrapedCollection: Boolean,
     isSpoilerBlurred: Boolean,
@@ -52,8 +53,15 @@ fun LibraryPosterArtwork(
     stableId: String? = null,
 ) {
     val isEInk = LocalAppearance.current.isEInk
-    var posterFailed by remember(posterUrl) { mutableStateOf(false) }
-    val activePoster = posterUrl?.takeUnless { posterFailed }
+    var primaryFailed by remember(primaryUrl) { mutableStateOf(false) }
+    var fallbackFailed by remember(fallbackUrl) { mutableStateOf(false) }
+
+    val activeModel = when {
+        primaryUrl != null && !primaryFailed -> primaryUrl
+        fallbackUrl != null && !fallbackFailed -> fallbackUrl
+        else -> null
+    }
+    val usingPrimary = activeModel != null && activeModel == primaryUrl && !primaryFailed
 
     Box(
         modifier = modifier
@@ -66,13 +74,15 @@ fun LibraryPosterArtwork(
             ),
     ) {
         when {
-            activePoster != null -> {
+            activeModel != null -> {
                 SpoilerThumbnail(
-                    model = activePoster,
+                    model = activeModel,
                     isBlurred = isSpoilerBlurred,
                     blur = PosterSpoilerBlur,
                     showBlurIcon = true,
-                    onError = { posterFailed = true },
+                    onError = {
+                        if (usingPrimary) primaryFailed = true else fallbackFailed = true
+                    },
                     stableId = stableId,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -97,7 +107,7 @@ fun LibraryPosterArtwork(
 
 /**
  * 未刮削合集的 2x2 缩略图拼贴组件，所有格位均严格通过 [SpoilerThumbnail] 渲染以遵循防窥模式。
- * 视/图数量统一由外层卡片副标题与详情页元数据胶囊呈现，不在此重复叠加角标。
+ * 视/图数量统一由外层卡片副标题与详情页元数据呈现，不在此重复叠加角标。
  */
 @Composable
 fun CollectionCollageArtwork(
@@ -251,8 +261,8 @@ fun LibraryBackdropArtwork(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to fadeToColor.copy(alpha = 0.28f),
-                            0.55f to fadeToColor.copy(alpha = 0.72f),
+                            0f to fadeToColor.copy(alpha = 0.24f),
+                            0.5f to fadeToColor.copy(alpha = 0.68f),
                             1f to fadeToColor,
                         ),
                     ),

@@ -61,7 +61,6 @@ import dev.piko.shared.library.BindingSource as DomainBindingSource
 import dev.piko.shared.library.LibraryCategory as DomainLibraryCategory
 import dev.piko.shared.library.LibraryProjection as DomainLibraryProjection
 import dev.piko.shared.library.LibraryScanSummary
-import dev.piko.shared.library.LibrarySectionKind
 import dev.piko.shared.library.LibraryUnitDetail as DomainLibraryUnitDetail
 import dev.piko.shared.library.LibraryWorkCard as DomainLibraryWorkCard
 import dev.piko.shared.library.LibraryWorkDetail as DomainLibraryWorkDetail
@@ -71,7 +70,6 @@ import dev.piko.shared.library.WorkKind
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.components.CompactProgressIndicator
-import dev.piko.ui.components.FolderPickerDialog
 import dev.piko.ui.components.ListSpoilerBlur
 import dev.piko.ui.components.MetaRow
 import dev.piko.ui.components.PikoDialog
@@ -113,11 +111,13 @@ fun MediaLibraryRoute(
     val isSpoilerBlurred by services.preferences.spoilerBlurFlow.collectAsStateWithLifecycle(
         initialValue = services.preferences.currentSnapshot.spoilerBlurEnabled,
     )
+    val storedActiveSectionId by services.preferences.mediaLibraryActiveSectionIdFlow.collectAsStateWithLifecycle()
+    val showCarousel by services.preferences.mediaLibraryShowCarouselFlow.collectAsStateWithLifecycle()
 
     var selectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
     var rematchTargetKey by remember { mutableStateOf<String?>(null) }
     var showManageSections by remember { mutableStateOf(false) }
-    var showFolderPicker by remember { mutableStateOf(false) }
+    var manageSectionsCreateMode by remember { mutableStateOf(false) }
     var dismissedSummary by remember { mutableStateOf<LibraryScanSummary?>(null) }
 
     LaunchedEffect(coordinator) {
@@ -142,11 +142,15 @@ fun MediaLibraryRoute(
     val uiWorks by remember {
         derivedStateOf { projection.works.map { it.toUiWorkCard() } }
     }
-    val uiDetailsByKey by remember {
-        derivedStateOf { projection.detailsByKey.mapValues { (_, detail) -> detail.toUiWorkDetail() } }
+    val sectionIdsByWorkKey by remember {
+        derivedStateOf { projection.works.associate { it.canonicalKey to it.sectionIds } }
     }
-    val uiCategoryCounts by remember {
-        derivedStateOf { projection.toUiCategoryCounts() }
+    val uiDetailsByKey by remember {
+        derivedStateOf {
+            projection.detailsByKey.mapValues { (key, detail) ->
+                detail.toUiWorkDetail(sectionIds = sectionIdsByWorkKey[key].orEmpty())
+            }
+        }
     }
 
     val rematchDomainDetail = rematchTargetKey?.let { projection.detailFor(it) }
@@ -181,57 +185,40 @@ fun MediaLibraryRoute(
     }
 
     if (showManageSections) {
-        ManageLibrarySectionsDialog(
+        ManageLibrarySectionsSheet(
             sections = sections,
-            onChangeKind = { sectionId, kind ->
+            startInCreateMode = manageSectionsCreateMode,
+            onCreateSection = { name, folders, kind ->
                 scope.launch {
-                    coordinator.updateSectionKind(sectionId, kind)
+                    val created = coordinator.addSection(name = name, folders = folders, kind = kind)
+                    services.preferences.setMediaLibraryActiveSectionId(created.id)
+                    coordinator.refreshFiles()
+                    coordinator.scanAndScrape(sectionId = created.id)
+                }
+            },
+            onUpdateSection = { sectionId, name, folders, kind ->
+                scope.launch {
+                    coordinator.updateSection(
+                        id = sectionId,
+                        name = name,
+                        folders = folders,
+                        kind = kind,
+                    )
+                    coordinator.refreshFiles()
                 }
             },
             onRemoveSection = { sectionId ->
                 scope.launch {
                     coordinator.removeSection(sectionId)
+                    if (storedActiveSectionId == sectionId) {
+                        val nextId = coordinator.sections.value.firstOrNull()?.id
+                        services.preferences.setMediaLibraryActiveSectionId(nextId)
+                    }
                 }
             },
-            onAddFolder = {
-                showFolderPicker = true
-            },
-            onDismiss = { showManageSections = false },
-        )
-    }
-
-    if (showFolderPicker) {
-        val existingFolderIds = remember(sections) { sections.mapTo(HashSet()) { it.folderId } }
-        FolderPickerDialog(
-            title = tr("添加媒体文件夹", "Add media folder", "メディアフォルダーを追加", "미디어 폴더 추가", "新增媒體資料夾"),
-            confirmLabel = tr("添加到媒体库", "Add to library", "ライブラリに追加", "라이브러리에 추가", "新增至媒體庫"),
-            onDismiss = { showFolderPicker = false },
-            confirmBlockedReason = { current ->
-                when {
-                    current.id.isEmpty() -> tr(
-                        "请选择具体子文件夹",
-                        "Choose a specific subfolder",
-                        "具体的なサブフォルダーを選択してください",
-                        "구체적인 하위 폴더를 선택해 주세요",
-                        "請選擇具體子資料夾",
-                    )
-                    current.id in existingFolderIds -> tr(
-                        "该文件夹已在媒体库中",
-                        "This folder is already in the library",
-                        "このフォルダーはすでにライブラリにあります",
-                        "이 폴더는 이미 라이브러리에 있습니다",
-                        "此資料夾已在媒體庫中",
-                    )
-                    else -> null
-                }
-            },
-            onConfirm = { targetId, targetName ->
-                showFolderPicker = false
-                scope.launch {
-                    coordinator.addSection(targetId, targetName, LibrarySectionKind.AUTO)
-                    coordinator.scanAndScrape()
-                }
-                true
+            onDismiss = {
+                showManageSections = false
+                manageSectionsCreateMode = false
             },
         )
     }
@@ -241,22 +228,43 @@ fun MediaLibraryRoute(
         detailFor = { key -> uiDetailsByKey[key] },
         isSpoilerBlurred = isSpoilerBlurred,
         sections = sections,
+        activeSectionId = storedActiveSectionId,
+        onSelectSection = { sectionId ->
+            scope.launch {
+                services.preferences.setMediaLibraryActiveSectionId(sectionId)
+            }
+        },
+        showCarousel = showCarousel,
+        onToggleCarousel = { show ->
+            scope.launch {
+                services.preferences.setMediaLibraryShowCarousel(show)
+            }
+        },
         scanFeedback = activeScanFeedback,
         onDismissScanFeedback = { dismissedSummary = lastScanSummary },
         isLoading = false,
         isScanning = isScanning,
         scanProgress = scanProgress,
-        categoryCounts = uiCategoryCounts,
         selectedWorkKey = selectedWorkKey,
         onSelectedWorkKeyChange = { selectedWorkKey = it },
         onBackClick = onBackClick,
-        onRefresh = {
+        onScanActiveSection = { sectionId ->
             coordinator.refreshFiles()
-            coordinator.scanAndScrape()
+            coordinator.scanAndScrape(sectionId = sectionId)
+        },
+        onScanAllSections = {
+            coordinator.refreshFiles()
+            coordinator.scanAndScrape(sectionId = null)
         },
         onCancelScan = { coordinator.cancelScan() },
-        onManageSections = { showManageSections = true },
-        onAddSection = { showFolderPicker = true },
+        onManageSections = {
+            manageSectionsCreateMode = false
+            showManageSections = true
+        },
+        onAddSection = {
+            manageSectionsCreateMode = true
+            showManageSections = true
+        },
         onPlayVersion = { detail, _, version ->
             val domainDetail = projection.detailFor(detail.workKey)
             val parentId = domainDetail?.primaryParentId.orEmpty()
@@ -736,9 +744,13 @@ internal fun DomainLibraryWorkCard.toUiWorkCard(): LibraryWorkCardItem = Library
     watchProgress = 0f,
     primaryFileId = primaryFileId,
     stableId = canonicalKey,
+    sectionIds = sectionIds,
+    providerId = providerId,
 )
 
-internal fun DomainLibraryWorkDetail.toUiWorkDetail(): LibraryWorkDetail {
+internal fun DomainLibraryWorkDetail.toUiWorkDetail(
+    sectionIds: Set<String> = emptySet(),
+): LibraryWorkDetail {
     val uiUnits = when {
         units.isNotEmpty() -> units.map { it.toUiUnit() }
         parts.size > 1 -> parts.mapIndexed { index, part ->
@@ -792,6 +804,8 @@ internal fun DomainLibraryWorkDetail.toUiWorkDetail(): LibraryWorkDetail {
         units = uiUnits,
         versions = allRootVersions,
         locateFileId = locateId,
+        sectionIds = sectionIds,
+        providerId = metadata.providerId,
     )
 }
 

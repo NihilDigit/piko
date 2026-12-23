@@ -2,9 +2,10 @@ package dev.piko.ui.screens.library
 
 import androidx.compose.runtime.Immutable
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.library.LibrarySection
 
 /**
- * 媒体资料库分区筛选类别。
+ * 媒体资料库作品内容类别（用于详情与卡片兜底标签及领域层映射）。
  */
 enum class LibraryCategory(private val labelText: () -> String) {
     ALL({ tr("全部", "All", "すべて", "전체", "全部") }),
@@ -40,6 +41,17 @@ enum class LibraryBindingOrigin {
 }
 
 /**
+ * 封面渲染规格：按元数据来源自动决定宽高比与主备图片地址。
+ */
+@Immutable
+data class LibraryArtworkSpec(
+    val aspectRatio: Float,
+    val primaryUrl: Any?,
+    val fallbackUrl: Any?,
+    val isLandscape: Boolean,
+)
+
+/**
  * 海报墙单张作品卡片的只读视图投影。
  */
 @Immutable
@@ -61,6 +73,8 @@ data class LibraryWorkCardItem(
     val watchProgress: Float = 0f,
     val primaryFileId: String? = null,
     val stableId: String? = null,
+    val sectionIds: Set<String> = emptySet(),
+    val providerId: String? = null,
 )
 
 /**
@@ -126,6 +140,8 @@ data class LibraryWorkDetail(
     val resumeVersionId: String? = null,
     val watchProgress: Float = 0f,
     val locateFileId: String? = null,
+    val sectionIds: Set<String> = emptySet(),
+    val providerId: String? = null,
 )
 
 /**
@@ -139,24 +155,167 @@ data class PrimaryPlayTarget(
     val version: LibraryWorkVersionItem?,
 )
 
+private const val PORTRAIT_ASPECT_RATIO = 2f / 3f
+private const val LANDSCAPE_ASPECT_RATIO = 4f / 3f
+
+private val FC2_PPV_REGEX = Regex("""(?i)\bfc2[-_\s]?ppv(?:[-_\s]?[0-9]+)?\b""")
+private val FC2_AV_KEY_REGEX = Regex("""(?i)^av:fc2(?:[-_\s0-9]|$)""")
+private val PORTRAIT_PROVIDERS = setOf("tmdb", "bgm", "bangumi", "tvmaze", "nfo")
+
+private fun Any?.nonBlankArtwork(): Any? = if (this is String && this.isBlank()) null else this
+
 /**
- * 按分区与搜索关键词筛选海报墙作品列表。
+ * 判断作品是否为 FC2 编号作品（忽略大小写匹配 `FC2-PPV` 或 `av:FC2`）。
  */
-fun filterLibraryWorks(
+fun isFc2Work(
+    workKey: String,
+    title: String? = null,
+    originalTitle: String? = null,
+): Boolean {
+    val trimmedKey = workKey.trim()
+    if (FC2_AV_KEY_REGEX.containsMatchIn(trimmedKey) || FC2_PPV_REGEX.containsMatchIn(trimmedKey)) {
+        return true
+    }
+    if (!title.isNullOrBlank() && FC2_PPV_REGEX.containsMatchIn(title)) {
+        return true
+    }
+    if (!originalTitle.isNullOrBlank() && FC2_PPV_REGEX.containsMatchIn(originalTitle)) {
+        return true
+    }
+    return false
+}
+
+/**
+ * 根据元数据来源解析自适应封面宽高比与主备图片地址：
+ * - FC2：`4:3` 横版，优先使用 `backdropUrl`，其次回退 `posterUrl`；
+ * - 标准 MetaTube（非 FC2）：`2:3` 竖版，优先 `posterUrl`，其次 `backdropUrl`；
+ * - TMDB / Bangumi / TVMaze / NFO：`2:3` 竖版，优先 `posterUrl`，其次 `backdropUrl`；
+ * - 未刮削或合集回退：有 `posterUrl` 时用 `2:3`，否则用 `4:3` 缩略图或拼贴。
+ */
+fun resolveLibraryArtworkSpec(
+    workKey: String,
+    title: String?,
+    originalTitle: String?,
+    providerId: String?,
+    posterUrl: Any?,
+    backdropUrl: Any?,
+    isUnscrapedCollection: Boolean,
+): LibraryArtworkSpec {
+    val cleanPoster = posterUrl.nonBlankArtwork()
+    val cleanBackdrop = backdropUrl.nonBlankArtwork()
+
+    if (isFc2Work(workKey, title, originalTitle)) {
+        return LibraryArtworkSpec(
+            aspectRatio = LANDSCAPE_ASPECT_RATIO,
+            primaryUrl = cleanBackdrop ?: cleanPoster,
+            fallbackUrl = if (cleanBackdrop != null) cleanPoster else null,
+            isLandscape = true,
+        )
+    }
+
+    val normalizedProvider = providerId?.trim()?.lowercase().orEmpty()
+    val isStandardMetaTube = normalizedProvider == "metatube" ||
+        workKey.startsWith("av:", ignoreCase = true) ||
+        workKey.startsWith("metatube:", ignoreCase = true)
+    val isPortraitCatalogProvider = normalizedProvider in PORTRAIT_PROVIDERS ||
+        workKey.startsWith("tmdb:", ignoreCase = true) ||
+        workKey.startsWith("bgm:", ignoreCase = true) ||
+        workKey.startsWith("tvmaze:", ignoreCase = true) ||
+        workKey.startsWith("nfo:", ignoreCase = true)
+
+    if (!isUnscrapedCollection && (isStandardMetaTube || isPortraitCatalogProvider)) {
+        return LibraryArtworkSpec(
+            aspectRatio = PORTRAIT_ASPECT_RATIO,
+            primaryUrl = cleanPoster ?: cleanBackdrop,
+            fallbackUrl = if (cleanPoster != null) cleanBackdrop else null,
+            isLandscape = false,
+        )
+    }
+
+    return if (cleanPoster != null) {
+        LibraryArtworkSpec(
+            aspectRatio = PORTRAIT_ASPECT_RATIO,
+            primaryUrl = cleanPoster,
+            fallbackUrl = cleanBackdrop,
+            isLandscape = false,
+        )
+    } else {
+        LibraryArtworkSpec(
+            aspectRatio = LANDSCAPE_ASPECT_RATIO,
+            primaryUrl = cleanBackdrop,
+            fallbackUrl = null,
+            isLandscape = true,
+        )
+    }
+}
+
+fun LibraryWorkCardItem.resolveArtworkSpec(): LibraryArtworkSpec = resolveLibraryArtworkSpec(
+    workKey = workKey,
+    title = title,
+    originalTitle = originalTitle,
+    providerId = providerId,
+    posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
+    isUnscrapedCollection = isUnscrapedCollection,
+)
+
+fun LibraryWorkDetail.resolveArtworkSpec(): LibraryArtworkSpec = resolveLibraryArtworkSpec(
+    workKey = workKey,
+    title = title,
+    originalTitle = originalTitle,
+    providerId = providerId,
+    posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
+    isUnscrapedCollection = isUnscrapedCollection,
+)
+
+/**
+ * 解析当前有效活动分区：优先匹配偏好中的分区 ID，不存在时回退至第一个已配置分区。
+ */
+fun resolveActiveSection(
+    sections: List<LibrarySection>,
+    preferredSectionId: String?,
+): LibrarySection? =
+    sections.firstOrNull { it.id == preferredSectionId } ?: sections.firstOrNull()
+
+/**
+ * 严格按分区隔离筛选媒体库作品：
+ * - 默认视图仅展示属于 [activeSectionId] 的作品，绝不混排全部分区；
+ * - 存在搜索词且 [searchAllSections] 为 true 时，才扩展至全部分区检索。
+ */
+fun filterLibraryWorksBySection(
     works: List<LibraryWorkCardItem>,
-    category: LibraryCategory,
+    activeSectionId: String?,
     query: String,
+    searchAllSections: Boolean = false,
 ): List<LibraryWorkCardItem> {
     val trimmed = query.trim()
-    return works.filter { item ->
-        val categoryMatches = category == LibraryCategory.ALL || item.category == category
-        if (!categoryMatches) return@filter false
-        if (trimmed.isEmpty()) return@filter true
+    val scopedWorks = when {
+        trimmed.isNotEmpty() && searchAllSections -> works
+        !activeSectionId.isNullOrBlank() -> works.filter { activeSectionId in it.sectionIds }
+        else -> emptyList()
+    }
+    if (trimmed.isEmpty()) return scopedWorks
+    return scopedWorks.filter { item ->
         item.title.contains(trimmed, ignoreCase = true) ||
             (item.originalTitle?.contains(trimmed, ignoreCase = true) == true) ||
             (item.studio?.contains(trimmed, ignoreCase = true) == true) ||
-            (item.year?.contains(trimmed, ignoreCase = true) == true)
+            (item.year?.contains(trimmed, ignoreCase = true) == true) ||
+            item.workKey.contains(trimmed, ignoreCase = true)
     }
+}
+
+/**
+ * 挑选可用于顶部精选轮播的作品（仅含具备封面或背景图的作品）。
+ */
+fun selectFeaturedCarouselWorks(
+    works: List<LibraryWorkCardItem>,
+    maxCount: Int = 8,
+): List<LibraryWorkCardItem> {
+    if (maxCount <= 0) return emptyList()
+    return works
+        .filter { it.backdropUrl.nonBlankArtwork() != null || it.posterUrl.nonBlankArtwork() != null }
+        .take(maxCount)
 }
 
 /**
@@ -300,7 +459,7 @@ fun resolveUnitDisplayTitle(
 }
 
 /**
- * 构建详情页 Hero 区域的元数据标签芯片列表，按忽略大小写规则去重，避免年份与标签重复显示。
+ * 构建详情页 Hero 区域的元数据标签列表，按忽略大小写规则去重，避免年份与标签重复显示。
  */
 fun buildDetailMetadataChipLabels(detail: LibraryWorkDetail): List<String> {
     val seen = HashSet<String>()

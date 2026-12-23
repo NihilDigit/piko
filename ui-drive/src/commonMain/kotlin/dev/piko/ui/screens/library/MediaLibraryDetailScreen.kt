@@ -1,8 +1,7 @@
 package dev.piko.ui.screens.library
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,17 +33,22 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedToggleButton
+import androidx.compose.material3.OutlinedToggleButtonDefaults
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,13 +61,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
-import dev.piko.ui.components.BarItem
 import dev.piko.ui.components.IslandHeaderSpace
 import dev.piko.ui.components.IslandPage
 import dev.piko.ui.components.IslandTitle
@@ -70,13 +76,14 @@ import dev.piko.ui.components.ListSpoilerBlur
 import dev.piko.ui.components.MetaRow
 import dev.piko.ui.components.PikoScaffold
 import dev.piko.ui.components.PikoTopBar
-import dev.piko.ui.components.PinnedPriority
 import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.components.WatchProgressStrip
+import dev.piko.ui.components.connectedToggleShapes
 import dev.piko.ui.components.verticalWheelScrollsRow
 import dev.piko.ui.platform.captionExclusion
 import dev.piko.ui.theme.LocalAppearance
+import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.islandBorderColor
 import dev.piko.ui.theme.islandSurface
@@ -85,12 +92,11 @@ import dev.piko.ui.theme.tabular
 private val DetailWideBreakpoint = 720.dp
 
 /**
- * 沉浸式作品详情页：
- * - Hero 背景与海报卡片（严格遵循防窥模糊模式）
- * - 元数据标签芯片（年份、厂牌、系列、标签、演员，零中点排版）
- * - 主填充按钮「立即播放 / 继续观看」
- * - 干净的分季 / 分集 / 分盘选择器与只读多版本切换器（4K / 中字等）
- * - 溢出菜单承载「重新匹配元数据」与唯一文件管理逃生舱「在网盘中定位」
+ * M3 Expressive 沉浸式作品详情页：
+ * - 顶部全幅 Hero 背景图平滑过渡至 islandSurface；
+ * - 左侧封面复用与海报墙一致的来源自适应比例（FC2 4:3，标准 2:3）；
+ * - 右侧信息列采用 headlineMediumEmphasized 标题、零中点 MetaRow 与单一入口 SplitButtonLayout（播放 + 重新匹配/网盘定位）；
+ * - 分季连体切换、分集横向卡片与 Piko 分段容器播放版本列表（Surface + Row + segmentedShapes）。
  */
 @Composable
 fun LibraryWorkDetailScreen(
@@ -124,47 +130,10 @@ fun LibraryWorkDetailScreen(
         resolvePrimaryPlayTarget(detail, selectedUnitKey, selectedVersionId)
     }
 
-    var overflowExpanded by remember { mutableStateOf(false) }
     var contentWidthPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val wide = with(density) { contentWidthPx.toDp() >= DetailWideBreakpoint }
     val scrollState = rememberScrollState()
-
-    val overflowMenu: @Composable () -> Unit = {
-        Box {
-            TooltipIconButton(
-                icon = Icons.Outlined.MoreVert,
-                label = tr("更多操作", "More options", "その他の操作", "더 보기", "更多操作"),
-                onClick = { overflowExpanded = true },
-                modifier = Modifier.captionExclusion(),
-            )
-            DropdownMenu(
-                expanded = overflowExpanded,
-                onDismissRequest = { overflowExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(tr("重新匹配元数据", "Rematch metadata", "メタデータを再照合", "메타데이터 다시 일치", "重新比對中繼資料"))
-                    },
-                    leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, contentDescription = null) },
-                    onClick = {
-                        overflowExpanded = false
-                        onRematchMetadata()
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(tr("在网盘中定位", "Show in Drive", "ドライブで表示", "드라이브에서 위치 보기", "在雲端硬碟中定位"))
-                    },
-                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                    onClick = {
-                        overflowExpanded = false
-                        onLocateInDrive()
-                    },
-                )
-            }
-        }
-    }
 
     PikoScaffold(
         modifier = modifier.fillMaxSize(),
@@ -177,7 +146,6 @@ fun LibraryWorkDetailScreen(
             )
             IslandTitle(detail.title)
             IslandHeaderSpace()
-            overflowMenu()
         }),
         topBar = {
             PikoTopBar(
@@ -190,11 +158,7 @@ fun LibraryWorkDetailScreen(
                         )
                     }
                 },
-                actions = listOf(
-                    BarItem(key = "detailOverflow", priority = PinnedPriority) {
-                        overflowMenu()
-                    },
-                ),
+                actions = emptyList(),
             )
         },
     ) { innerPadding ->
@@ -219,6 +183,8 @@ fun LibraryWorkDetailScreen(
                             onPlayVersion(primaryPlayTarget.unitKey, version)
                         }
                     },
+                    onRematchMetadata = onRematchMetadata,
+                    onLocateInDrive = onLocateInDrive,
                 )
 
                 Column(
@@ -282,8 +248,18 @@ private fun WorkHeroSection(
     isSpoilerBlurred: Boolean,
     wide: Boolean,
     onPlayClick: () -> Unit,
+    onRematchMetadata: () -> Unit,
+    onLocateInDrive: () -> Unit,
 ) {
     val surfaceFade = MaterialTheme.colorScheme.islandSurface
+    val artworkSpec = remember(detail) { detail.resolveArtworkSpec() }
+    val coverWidth = when {
+        wide && artworkSpec.isLandscape -> 264.dp
+        wide -> 184.dp
+        artworkSpec.isLandscape -> 160.dp
+        else -> 116.dp
+    }
+
     Box(modifier = Modifier.fillMaxWidth()) {
         LibraryBackdropArtwork(
             backdropUrl = detail.backdropUrl ?: detail.posterUrl,
@@ -292,7 +268,7 @@ private fun WorkHeroSection(
             stableId = "${detail.workKey}:backdrop",
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (wide) 300.dp else 220.dp),
+                .height(if (wide) 316.dp else 228.dp),
         )
 
         if (wide) {
@@ -305,24 +281,27 @@ private fun WorkHeroSection(
             ) {
                 LibraryPosterArtwork(
                     title = detail.title,
-                    posterUrl = detail.posterUrl,
+                    primaryUrl = artworkSpec.primaryUrl,
+                    fallbackUrl = artworkSpec.fallbackUrl,
                     collageThumbnails = detail.collageThumbnails,
                     isUnscrapedCollection = detail.isUnscrapedCollection,
                     isSpoilerBlurred = isSpoilerBlurred,
+                    shape = MaterialTheme.shapes.largeIncreased,
                     stableId = detail.workKey,
                     modifier = Modifier
-                        .width(176.dp)
-                        .aspectRatio(2f / 3f),
+                        .width(coverWidth)
+                        .aspectRatio(artworkSpec.aspectRatio),
                 )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    HeroTitleAndMeta(detail = detail)
-                    PrimaryPlayButton(
+                    HeroTitleAndMeta(detail = detail, wide = true)
+                    PrimaryActionSplitButton(
                         target = primaryPlayTarget,
-                        onClick = onPlayClick,
-                        fillWidth = false,
+                        onPlayClick = onPlayClick,
+                        onRematchMetadata = onRematchMetadata,
+                        onLocateInDrive = onLocateInDrive,
                     )
                 }
             }
@@ -339,38 +318,48 @@ private fun WorkHeroSection(
                 ) {
                     LibraryPosterArtwork(
                         title = detail.title,
-                        posterUrl = detail.posterUrl,
+                        primaryUrl = artworkSpec.primaryUrl,
+                        fallbackUrl = artworkSpec.fallbackUrl,
                         collageThumbnails = detail.collageThumbnails,
                         isUnscrapedCollection = detail.isUnscrapedCollection,
                         isSpoilerBlurred = isSpoilerBlurred,
+                        shape = MaterialTheme.shapes.large,
                         stableId = detail.workKey,
                         modifier = Modifier
-                            .width(116.dp)
-                            .aspectRatio(2f / 3f),
+                            .width(coverWidth)
+                            .aspectRatio(artworkSpec.aspectRatio),
                     )
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        HeroTitleAndMeta(detail = detail)
+                        HeroTitleAndMeta(detail = detail, wide = false)
                     }
                 }
-                PrimaryPlayButton(
+                PrimaryActionSplitButton(
                     target = primaryPlayTarget,
-                    onClick = onPlayClick,
-                    fillWidth = true,
+                    onPlayClick = onPlayClick,
+                    onRematchMetadata = onRematchMetadata,
+                    onLocateInDrive = onLocateInDrive,
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun HeroTitleAndMeta(detail: LibraryWorkDetail) {
+private fun HeroTitleAndMeta(
+    detail: LibraryWorkDetail,
+    wide: Boolean,
+) {
     Text(
         text = detail.title,
-        style = MaterialTheme.typography.headlineSmall,
+        style = if (wide) {
+            MaterialTheme.typography.headlineMediumEmphasized
+        } else {
+            MaterialTheme.typography.headlineSmallEmphasized
+        },
         color = MaterialTheme.colorScheme.onSurface,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -385,39 +374,130 @@ private fun HeroTitleAndMeta(detail: LibraryWorkDetail) {
         )
     }
 
-    val chipLabels = remember(detail) { buildDetailMetadataChipLabels(detail) }
-    if (chipLabels.isNotEmpty()) {
+    val primaryMetaParts = remember(detail) {
+        buildList {
+            detail.releaseYear?.takeIf { it.isNotBlank() }?.let(::add)
+            detail.studio?.takeIf { it.isNotBlank() }?.let(::add)
+            detail.series?.takeIf { it.isNotBlank() && !it.equals(detail.studio, ignoreCase = true) }?.let(::add)
+            if (detail.isUnscrapedCollection) {
+                addAll(formatCollectionMediaParts(detail.videoCount, detail.imageCount))
+            }
+        }
+    }
+    if (primaryMetaParts.isNotEmpty()) {
+        MetaRow(
+            parts = primaryMetaParts,
+            style = MaterialTheme.typography.labelLarge.tabular,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    val tagLabels = remember(detail, primaryMetaParts) {
+        val used = primaryMetaParts.mapTo(HashSet()) { it.lowercase() }
+        detail.tags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && used.add(it.lowercase()) }
+            .take(6)
+    }
+    if (tagLabels.isNotEmpty()) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            chipLabels.forEach { text ->
+            tagLabels.forEach { text ->
                 MetadataPill(text = text)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PrimaryPlayButton(
+private fun PrimaryActionSplitButton(
     target: PrimaryPlayTarget,
-    onClick: () -> Unit,
-    fillWidth: Boolean,
+    onPlayClick: () -> Unit,
+    onRematchMetadata: () -> Unit,
+    onLocateInDrive: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Button(
-        onClick = onClick,
-        enabled = target.version != null,
-        shape = CircleShape,
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.PlayArrow,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
+    var expanded by remember { mutableStateOf(false) }
+    val reduced = LocalPikoMotion.current.reduced
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "detail_play_split_chevron",
+    )
+    val isEInk = LocalAppearance.current.isEInk
+    val primaryColors = if (isEInk) {
+        ButtonDefaults.buttonColors(
+            containerColor = Color.Black,
+            contentColor = Color.White,
         )
-        Spacer(Modifier.width(8.dp))
-        Text(text = target.label)
+    } else {
+        ButtonDefaults.buttonColors()
+    }
+
+    Box(modifier = modifier) {
+        SplitButtonLayout(
+            leadingButton = {
+                SplitButtonDefaults.LeadingButton(
+                    onClick = onPlayClick,
+                    enabled = target.version != null,
+                    colors = primaryColors,
+                    contentPadding = PaddingValues(start = 18.dp, end = 16.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(text = target.label, maxLines = 1)
+                }
+            },
+            trailingButton = {
+                SplitButtonDefaults.TrailingButton(
+                    checked = expanded,
+                    onCheckedChange = { expanded = it },
+                    colors = primaryColors,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = tr("更多操作", "More actions", "その他の操作", "추가 작업", "更多操作"),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(if (reduced) (if (expanded) 180f else 0f) else chevronRotation),
+                    )
+                }
+            },
+        )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(tr("重新匹配元数据", "Rematch metadata", "メタデータを再照合", "메타데이터 다시 일치", "重新比對中繼資料"))
+                },
+                leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onRematchMetadata()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(tr("在网盘中定位", "Show in Drive", "ドライブで表示", "드라이브에서 위치 보기", "在雲端硬碟中定位"))
+                },
+                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onLocateInDrive()
+                },
+            )
+        }
     }
 }
 
@@ -437,6 +517,7 @@ private fun WorkActorsSection(actors: List<String>) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WorkUnitSelectorSection(
     seasons: List<Int>,
@@ -448,7 +529,8 @@ private fun WorkUnitSelectorSection(
     onSelectUnit: (LibraryWorkUnitItem) -> Unit,
 ) {
     val isEInk = LocalAppearance.current.isEInk
-    val borderColor = MaterialTheme.colorScheme.islandBorderColor
+    val colors = MaterialTheme.colorScheme
+    val borderColor = colors.islandBorderColor
     val rowState = rememberLazyListState()
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -456,32 +538,43 @@ private fun WorkUnitSelectorSection(
 
         if (seasons.size > 1) {
             val seasonScroll = rememberScrollState()
+            val toggleColors = OutlinedToggleButtonDefaults.colors(
+                containerColor = if (isEInk) Color.White else Color.Transparent,
+                contentColor = if (isEInk) Color.Black else colors.onSurfaceVariant,
+                checkedContainerColor = if (isEInk) Color.Black else colors.secondaryContainer,
+                checkedContentColor = if (isEInk) Color.White else colors.onSecondaryContainer,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalWheelScrollsRow(seasonScroll)
-                    .horizontalScroll(seasonScroll),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .horizontalScroll(seasonScroll)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                seasons.forEach { season ->
+                seasons.forEachIndexed { index, season ->
                     val active = season == selectedSeason
-                    FilterChip(
-                        selected = active,
-                        onClick = { onSelectSeason(season) },
-                        shape = if (active) CircleShape else RoundedCornerShape(12.dp),
-                        leadingIcon = if (active) {
-                            {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(FilterChipDefaults.IconSize),
-                                )
-                            }
+                    OutlinedToggleButton(
+                        checked = active,
+                        onCheckedChange = { if (!active) onSelectSeason(season) },
+                        shapes = connectedToggleShapes(index, seasons.size),
+                        colors = toggleColors,
+                        border = if (isEInk) {
+                            BorderStroke(1.dp, Color.Black)
                         } else {
-                            null
+                            OutlinedToggleButtonDefaults.border(enabled = true, checked = active)
                         },
-                        label = { Text(formatSeasonLabel(season), style = MaterialTheme.typography.labelLarge.tabular) },
-                    )
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) {
+                        Text(
+                            text = formatSeasonLabel(season),
+                            style = MaterialTheme.typography.labelLarge.tabular,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -495,14 +588,14 @@ private fun WorkUnitSelectorSection(
         ) {
             items(items = units, key = { it.unitKey }) { unit ->
                 val isSelected = unit.unitKey == selectedUnitKey
-                val shape = MaterialTheme.shapes.medium
+                val shape = MaterialTheme.shapes.large
                 val containerColor = when {
                     isEInk -> Color.White
-                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    isSelected -> colors.secondaryContainer
+                    else -> colors.surfaceContainerLow
                 }
                 val stroke = when {
-                    isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    isSelected -> BorderStroke(1.5.dp, colors.primary)
                     borderColor != null -> BorderStroke(1.dp, borderColor)
                     else -> null
                 }
@@ -546,20 +639,20 @@ private fun WorkUnitSelectorSection(
                             if (displayTitle != null) {
                                 MetaRow(
                                     parts = listOfNotNull(badge, unit.durationLabel),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.tabular,
                                     color = if (isSelected && !isEInk) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                        colors.onSecondaryContainer
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        colors.onSurfaceVariant
                                     },
                                 )
                                 Text(
                                     text = displayTitle,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
                                     color = if (isSelected && !isEInk) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                        colors.onSecondaryContainer
                                     } else {
-                                        MaterialTheme.colorScheme.onSurface
+                                        colors.onSurface
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -567,11 +660,11 @@ private fun WorkUnitSelectorSection(
                             } else {
                                 Text(
                                     text = badge,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
                                     color = if (isSelected && !isEInk) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                        colors.onSecondaryContainer
                                     } else {
-                                        MaterialTheme.colorScheme.onSurface
+                                        colors.onSurface
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -579,11 +672,11 @@ private fun WorkUnitSelectorSection(
                                 if (!unit.durationLabel.isNullOrBlank()) {
                                     MetaRow(
                                         parts = listOf(unit.durationLabel),
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.tabular,
                                         color = if (isSelected && !isEInk) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                            colors.onSecondaryContainer
                                         } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                            colors.onSurfaceVariant
                                         },
                                     )
                                 }
@@ -597,9 +690,10 @@ private fun WorkUnitSelectorSection(
 }
 
 /**
- * 只读多版本切换器：供用户按画质、字幕或封装挑选播放版本，严禁在此提供删除或清理入口。
+ * 只读多版本切换器：采用 Piko 分段容器（Surface + Row + ListItemDefaults.segmentedShapes），
+ * 零分割线、2.dp 间距，严禁在此提供删除或清理入口。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WorkVersionSwitcherSection(
     versions: List<LibraryWorkVersionItem>,
@@ -607,7 +701,8 @@ private fun WorkVersionSwitcherSection(
     onSelectVersion: (LibraryWorkVersionItem) -> Unit,
 ) {
     val isEInk = LocalAppearance.current.isEInk
-    val borderColor = MaterialTheme.colorScheme.islandBorderColor
+    val colors = MaterialTheme.colorScheme
+    val borderColor = colors.islandBorderColor
     val isMultiVersion = versions.size > 1
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -618,17 +713,21 @@ private fun WorkVersionSwitcherSection(
                 tr("媒体文件", "Media file", "メディアファイル", "미디어 파일", "媒體檔案")
             },
         )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            versions.forEach { version ->
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            versions.forEachIndexed { index, version ->
                 val isSelected = isMultiVersion && version.versionId == selectedVersionId
-                val shape = MaterialTheme.shapes.medium
+                val shape = ListItemDefaults.segmentedShapes(
+                    index = index,
+                    count = versions.size,
+                ).shape
                 val containerColor = when {
                     isEInk -> Color.White
-                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    isSelected -> colors.secondaryContainer
+                    else -> colors.surfaceContainerLow
                 }
                 val stroke = when {
-                    isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    isSelected -> BorderStroke(1.5.dp, colors.primary)
+                    isEInk -> BorderStroke(1.dp, colors.outline)
                     borderColor != null -> BorderStroke(1.dp, borderColor)
                     else -> null
                 }
@@ -652,9 +751,9 @@ private fun WorkVersionSwitcherSection(
                             imageVector = Icons.Outlined.VideoFile,
                             contentDescription = null,
                             tint = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
+                                colors.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                colors.onSurfaceVariant
                             },
                             modifier = Modifier.size(22.dp),
                         )
@@ -686,9 +785,9 @@ private fun WorkVersionSwitcherSection(
                                 text = version.fileName,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isSelected && !isEInk) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                    colors.onSecondaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    colors.onSurfaceVariant
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -698,7 +797,7 @@ private fun WorkVersionSwitcherSection(
                             Icon(
                                 imageVector = Icons.Filled.Check,
                                 contentDescription = tr("已选择", "Selected", "選択中", "선택됨", "已選擇"),
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = colors.primary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -709,11 +808,12 @@ private fun WorkVersionSwitcherSection(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SectionHeading(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleMediumEmphasized,
         color = MaterialTheme.colorScheme.onSurface,
     )
 }

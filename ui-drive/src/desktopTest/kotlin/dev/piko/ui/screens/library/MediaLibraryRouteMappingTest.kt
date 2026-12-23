@@ -127,9 +127,12 @@ class MediaLibraryRouteMappingTest {
         assertEquals(1, counts[LibraryCategory.ANIME])
         assertEquals(1, counts[LibraryCategory.COLLECTION])
 
-        val animeDetail = projection.detailFor("bgm:400602")?.toUiWorkDetail()
+        val animeDetail = projection.detailFor("bgm:400602")?.toUiWorkDetail(
+            sectionIds = uiWorks.first { it.workKey == "bgm:400602" }.sectionIds,
+        )
         assertNotNull(animeDetail)
         assertEquals("2023", animeDetail.releaseYear)
+        assertEquals("bgm", animeDetail.providerId)
         assertEquals(2, animeDetail.units.size)
         assertEquals(2, animeDetail.units.first().versions.size)
         assertEquals(LibraryBindingOrigin.MANUAL, animeDetail.units.first().versions.first().origin)

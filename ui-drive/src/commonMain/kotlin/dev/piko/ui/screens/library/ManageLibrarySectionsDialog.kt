@@ -6,57 +6,85 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Animation
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedToggleButton
+import androidx.compose.material3.OutlinedToggleButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.library.LibraryScanSummary
 import dev.piko.shared.library.LibrarySection
+import dev.piko.shared.library.LibrarySectionFolder
 import dev.piko.shared.library.LibrarySectionKind
-import dev.piko.ui.components.PikoDialog
-import dev.piko.ui.components.PikoDialogConfirm
+import dev.piko.ui.components.FolderPickerDialog
+import dev.piko.ui.components.MetaRow
+import dev.piko.ui.components.PikoSheet
+import dev.piko.ui.components.PikoTextField
 import dev.piko.ui.components.TooltipIconButton
+import dev.piko.ui.components.connectedToggleShapes
 import dev.piko.ui.components.verticalWheelScrollsRow
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.islandBorderColor
+import dev.piko.ui.theme.tabular
 
 @Immutable
 data class LibraryScanFeedback(
@@ -70,6 +98,14 @@ internal fun formatSectionKindLabel(kind: LibrarySectionKind): String = when (ki
     LibrarySectionKind.ANIME -> tr("动漫", "Anime", "アニメ", "애니메이션", "動漫")
     LibrarySectionKind.CODED -> tr("编号作品", "Catalog", "品番作品", "품번 작품", "編號作品")
     LibrarySectionKind.COLLECTION -> tr("合集", "Collection", "コレクション", "컬렉션", "合集")
+}
+
+internal fun sectionKindIcon(kind: LibrarySectionKind, selected: Boolean): ImageVector = when (kind) {
+    LibrarySectionKind.AUTO -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+    LibrarySectionKind.MOVIE_TV -> if (selected) Icons.Filled.Movie else Icons.Outlined.Movie
+    LibrarySectionKind.ANIME -> if (selected) Icons.Filled.Animation else Icons.Outlined.Animation
+    LibrarySectionKind.CODED -> if (selected) Icons.Filled.Tag else Icons.Outlined.Tag
+    LibrarySectionKind.COLLECTION -> if (selected) Icons.Filled.PhotoLibrary else Icons.Outlined.PhotoLibrary
 }
 
 internal fun formatLibraryScanSummary(summary: LibraryScanSummary): LibraryScanFeedback {
@@ -162,7 +198,7 @@ internal fun formatLibraryScanSummary(summary: LibraryScanSummary): LibraryScanF
 }
 
 /**
- * 未配置任何媒体文件夹时的专属空态：说明媒体库仅扫描用户选定的文件夹，并提供主填充按钮入口。
+ * 未配置任何媒体分区时的专属空态：说明媒体库按分区隔离扫描，并提供新建分区入口。
  */
 @Composable
 internal fun MediaLibraryNoSectionsEmptyState(
@@ -196,11 +232,11 @@ internal fun MediaLibraryNoSectionsEmptyState(
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = tr(
-                "未添加媒体文件夹",
-                "No media folders added",
-                "メディアフォルダーが未設定です",
-                "미디어 폴더가 없습니다",
-                "未新增媒體資料夾",
+                "未配置媒体分区",
+                "No media sections yet",
+                "メディアセクションが未設定です",
+                "미디어 섹션이 없습니다",
+                "未設定媒體分區",
             ),
             style = MaterialTheme.typography.titleMediumEmphasized,
             color = colors.onSurface,
@@ -209,11 +245,11 @@ internal fun MediaLibraryNoSectionsEmptyState(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = tr(
-                "媒体库仅扫描您指定的网盘文件夹，不会自动索引整个网盘。添加影视、动漫或合集目录后即可自动整理并刮削海报。",
-                "Media Library only scans folders you choose instead of indexing your entire Drive. Add movie, anime or collection folders to organize and scrape posters.",
-                "メディアライブラリは指定したフォルダーのみをスキャンし、ドライブ全体は自動索引しません。映画、アニメ、コレクションのフォルダーを追加してください。",
-                "미디어 라이브러리는 전체 드라이브 대신 지정한 폴더만 스캔합니다. 영화, 애니메이션 또는 컬렉션 폴더를 추가해 정리하고 포스터를 수집하세요.",
-                "媒體庫僅掃描您指定的雲端資料夾，不會自動索引整個雲端硬碟。新增影視、動漫或合集目錄後即可自動整理並刮削海報。",
+                "媒体库按分区独立展示，仅扫描您选定的网盘文件夹。每个分区可绑定多个目录并单独配置刮削类型。",
+                "Media Library keeps each section separate and only scans folders you choose. Each section can include multiple Drive folders with its own content type.",
+                "メディアライブラリはセクションごとに独立表示され、指定したフォルダーのみをスキャンします。各セクションに複数フォルダーを登録できます。",
+                "미디어 라이브러리는 섹션별로 독립 표시되며 지정한 폴더만 스캔합니다. 각 섹션에 여러 폴더를 묶을 수 있습니다.",
+                "媒體庫按分區獨立展示，僅掃描您選定的雲端資料夾。每個分區可綁定多個目錄並單獨設定刮削類型。",
             ),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
@@ -229,11 +265,11 @@ internal fun MediaLibraryNoSectionsEmptyState(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 tr(
-                    "添加媒体文件夹",
-                    "Add media folder",
-                    "メディアフォルダーを追加",
-                    "미디어 폴더 추가",
-                    "新增媒體資料夾",
+                    "新建媒体分区",
+                    "New media section",
+                    "メディアセクションを作成",
+                    "새 미디어 섹션",
+                    "新增媒體分區",
                 ),
             )
         }
@@ -308,188 +344,596 @@ internal fun LibraryScanFeedbackBanner(
     }
 }
 
+private data class SectionEditorDraft(
+    val editingSectionId: String?,
+    val name: String,
+    val nameEditedByUser: Boolean,
+    val kind: LibrarySectionKind,
+    val folders: List<LibrarySectionFolder>,
+)
+
 /**
- * 管理媒体文件夹对话框：展示已配置分区、切换内容类型（自动、影视、动漫、编号作品、合集）、
- * 移除分区，并提供「添加文件夹」入口调起网盘目录选择器。
- * 列表区域采用固定高度，避免 Android 弹窗随条目增减跳动。
+ * M3 Expressive 媒体分区管理面板：宽窗口自动切换为侧边面板（ModalSideSheet），窄窗口为底部面板。
+ * 支持多文件夹分区列表展示、新建分区、编辑已有分区与移除分区，彻底消除旧弹窗裁切问题。
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ManageLibrarySectionsDialog(
+internal fun ManageLibrarySectionsSheet(
     sections: List<LibrarySection>,
-    onChangeKind: (sectionId: String, kind: LibrarySectionKind) -> Unit,
+    startInCreateMode: Boolean = false,
+    onCreateSection: (name: String, folders: List<LibrarySectionFolder>, kind: LibrarySectionKind) -> Unit,
+    onUpdateSection: (sectionId: String, name: String, folders: List<LibrarySectionFolder>, kind: LibrarySectionKind) -> Unit,
     onRemoveSection: (sectionId: String) -> Unit,
-    onAddFolder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    PikoDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.FolderCopy,
-                contentDescription = null,
-            )
-        },
-        title = {
-            Text(tr("管理媒体文件夹", "Manage media folders", "メディアフォルダーを管理", "미디어 폴더 관리", "管理媒體資料夾"))
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = tr(
-                        "仅扫描以下网盘文件夹，可为每个文件夹指定刮削内容类型。",
-                        "Only the Drive folders below are scanned. Set a content type for each folder to guide scraping.",
-                        "以下のドライブフォルダーのみをスキャンします。フォルダーごとに取得タイプを指定できます。",
-                        "아래 드라이브 폴더만 스캔합니다. 폴더별로 수집 유형을 지정할 수 있습니다.",
-                        "僅掃描以下雲端資料夾，可為每個資料夾指定刮削內容類型。",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    var editorDraft by remember(startInCreateMode) {
+        mutableStateOf(
+            if (startInCreateMode) {
+                SectionEditorDraft(
+                    editingSectionId = null,
+                    name = "",
+                    nameEditedByUser = false,
+                    kind = LibrarySectionKind.AUTO,
+                    folders = emptyList(),
                 )
+            } else {
+                null
+            },
+        )
+    }
+    var showFolderPicker by remember { mutableStateOf(false) }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(280.dp),
-                ) {
-                    if (sections.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tr(
-                                    "还没有添加媒体文件夹，点击下方「添加文件夹」选择网盘目录。",
-                                    "No media folders configured yet. Tap \"Add folder\" below to pick a Drive folder.",
-                                    "メディアフォルダーはまだありません。下の「フォルダーを追加」から選択してください。",
-                                    "아직 추가된 미디어 폴더가 없습니다. 아래 '폴더 추가'를 눌러 드라이브 폴더를 선택하세요.",
-                                    "還沒有新增媒體資料夾，點擊下方「新增資料夾」選擇雲端目錄。",
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(
-                                items = sections,
-                                key = { it.id },
-                            ) { section ->
-                                LibrarySectionItemCard(
-                                    section = section,
-                                    onChangeKind = { kind -> onChangeKind(section.id, kind) },
-                                    onRemove = { onRemoveSection(section.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            PikoDialogConfirm(
-                label = tr("添加文件夹", "Add folder", "フォルダーを追加", "폴더 추가", "新增資料夾"),
-                onClick = onAddFolder,
-            )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(tr("完成", "Done", "完了", "완료", "完成"))
-            }
-        },
-    )
-}
+    val sheetTitle = when {
+        editorDraft == null -> tr("管理媒体分区", "Manage media sections", "メディアセクションを管理", "미디어 섹션 관리", "管理媒體分區")
+        editorDraft?.editingSectionId == null -> tr("新建媒体分区", "New media section", "メディアセクションを作成", "새 미디어 섹션", "新增媒體分區")
+        else -> tr("编辑媒体分区", "Edit media section", "メディアセクションを編集", "미디어 섹션 편집", "編輯媒體分區")
+    }
 
-@Composable
-private fun LibrarySectionItemCard(
-    section: LibrarySection,
-    onChangeKind: (LibrarySectionKind) -> Unit,
-    onRemove: () -> Unit,
-) {
-    val isEInk = LocalAppearance.current.isEInk
-    val borderColor = MaterialTheme.colorScheme.islandBorderColor
-    val shape = MaterialTheme.shapes.medium
-    val chipScroll = rememberScrollState()
-
-    Surface(
-        shape = shape,
-        color = if (isEInk) Color.White else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = borderColor?.let { BorderStroke(1.dp, it) },
-        modifier = Modifier.fillMaxWidth(),
+    PikoSheet(
+        onDismissRequest = onDismiss,
+        sideSheetTitle = sheetTitle,
+        maxHeightFraction = 0.88f,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        val currentDraft = editorDraft
+        if (!isSideSheet) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
+                if (currentDraft != null && sections.isNotEmpty()) {
+                    IconButton(
+                        onClick = { editorDraft = null },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = tr("返回分区列表", "Back to sections", "一覧に戻る", "섹션 목록으로", "返回分區清單"),
+                        )
+                    }
+                }
                 Text(
-                    text = section.folderName,
-                    style = MaterialTheme.typography.titleSmall,
+                    text = sheetTitle,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TooltipIconButton(
-                    icon = Icons.Outlined.DeleteOutline,
-                    label = tr("移除文件夹", "Remove folder", "フォルダーを削除", "폴더 제거", "移除資料夾"),
-                    onClick = onRemove,
-                )
             }
-            Row(
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (currentDraft == null) {
+            SectionListContent(
+                sections = sections,
+                isSideSheet = isSideSheet,
+                onEditSection = { section ->
+                    editorDraft = SectionEditorDraft(
+                        editingSectionId = section.id,
+                        name = section.displayName,
+                        nameEditedByUser = true,
+                        kind = section.kind,
+                        folders = section.resolvedFolders,
+                    )
+                },
+                onRemoveSection = onRemoveSection,
+                onCreateNew = {
+                    editorDraft = SectionEditorDraft(
+                        editingSectionId = null,
+                        name = "",
+                        nameEditedByUser = false,
+                        kind = LibrarySectionKind.AUTO,
+                        folders = emptyList(),
+                    )
+                },
+                modifier = if (isSideSheet) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth(),
+            )
+        } else {
+            SectionEditorContent(
+                draft = currentDraft,
+                canGoBack = sections.isNotEmpty(),
+                isSideSheet = isSideSheet,
+                onNameChange = { next ->
+                    editorDraft = currentDraft.copy(
+                        name = next,
+                        nameEditedByUser = next.isNotBlank(),
+                    )
+                },
+                onKindChange = { nextKind ->
+                    editorDraft = currentDraft.copy(kind = nextKind)
+                },
+                onAddFolderClick = { showFolderPicker = true },
+                onRemoveFolder = { folderId ->
+                    val remaining = currentDraft.folders.filterNot { it.folderId == folderId }
+                    val autoName = if (!currentDraft.nameEditedByUser) {
+                        remaining.firstOrNull()?.folderName.orEmpty()
+                    } else {
+                        currentDraft.name
+                    }
+                    editorDraft = currentDraft.copy(folders = remaining, name = autoName)
+                },
+                onCancel = {
+                    if (sections.isNotEmpty()) {
+                        editorDraft = null
+                    } else {
+                        onDismiss()
+                    }
+                },
+                onSave = {
+                    val resolvedName = currentDraft.name.trim()
+                        .ifEmpty { currentDraft.folders.firstOrNull()?.folderName.orEmpty() }
+                    val editingId = currentDraft.editingSectionId
+                    if (editingId == null) {
+                        onCreateSection(resolvedName, currentDraft.folders, currentDraft.kind)
+                    } else {
+                        onUpdateSection(editingId, resolvedName, currentDraft.folders, currentDraft.kind)
+                    }
+                    if (startInCreateMode && sections.isEmpty()) {
+                        onDismiss()
+                    } else {
+                        editorDraft = null
+                    }
+                },
+                modifier = if (isSideSheet) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    if (showFolderPicker) {
+        val draft = editorDraft
+        val existingIds = remember(draft) {
+            draft?.folders?.mapTo(HashSet()) { it.folderId }.orEmpty()
+        }
+        FolderPickerDialog(
+            title = tr("添加网盘文件夹", "Add Drive folder", "ドライブフォルダーを追加", "드라이브 폴더 추가", "新增雲端資料夾"),
+            confirmLabel = tr("添加到分区", "Add to section", "セクションに追加", "섹션에 추가", "新增至分區"),
+            onDismiss = { showFolderPicker = false },
+            confirmBlockedReason = { current ->
+                when {
+                    current.id.isEmpty() -> tr(
+                        "请选择具体子文件夹",
+                        "Choose a specific subfolder",
+                        "具体的なサブフォルダーを選択してください",
+                        "구체적인 하위 폴더를 선택해 주세요",
+                        "請選擇具體子資料夾",
+                    )
+                    current.id in existingIds -> tr(
+                        "该文件夹已在当前分区中",
+                        "This folder is already in this section",
+                        "このフォルダーはすでに現在のセクションにあります",
+                        "이 폴더는 이미 현재 섹션에 있습니다",
+                        "此資料夾已在目前分區中",
+                    )
+                    else -> null
+                }
+            },
+            onConfirm = { targetId, targetName ->
+                showFolderPicker = false
+                val current = editorDraft ?: return@FolderPickerDialog true
+                val nextFolders = current.folders + LibrarySectionFolder(
+                    folderId = targetId,
+                    folderName = targetName,
+                )
+                val nextName = if (!current.nameEditedByUser && current.name.isBlank()) {
+                    targetName
+                } else {
+                    current.name
+                }
+                editorDraft = current.copy(folders = nextFolders, name = nextName)
+                true
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SectionListContent(
+    sections: List<LibrarySection>,
+    isSideSheet: Boolean,
+    onEditSection: (LibrarySection) -> Unit,
+    onRemoveSection: (sectionId: String) -> Unit,
+    onCreateNew: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isEInk = LocalAppearance.current.isEInk
+    val borderColor = MaterialTheme.colorScheme.islandBorderColor
+
+    Column(
+        modifier = modifier.padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = tr(
+                "各分区独立浏览，不会混排。每个分区可绑定一个或多个网盘文件夹。",
+                "Each section is browsed independently and can bind one or more Drive folders.",
+                "各セクションは独立して表示されます。1 つ以上のドライブフォルダーを登録できます。",
+                "각 섹션은 독립적으로 표시되며 하나 이상의 드라이브 폴더를 연결할 수 있습니다.",
+                "各分區獨立瀏覽，不會混排。每個分區可綁定一個或多個雲端資料夾。",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (sections.isEmpty()) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 6.dp)
-                    .verticalWheelScrollsRow(chipScroll)
-                    .horizontalScroll(chipScroll),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .then(if (isSideSheet) Modifier.weight(1f) else Modifier.height(160.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                LibrarySectionKind.entries.forEach { kind ->
-                    val selected = section.kind == kind
-                    FilterChip(
-                        selected = selected,
-                        onClick = { if (!selected) onChangeKind(kind) },
-                        shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
-                        leadingIcon = if (selected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(FilterChipDefaults.IconSize),
-                                )
-                            }
+                Text(
+                    text = tr(
+                        "还没有媒体分区，点击下方按钮新建一个分区。",
+                        "No media sections configured yet. Create one below.",
+                        "メディアセクションはまだありません。下のボタンから作成してください。",
+                        "아직 미디어 섹션이 없습니다. 아래 버튼으로 새 섹션을 만드세요.",
+                        "還沒有媒體分區，點擊下方按鈕新增一個分區。",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isSideSheet) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+                itemsIndexed(
+                    items = sections,
+                    key = { _, section -> section.id },
+                ) { index, section ->
+                    val shape = ListItemDefaults.segmentedShapes(index = index, count = sections.size).shape
+                    val folders = section.resolvedFolders
+                    val folderSummary = remember(folders) {
+                        folders.joinToString(separator = "，") { it.folderName }
+                    }
+                    val metaParts = remember(section.kind, folders.size) {
+                        listOf(
+                            formatSectionKindLabel(section.kind),
+                            tr(
+                                "${folders.size} 个文件夹",
+                                "${folders.size} folders",
+                                "${folders.size} フォルダー",
+                                "폴더 ${folders.size}개",
+                                "${folders.size} 個資料夾",
+                            ),
+                        )
+                    }
+
+                    Surface(
+                        shape = shape,
+                        color = if (isEInk) Color.White else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (isEInk) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                         } else {
-                            null
+                            borderColor?.let { BorderStroke(1.dp, it) }
                         },
-                        label = {
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isEInk) Color.White else MaterialTheme.colorScheme.secondaryContainer,
+                                border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = sectionKindIcon(section.kind, selected = true),
+                                        contentDescription = null,
+                                        tint = if (isEInk) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = section.displayName,
+                                    style = MaterialTheme.typography.titleMediumEmphasized,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                MetaRow(
+                                    parts = metaParts,
+                                    style = MaterialTheme.typography.labelSmall.tabular,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (folderSummary.isNotEmpty()) {
+                                    Text(
+                                        text = folderSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TooltipIconButton(
+                                icon = Icons.Outlined.Edit,
+                                label = tr("编辑分区", "Edit section", "セクションを編集", "섹션 편집", "編輯分區"),
+                                onClick = { onEditSection(section) },
+                            )
+                            TooltipIconButton(
+                                icon = Icons.Outlined.DeleteOutline,
+                                label = tr("删除分区", "Remove section", "セクションを削除", "섹션 삭제", "刪除分區"),
+                                onClick = { onRemoveSection(section.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = onCreateNew,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(tr("新建媒体分区", "New media section", "メディアセクションを作成", "새 미디어 섹션", "新增媒體分區"))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SectionEditorContent(
+    draft: SectionEditorDraft,
+    canGoBack: Boolean,
+    isSideSheet: Boolean,
+    onNameChange: (String) -> Unit,
+    onKindChange: (LibrarySectionKind) -> Unit,
+    onAddFolderClick: () -> Unit,
+    onRemoveFolder: (folderId: String) -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isEInk = LocalAppearance.current.isEInk
+    val colors = MaterialTheme.colorScheme
+    val borderColor = colors.islandBorderColor
+    val scrollState = rememberScrollState()
+    val kindScroll = rememberScrollState()
+    val kinds = LibrarySectionKind.entries
+
+    val toggleColors = OutlinedToggleButtonDefaults.colors(
+        containerColor = if (isEInk) Color.White else Color.Transparent,
+        contentColor = if (isEInk) Color.Black else colors.onSurfaceVariant,
+        checkedContainerColor = if (isEInk) Color.Black else colors.secondaryContainer,
+        checkedContentColor = if (isEInk) Color.White else colors.onSecondaryContainer,
+    )
+
+    Column(
+        modifier = modifier.padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isSideSheet) Modifier.weight(1f) else Modifier.heightIn(max = 440.dp))
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            PikoTextField(
+                value = draft.name,
+                onValueChange = onNameChange,
+                label = tr("分区名称", "Section name", "セクション名", "섹션 이름", "分區名稱"),
+                placeholder = draft.folders.firstOrNull()?.folderName
+                    ?: tr("默认使用首个文件夹名", "Defaults to first folder name", "最初のフォルダー名を既定値にします", "기본값은 첫 번째 폴더 이름", "預設使用首個資料夾名稱"),
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = tr("内容类型", "Content type", "コンテンツ種別", "콘텐츠 유형", "內容類型"),
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = colors.onSurface,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalWheelScrollsRow(kindScroll)
+                        .horizontalScroll(kindScroll)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    kinds.forEachIndexed { index, kind ->
+                        val checked = draft.kind == kind
+                        OutlinedToggleButton(
+                            checked = checked,
+                            onCheckedChange = { if (!checked) onKindChange(kind) },
+                            shapes = connectedToggleShapes(index, kinds.size),
+                            colors = toggleColors,
+                            border = if (isEInk) {
+                                BorderStroke(1.dp, Color.Black)
+                            } else {
+                                OutlinedToggleButtonDefaults.border(enabled = true, checked = checked)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 38.dp),
+                        ) {
+                            Icon(
+                                imageVector = sectionKindIcon(kind, selected = checked),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = formatSectionKindLabel(kind),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                             )
-                        },
-                    )
+                        }
+                    }
                 }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = tr("绑定的网盘文件夹", "Bound Drive folders", "登録フォルダー", "연결된 드라이브 폴더", "綁定的雲端資料夾"),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = colors.onSurface,
+                    )
+                    FilledTonalButton(
+                        onClick = onAddFolderClick,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("添加文件夹", "Add folder", "フォルダーを追加", "폴더 추가", "新增資料夾"))
+                    }
+                }
+
+                if (draft.folders.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = if (isEInk) Color.White else colors.surfaceContainerLow,
+                        border = if (isEInk) {
+                            BorderStroke(1.dp, colors.outline)
+                        } else {
+                            borderColor?.let { BorderStroke(1.dp, it) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = tr(
+                                "请至少添加一个网盘文件夹，支持向同一分区添加多个目录。",
+                                "Add at least one Drive folder. You can bind multiple folders to the same section.",
+                                "ドライブフォルダーを 1 つ以上追加してください。同じセクションに複数追加できます。",
+                                "드라이브 폴더를 하나 이상 추가하세요. 같은 섹션에 여러 폴더를 묶을 수 있습니다.",
+                                "請至少新增一個雲端資料夾，支援向同一分區新增多個目錄。",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        draft.folders.forEachIndexed { index, folder ->
+                            val shape = ListItemDefaults.segmentedShapes(
+                                index = index,
+                                count = draft.folders.size,
+                            ).shape
+                            Surface(
+                                shape = shape,
+                                color = if (isEInk) Color.White else colors.surfaceContainer,
+                                border = if (isEInk) {
+                                    BorderStroke(1.dp, colors.outline)
+                                } else {
+                                    borderColor?.let { BorderStroke(1.dp, it) }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Folder,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = folder.folderName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TooltipIconButton(
+                                        icon = Icons.Outlined.Close,
+                                        label = tr("移除此文件夹", "Remove folder", "このフォルダーを削除", "이 폴더 제거", "移除此資料夾"),
+                                        onClick = { onRemoveFolder(folder.folderId) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onCancel) {
+                Text(
+                    if (canGoBack) {
+                        tr("返回", "Back", "戻る", "뒤로", "返回")
+                    } else {
+                        tr("取消", "Cancel", "キャンセル", "취소", "取消")
+                    },
+                )
+            }
+            Button(
+                onClick = onSave,
+                enabled = draft.folders.isNotEmpty(),
+            ) {
+                Text(tr("保存分区", "Save section", "セクションを保存", "섹션 저장", "儲存分區"))
             }
         }
     }
