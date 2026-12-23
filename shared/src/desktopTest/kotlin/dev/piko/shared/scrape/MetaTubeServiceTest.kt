@@ -153,4 +153,59 @@ class MetaTubeServiceTest {
         val storedJson = store.read(MetaTubeService.CACHE_FILE_KEY).orEmpty()
         assertFalse("NONE-001" in storedJson, "未查到的番号不得写入磁盘缓存")
     }
+
+    @Test
+    fun `workMetadata fetches rich fields coalesces concurrent callers and warms title cache`() = runBlocking<Unit> {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val detailCalls = AtomicInteger()
+        val richEngine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/movies/search" -> respond(
+                    """{"data":[{"id":"a1","number":"ABC-123","title":"简略标题","provider":"A","cover_url":"https://img/cover.jpg"}]}""",
+                    headers = json,
+                )
+                "/v1/movies/A/a1" -> {
+                    detailCalls.incrementAndGet()
+                    entered.complete(Unit)
+                    release.await()
+                    respond(
+                        """{"data":{"id":"a1","number":"ABC-123","title":"完整片名","provider":"A","cover_url":"https://img/cover.jpg","big_cover_url":"https://img/backdrop.jpg","thumb_url":"https://img/poster.jpg","release_date":"2025-01-15","summary":"详细剧情简介","actors":["演员甲","演员乙"],"genres":["标签一","标签二"],"maker":"厂牌X","series":"系列Y"}}""",
+                        headers = json,
+                    )
+                }
+                else -> respond("""{"error":{"code":404,"message":"info not found"}}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        val prefs = MemoryPreferences().apply {
+            metaTubeUrlFlow.value = "http://metatube.test"
+            metaTubeTokenFlow.value = "secret"
+        }
+        val service = MetaTubeService(prefs) { HttpClient(richEngine) }
+
+        val first = async { service.workMetadata("abc00123") }
+        entered.await()
+        val second = async { service.workMetadata("ABC-123") }
+        delay(20)
+        first.cancel()
+        release.complete(Unit)
+
+        val meta = second.await().getOrThrow()!!
+        assertEquals("av:ABC-123", meta.canonicalKey)
+        assertEquals("完整片名", meta.title)
+        assertEquals("https://img/poster.jpg", meta.posterUrl)
+        assertEquals("https://img/backdrop.jpg", meta.backdropUrl)
+        assertEquals("2025-01-15", meta.releaseDate)
+        assertEquals("详细剧情简介", meta.overview)
+        assertEquals(listOf("演员甲", "演员乙"), meta.actors)
+        assertEquals(listOf("标签一", "标签二"), meta.tags)
+        assertEquals("厂牌X", meta.studio)
+        assertEquals("系列Y", meta.series)
+        assertEquals(1, detailCalls.get(), "并发 workMetadata 请求应单飞合并且不因首个调用方取消而中断")
+
+        // Repeated call hits in-memory metadata cache; titles() hits warmed title cache with zero extra requests.
+        assertEquals(meta, service.workMetadata("ABC-123").getOrThrow())
+        assertEquals(mapOf("ABC-123" to "完整片名"), service.titles(listOf(av("ABC-123.mp4"))).titles)
+        assertEquals(1, detailCalls.get())
+    }
 }

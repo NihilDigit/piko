@@ -39,3 +39,48 @@ private fun isSpacedOut(stem: String): Boolean {
 internal fun isSampleName(name: String): Boolean = SAMPLE_WORD.containsMatchIn(name.substringBeforeLast('.'))
 
 internal fun isFontArchive(name: String): Boolean = "font" in name.lowercase() || "字体" in name || "字體" in name
+
+/** 保守导入自动排除的原因，仅包含高置信度垃圾文件。 */
+enum class ImportExclusionReason {
+    /** 文件名命中明确推广或广告特征。 */
+    AD_KEYWORD,
+
+    /** 快捷方式、安装包、可执行程序或引流网页等高风险垃圾扩展名。 */
+    JUNK_EXTENSION,
+}
+
+private val JUNK_IMPORT_EXTENSIONS = setOf(
+    "url", "lnk", "webloc", "desktop",
+    "apk", "exe", "msi", "bat", "cmd", "scr", "com", "vbs", "ps1", "dmg", "pkg", "deb",
+    "html", "htm", "xhtml", "mht", "mhtml", "chm",
+)
+
+private val ARCHIVE_TXT_PROTECTION_EXTENSIONS = setOf(
+    "zip", "rar", "7z", "tar", "gz", "xz", "bz2",
+)
+
+/**
+ * 链接导入的保守自动排除规则：默认勾选全部正常文件，仅自动取消勾选高置信度垃圾文件
+ * （明确广告关键词、快捷方式、安装包、可执行程序与引流网页）。
+ *
+ * 若批次中包含任意压缩包（`.zip`/`.rar`/`.7z` 等），绝不自动排除 `.txt` 文件以防误删解压密码。
+ * 若单文件链接或全部文件均命中排除条件，则返回空映射以全部保留勾选。
+ */
+fun autoExcludedImportFiles(paths: List<String>): Map<Int, ImportExclusionReason> {
+    if (paths.size <= 1) return emptyMap()
+    val hasArchive = paths.any { path ->
+        val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        ext in ARCHIVE_TXT_PROTECTION_EXTENSIONS
+    }
+    val excluded = LinkedHashMap<Int, ImportExclusionReason>()
+    paths.forEachIndexed { index, path ->
+        val name = path.substringAfterLast('/')
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (hasArchive && ext == "txt") return@forEachIndexed
+        when {
+            ext in JUNK_IMPORT_EXTENSIONS -> excluded[index] = ImportExclusionReason.JUNK_EXTENSION
+            isAdName(name) && parseMediaName(name).av == null -> excluded[index] = ImportExclusionReason.AD_KEYWORD
+        }
+    }
+    return if (excluded.size >= paths.size) emptyMap() else excluded
+}

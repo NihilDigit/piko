@@ -396,6 +396,7 @@ internal class InstantSaveExecutor(
             names: Map<String, String>,
             reusableIds: Map<String, String>,
             ledgerSource: String?,
+            keepStructure: Boolean = true,
         ): Boolean {
             val journal = driveRepo.workJournal ?: return true
             if (!journal.isPersistentFor(account)) return false
@@ -422,7 +423,7 @@ internal class InstantSaveExecutor(
                     pathIndex[path]?.let { idx -> idx to customName }
                 }.toMap(),
                 reusableIds = reusableIds.toMap(),
-                keepStructure = true,
+                keepStructure = keepStructure,
                 requestedParentFolderId = parentTarget.id,
                 containerFolderName = containerName,
                 containerFolderId = null,

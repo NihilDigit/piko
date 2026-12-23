@@ -153,7 +153,8 @@ internal fun hasSavingSectionMatches(searchQuery: String): Boolean {
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
     val matchMetaTube = services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
-    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube
+    val matchMetadataSources = matchesMetadataSourceQuery(searchQuery)
+    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube || matchMetadataSources
 }
 
 @Composable
@@ -448,6 +449,7 @@ internal fun SavingSettingsSection(
     val metaTube = services.metaTube
     val metaTubeUrl by sessionManager.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     var showMetaTubeDialog by remember { mutableStateOf(false) }
+    var metadataSourcesConfig by remember { mutableStateOf(MetadataSourcesUiConfig()) }
 
     val linkAssociation = platform.linkAssociation
     var linkAssociationState by remember { mutableStateOf(LinkAssociationState.Unavailable) }
@@ -488,100 +490,97 @@ internal fun SavingSettingsSection(
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
-    val matchMetaTube = metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
+    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames
+    val matchMetadataGroup = (metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")) ||
+        matchesMetadataSourceQuery(searchQuery)
 
-    if (matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube) {
+    if (matchSavingGroup || matchMetadataGroup) {
         SettingsSectionBlock(
             section = SettingsSection.Saving,
             first = firstSection == SettingsSection.Saving,
             onPositioned = { onSectionPositioned(SettingsSection.Saving, it) },
         ) {
-            SettingsGroup(null) {
-                if (matchClipboard) {
-                    val detectClipboard by sessionManager.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
-                    SettingsSwitchRow(
-                        icon = Icons.Outlined.ContentPaste,
-                        title = tr("自动检测剪贴板链接", "Detect clipboard links", "クリップボードのリンクを検出", "클립보드 링크 자동 감지", "自動偵測剪貼簿連結"),
-                        supporting = tr(
-                            "回到前台时提示磁力或 PikPak 分享链接，确认后解析",
-                            "Offer to open magnet or PikPak share links when returning to Piko",
-                            "復帰時にマグネットやPikPak共有リンクを検出し、確認後に解析",
-                            "앱으로 돌아오면 마그넷 또는 PikPak 공유 링크를 감지하고 확인 후 분석",
-                            "回到前景時提示磁力或 PikPak 分享連結，確認後解析",
-                        ),
-                        checked = detectClipboard,
-                        onCheckedChange = { scope.launch { sessionManager.setAutoDetectClipboardLinks(it) } },
-                    )
+            if (matchSavingGroup) {
+                SettingsGroup(tr("保存与命名", "Saving & naming", "保存と命名", "저장 및 이름 지정", "儲存與命名")) {
+                    if (matchClipboard) {
+                        val detectClipboard by sessionManager.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.ContentPaste,
+                            title = tr("自动检测剪贴板链接", "Detect clipboard links", "クリップボードのリンクを検出", "클립보드 링크 자동 감지", "自動偵測剪貼簿連結"),
+                            supporting = tr(
+                                "回到前台时提示磁力或 PikPak 分享链接，确认后解析",
+                                "Offer to open magnet or PikPak share links when returning to Piko",
+                                "復帰時にマグネットやPikPak共有リンクを検出し、確認後に解析",
+                                "앱으로 돌아오면 마그넷 또는 PikPak 공유 링크를 감지하고 확인 후 분석",
+                                "回到前景時提示磁力或 PikPak 分享連結，確認後解析",
+                            ),
+                            checked = detectClipboard,
+                            onCheckedChange = { scope.launch { sessionManager.setAutoDetectClipboardLinks(it) } },
+                        )
+                    }
+                    if (matchLinkAssoc && linkAssociation != null) {
+                        LinkAssociationRow(
+                            association = linkAssociation,
+                            state = linkAssociationState,
+                            onStateChange = { linkAssociationState = it },
+                            onFailure = { message -> scope.launch { snackbarHostState.showError(message) } },
+                        )
+                    }
+                    if (matchAppLinks && platform.openAppLinkSettings != null) {
+                        SettingsNavigationRow(
+                            icon = Icons.Outlined.Link,
+                            title = tr("默认打开分享与深链", "Open shares and deep links by default", "共有とディープリンクを既定で開く", "공유 및 딥 링크 기본 열기", "預設開啟分享與深層連結"),
+                            supporting = tr(
+                                "在系统设置中添加支持的链接域名，点击 PikPak 分享或跳转链接时直接用 Piko 打开",
+                                "Enable supported link domains in system settings to open PikPak shares and deep links in Piko",
+                                "システム設定で対応ドメインを有効にすると、PikPakの共有やディープリンクをPikoで開けます",
+                                "시스템 설정에서 지원 도메인을 추가하면 PikPak 공유 및 딥 링크를 Piko에서 바로 엽니다",
+                                "在系統設定中新增支援的連結網域，點選 PikPak 分享或跳轉連結時直接用 Piko 開啟",
+                            ),
+                            onClick = platform.openAppLinkSettings!!,
+                        )
+                    }
+                    if (matchSubtitles) {
+                        // 这一项靠文件名解析认出字幕。解析在另一类，关掉时留着并写明原因，收起的话人找不到它去了哪
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.Subtitles,
+                            title = tr("保存配套字幕", "Save matching subtitles", "対応する字幕も保存", "관련 자막 함께 저장", "儲存對應字幕"),
+                            supporting = if (isNameParsingEnabled) {
+                                tr("保存视频时一并保存外挂字幕", "Save external subtitles with videos", "動画の保存時に外部字幕も保存", "동영상 저장 시 외부 자막 함께 저장", "儲存影片時一併儲存外掛字幕")
+                            } else {
+                                tr("需先开启文件名解析", "Enable file name parsing first", "先にファイル名の解析を有効にしてください", "먼저 파일 이름 분석을 켜 주세요", "需先開啟檔案名稱解析")
+                            },
+                            checked = isBundleSubtitlesEnabled,
+                            onCheckedChange = { scope.launch { sessionManager.setBundleSubtitlesEnabled(it) } },
+                            enabled = isNameParsingEnabled,
+                        )
+                    }
+                    if (matchCleanNames) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.CleaningServices,
+                            title = tr("自动修正名称", "Clean names automatically", "名前を自動修正", "이름 자동 수정", "自動修正名稱"),
+                            supporting = tr(
+                                "新建或重命名时自动移除不受支持的字符",
+                                "Automatically remove unsupported characters when creating or renaming",
+                                "新規作成や名前変更時に使用できない文字を自動除去します",
+                                "새로 만들거나 이름을 변경할 때 지원하지 않는 문자를 자동으로 제거합니다",
+                                "新增或重新命名時自動移除不支援的字元",
+                            ),
+                            checked = isAutoCleanNamesEnabled,
+                            onCheckedChange = { scope.launch { sessionManager.setAutoCleanNamesEnabled(it) } },
+                        )
+                    }
                 }
-                if (matchLinkAssoc && linkAssociation != null) {
-                    LinkAssociationRow(
-                        association = linkAssociation,
-                        state = linkAssociationState,
-                        onStateChange = { linkAssociationState = it },
-                        onFailure = { message -> scope.launch { snackbarHostState.showError(message) } },
-                    )
-                }
-                if (matchAppLinks && platform.openAppLinkSettings != null) {
-                    SettingsNavigationRow(
-                        icon = Icons.Outlined.Link,
-                        title = tr("默认打开分享与深链", "Open shares and deep links by default", "共有とディープリンクを既定で開く", "공유 및 딥 링크 기본 열기", "預設開啟分享與深層連結"),
-                        supporting = tr(
-                            "在系统设置中添加支持的链接域名，点击 PikPak 分享或跳转链接时直接用 Piko 打开",
-                            "Enable supported link domains in system settings to open PikPak shares and deep links in Piko",
-                            "システム設定で対応ドメインを有効にすると、PikPakの共有やディープリンクをPikoで開けます",
-                            "시스템 설정에서 지원 도메인을 추가하면 PikPak 공유 및 딥 링크를 Piko에서 바로 엽니다",
-                            "在系統設定中新增支援的連結網域，點選 PikPak 分享或跳轉連結時直接用 Piko 開啟",
-                        ),
-                        onClick = platform.openAppLinkSettings!!,
-                    )
-                }
-                if (matchSubtitles) {
-                    // 这一项靠文件名解析认出字幕。解析在另一类，关掉时留着并写明原因，收起的话人找不到它去了哪
-                    SettingsSwitchRow(
-                        icon = Icons.Outlined.Subtitles,
-                        title = tr("保存配套字幕", "Save matching subtitles", "対応する字幕も保存", "관련 자막 함께 저장", "儲存對應字幕"),
-                        supporting = if (isNameParsingEnabled) {
-                            tr("保存视频时一并保存外挂字幕", "Save external subtitles with videos", "動画の保存時に外部字幕も保存", "동영상 저장 시 외부 자막 함께 저장", "儲存影片時一併儲存外掛字幕")
-                        } else {
-                            tr("需先开启文件名解析", "Enable file name parsing first", "先にファイル名の解析を有効にしてください", "먼저 파일 이름 분석을 켜 주세요", "需先開啟檔案名稱解析")
-                        },
-                        checked = isBundleSubtitlesEnabled,
-                        onCheckedChange = { scope.launch { sessionManager.setBundleSubtitlesEnabled(it) } },
-                        enabled = isNameParsingEnabled,
-                    )
-                }
-                if (matchCleanNames) {
-                    SettingsSwitchRow(
-                        icon = Icons.Outlined.CleaningServices,
-                        title = tr("自动修正名称", "Clean names automatically", "名前を自動修正", "이름 자동 수정", "自動修正名稱"),
-                        supporting = tr(
-                            "新建或重命名时自动移除不受支持的字符",
-                            "Automatically remove unsupported characters when creating or renaming",
-                            "新規作成や名前変更時に使用できない文字を自動除去します",
-                            "새로 만들거나 이름을 변경할 때 지원하지 않는 문자를 자동으로 제거합니다",
-                            "新增或重新命名時自動移除不支援的字元",
-                        ),
-                        checked = isAutoCleanNamesEnabled,
-                        onCheckedChange = { scope.launch { sessionManager.setAutoCleanNamesEnabled(it) } },
-                    )
-                }
-                if (matchMetaTube && metaTube != null) {
-                    SettingsNavigationRow(
-                        icon = Icons.Outlined.TravelExplore,
-                        title = "MetaTube",
-                        supporting = metaTubeUrl.ifBlank {
-                            tr(
-                                "未配置，按番号命名时不包含片名",
-                                "Not configured; titles omitted when naming by catalog code",
-                                "未設定（作品番号での命名時にタイトルを含めません）",
-                                "미설정 (품번으로 이름 정리 시 제목 제외)",
-                                "未設定，依番號命名時不包含片名",
-                            )
-                        },
-                        onClick = { showMetaTubeDialog = true },
-                        trailingIcon = null,
-                    )
-                }
+            }
+            if (matchMetadataGroup) {
+                MetadataSourcesSettingsGroup(
+                    searchQuery = searchQuery,
+                    metaTubeAvailable = metaTube != null,
+                    metaTubeUrl = metaTubeUrl,
+                    onOpenMetaTube = { showMetaTubeDialog = true },
+                    config = metadataSourcesConfig,
+                    onConfigChange = { metadataSourcesConfig = it },
+                )
             }
         }
     }

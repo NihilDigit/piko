@@ -2,6 +2,9 @@ package dev.piko.shared.scrape
 
 import dev.piko.shared.data.runSuspendCatching
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.library.WorkKind
+import dev.piko.shared.library.WorkMetadata
+import dev.piko.shared.naming.av.normalizeAvCode
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.header
@@ -119,7 +122,7 @@ class MetaTubeTimeoutException(val timeoutMillis: Long) : Exception(
     ),
 )
 
-/** 搜索结果与详情共有的几项。详情另有简介、演员、厂商等，用到时再加。 */
+/** 搜索结果与详情共有的字段。搜索结果常缺演员、标签与大图，需再拉取 `/v1/movies/{provider}/{id}` 详情补齐。 */
 @Serializable
 data class MetaTubeMovie(
     val id: String = "",
@@ -130,7 +133,44 @@ data class MetaTubeMovie(
     @SerialName("cover_url") val coverUrl: String = "",
     @SerialName("release_date") val releaseDate: String = "",
     val summary: String = "",
-)
+    @SerialName("big_cover_url") val bigCoverUrl: String = "",
+    @SerialName("thumb_url") val thumbUrl: String = "",
+    val actors: List<String> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val maker: String = "",
+    val label: String = "",
+    val series: String = "",
+    val director: String = "",
+    val runtime: Int = 0,
+    val score: Double = 0.0,
+) {
+    /** 将 MetaTube 影片详情映射为统一的三层媒体元数据模型 [WorkMetadata]。 */
+    fun toWorkMetadata(canonicalCode: String? = null, updatedAt: Long = 0L): WorkMetadata {
+        val resolvedCode = canonicalCode?.trim()?.takeIf { it.isNotEmpty() }
+            ?: normalizeAvCode(number)
+            ?: number.trim().uppercase()
+        val resolvedTitle = title.trim().ifEmpty { resolvedCode }
+        val poster = thumbUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
+        val backdrop = bigCoverUrl.trim().ifEmpty { coverUrl.trim() }.ifEmpty { null }
+        val studioName = maker.trim().ifEmpty { label.trim() }.ifEmpty { null }
+        return WorkMetadata(
+            canonicalKey = "av:$resolvedCode",
+            title = resolvedTitle,
+            originalTitle = null,
+            overview = summary.trim().ifEmpty { null },
+            releaseDate = releaseDate.trim().ifEmpty { null },
+            posterUrl = poster,
+            backdropUrl = backdrop,
+            actors = actors.map(String::trim).filter(String::isNotEmpty).distinct(),
+            tags = genres.map(String::trim).filter(String::isNotEmpty).distinct(),
+            studio = studioName,
+            series = series.trim().ifEmpty { null },
+            kind = WorkKind.AV,
+            providerId = "metatube",
+            updatedAt = updatedAt,
+        )
+    }
+}
 
 @Serializable
 private class MovieListResponse(val data: List<MetaTubeMovie> = emptyList())

@@ -1,0 +1,328 @@
+package dev.piko.shared.library
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LibraryProjectionTest {
+
+    @Test
+    fun `M to N gcid bindings support shared gcid across works and multi-part plus multi-version within a work`() {
+        val files = listOf(
+            LibraryFileInput(
+                fileId = "f1",
+                parentId = "dir1",
+                name = "SSIS-123-CD1-4K.mp4",
+                gcid = "GCID_CD1_4K",
+                sizeBytes = 4_000_000_000L,
+                isVideo = true,
+                thumbnailUrl = "https://img/cd1.jpg",
+            ),
+            LibraryFileInput(
+                fileId = "f2",
+                parentId = "dir1",
+                name = "SSIS-123-CD2-4K.mp4",
+                gcid = "GCID_CD2_4K",
+                sizeBytes = 3_800_000_000L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "f3",
+                parentId = "dir1",
+                name = "SSIS-123-CD1-1080p-中字.mp4",
+                gcid = "GCID_CD1_SUB",
+                sizeBytes = 2_100_000_000L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "f4",
+                parentId = "dir1",
+                name = "SSIS-123.srt",
+                gcid = "GCID_SUB_SMALL",
+                sizeBytes = 12_000L, // small file -> gcid blacklisted, falls back to fileId
+            ),
+            LibraryFileInput(
+                fileId = "f5",
+                parentId = "dir2",
+                name = "Omnibus.mp4",
+                gcid = "GCID_SHARED",
+                sizeBytes = 5_000_000_000L,
+                isVideo = true,
+            ),
+        )
+
+        val metadata = mapOf(
+            "av:SSIS-123" to WorkMetadata(
+                canonicalKey = "av:SSIS-123",
+                title = "Sample AV Title",
+                kind = WorkKind.AV,
+                providerId = "metatube",
+                updatedAt = 200L,
+            ),
+            "tmdb:movie:999" to WorkMetadata(
+                canonicalKey = "tmdb:movie:999",
+                title = "Anthology Part A",
+                kind = WorkKind.MOVIE,
+                providerId = "tmdb",
+                updatedAt = 100L,
+            ),
+        )
+
+        val bindings = listOf(
+            WorkBinding(gcid = "GCID_CD1_4K", fallbackFileId = "f1", workKey = "av:SSIS-123", partIndex = 1, versionAttrs = setOf("4K")),
+            WorkBinding(gcid = "GCID_CD2_4K", fallbackFileId = "f2", workKey = "av:SSIS-123", partIndex = 2, versionAttrs = setOf("4K")),
+            WorkBinding(gcid = "GCID_CD1_SUB", fallbackFileId = "f3", workKey = "av:SSIS-123", partIndex = 1, versionAttrs = setOf("1080P", "中字")),
+            WorkBinding(gcid = "GCID_SUB_SMALL", fallbackFileId = "f4", workKey = "av:SSIS-123", role = BindingRole.SUBTITLE),
+            // M:N: same GCID_SHARED bound to two different works
+            WorkBinding(gcid = "GCID_SHARED", fallbackFileId = "f5", workKey = "av:SSIS-123", role = BindingRole.EXTRA),
+            WorkBinding(gcid = "GCID_SHARED", fallbackFileId = "f5", workKey = "tmdb:movie:999", role = BindingRole.MAIN),
+        )
+
+        val projection = projectLibrary(files = files, metadataByKey = metadata, bindings = bindings)
+
+        assertEquals(2, projection.works.size)
+        val avDetail = assertNotNull(projection.detailFor("av:SSIS-123"))
+        assertEquals(3, avDetail.parts.size)
+        assertEquals(listOf(1, 1, 2), avDetail.parts.map { it.partIndex })
+        assertEquals(1, avDetail.subtitles.size)
+        assertEquals("f4", avDetail.subtitles.first().fileId)
+        assertEquals(1, avDetail.extras.size)
+        assertEquals("f5", avDetail.extras.first().fileId)
+
+        val movieDetail = assertNotNull(projection.detailFor("tmdb:movie:999"))
+        assertEquals(1, movieDetail.mainVersions.versionCount)
+        assertEquals("f5", movieDetail.primaryFileId)
+
+        // Multi-version group exists for SSIS-123 (two versions of part 1) and is strictly read-only.
+        assertEquals(1, projection.multiVersionGroups.size)
+        assertTrue(projection.multiVersionGroups.first().isReadOnly)
+    }
+
+    @Test
+    fun `manual override binding is immune to automatic re-extraction`() {
+        val existing = listOf(
+            WorkBinding(
+                gcid = "GCID_A",
+                fallbackFileId = "f1",
+                workKey = "tmdb:movie:100",
+                source = BindingSource.MANUAL,
+                confidence = 1.0f,
+                extractorVersion = 1,
+            ),
+            WorkBinding(
+                gcid = "GCID_B",
+                fallbackFileId = "f2",
+                workKey = "tmdb:movie:200",
+                source = BindingSource.AUTO,
+                confidence = 0.6f,
+                extractorVersion = 1,
+            ),
+        )
+
+        val incomingAuto = listOf(
+            // Newer extractor tries to overwrite manually-bound GCID_A -> must be ignored!
+            WorkBinding(
+                gcid = "GCID_A",
+                fallbackFileId = "f1",
+                workKey = "tmdb:movie:999",
+                source = BindingSource.AUTO,
+                confidence = 0.99f,
+                extractorVersion = 5,
+            ),
+            // Newer extractor updates auto-bound GCID_B -> allowed!
+            WorkBinding(
+                gcid = "GCID_B",
+                fallbackFileId = "f2",
+                workKey = "tmdb:movie:200",
+                source = BindingSource.AUTO,
+                confidence = 0.95f,
+                extractorVersion = 2,
+                versionAttrs = setOf("4K"),
+            ),
+        )
+
+        val merged = WorkBindingMerger.merge(existing = existing, incoming = incomingAuto)
+        val aBindings = merged.filter { it.normalizedGcid == "GCID_A" }
+        assertEquals(1, aBindings.size)
+        assertEquals("tmdb:movie:100", aBindings.single().workKey)
+        assertEquals(BindingSource.MANUAL, aBindings.single().source)
+
+        val bBindings = merged.filter { it.normalizedGcid == "GCID_B" }
+        assertEquals(1, bBindings.size)
+        assertEquals(2, bBindings.single().extractorVersion)
+        assertEquals(setOf("4K"), bBindings.single().versionAttrs)
+
+        // Incoming MANUAL supersedes existing AUTO for GCID_B.
+        val afterManual = WorkBindingMerger.merge(
+            existing = merged,
+            incoming = listOf(
+                WorkBinding(
+                    gcid = "GCID_B",
+                    fallbackFileId = "f2",
+                    workKey = "tmdb:movie:777",
+                    source = BindingSource.MANUAL,
+                ),
+            ),
+        )
+        val bManual = afterManual.filter { it.normalizedGcid == "GCID_B" }
+        assertEquals(1, bManual.size)
+        assertEquals("tmdb:movie:777", bManual.single().workKey)
+        assertEquals(BindingSource.MANUAL, bManual.single().source)
+    }
+
+    @Test
+    fun `high-frequency and small-file gcid blacklist guard prevents false cross-file bindings`() {
+        val files = (1..6).map { idx ->
+            LibraryFileInput(
+                fileId = "promo-$idx",
+                parentId = "dir-$idx",
+                name = "promo-$idx.mp4",
+                gcid = "GCID_PROMO_DUP",
+                sizeBytes = 10_000_000L,
+                isVideo = true,
+            )
+        } + LibraryFileInput(
+            fileId = "tiny-1",
+            parentId = "dir-tiny",
+            name = "readme.txt",
+            gcid = "GCID_TINY",
+            sizeBytes = 512L,
+        )
+
+        val blacklisted = GcidGuard.detectBlacklistedGcids(files, maxFrequency = 5)
+        assertTrue("GCID_PROMO_DUP" in blacklisted)
+        assertTrue("GCID_TINY" in blacklisted)
+
+        // Binding with blacklisted gcid and fallbackFileId strips gcid and binds only to fallbackFileId.
+        val bindingWithFallback = WorkBinding(gcid = "GCID_PROMO_DUP", fallbackFileId = "promo-1", workKey = "tmdb:movie:1")
+        val sanitized = assertNotNull(GcidGuard.sanitizeBinding(bindingWithFallback, blacklistedGcids = blacklisted))
+        assertNull(sanitized.gcid)
+        assertEquals("promo-1", sanitized.fallbackFileId)
+
+        // Binding with blacklisted gcid and NO fallbackFileId is dropped completely.
+        val bindingWithoutFallback = WorkBinding(gcid = "GCID_PROMO_DUP", fallbackFileId = null, workKey = "tmdb:movie:1")
+        assertNull(GcidGuard.sanitizeBinding(bindingWithoutFallback, blacklistedGcids = blacklisted))
+    }
+
+    @Test
+    fun `cross-provider WorkKeyAlias merges tmdb and bgm metadata and bindings cleanly with cycle safety`() {
+        val files = listOf(
+            LibraryFileInput(
+                fileId = "ep1-a",
+                parentId = "anime-dir",
+                name = "Frieren - 01 [1080p].mkv",
+                gcid = "GCID_EP1_A",
+                sizeBytes = 900_000_000L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "ep1-b",
+                parentId = "anime-dir",
+                name = "Frieren - 01 [4K HDR].mkv",
+                gcid = "GCID_EP1_B",
+                sizeBytes = 2_400_000_000L,
+                isVideo = true,
+            ),
+        )
+        val metadata = mapOf(
+            "tmdb:tv:209867" to WorkMetadata(
+                canonicalKey = "tmdb:tv:209867",
+                title = "葬送的芙莉莲",
+                posterUrl = "https://tmdb/poster.jpg",
+                kind = WorkKind.ANIME,
+                providerId = "tmdb",
+                updatedAt = 200L,
+            ),
+            "bgm:400602" to WorkMetadata(
+                canonicalKey = "bgm:400602",
+                title = "葬送的芙莉莲",
+                studio = "MADHOUSE",
+                tags = listOf("奇幻", "冒险"),
+                kind = WorkKind.ANIME,
+                providerId = "bangumi",
+                updatedAt = 150L,
+            ),
+        )
+        val units = mapOf(
+            "bgm:400602" to listOf(
+                WorkUnit(unitKey = "S01E01", workKey = "bgm:400602", seasonNumber = 1, episodeNumber = 1, title = "冒险的终点"),
+            ),
+        )
+        val bindings = listOf(
+            WorkBinding(gcid = "GCID_EP1_A", fallbackFileId = "ep1-a", workKey = "tmdb:tv:209867", unitKey = "S01E01", versionAttrs = setOf("1080P")),
+            WorkBinding(gcid = "GCID_EP1_B", fallbackFileId = "ep1-b", workKey = "bgm:400602", unitKey = "S01E01", versionAttrs = setOf("4K", "HDR")),
+        )
+        val aliases = listOf(
+            WorkKeyAlias(aliasKey = "bgm:400602", canonicalKey = "tmdb:tv:209867", providerId = "bangumi"),
+        )
+
+        val projection = projectLibrary(
+            files = files,
+            metadataByKey = metadata,
+            unitsByWorkKey = units,
+            bindings = bindings,
+            aliases = aliases,
+        )
+
+        assertEquals(1, projection.works.size)
+        val card = projection.works.single()
+        assertEquals("tmdb:tv:209867", card.canonicalKey)
+        assertEquals("MADHOUSE", card.studio)
+        assertEquals(listOf("奇幻", "冒险"), card.tags)
+        assertEquals(2, card.versionCount)
+        assertEquals(1, card.unitCount)
+
+        val detail = assertNotNull(projection.detailFor("tmdb:tv:209867"))
+        assertEquals(1, detail.units.size)
+        assertEquals("冒险的终点", detail.units.single().title)
+        assertEquals(2, detail.units.single().versions.versionCount)
+
+        // Cycle protection check
+        val cyclicResolver = WorkKeyAliasResolver(
+            listOf(
+                WorkKeyAlias("a:1", "b:2"),
+                WorkKeyAlias("b:2", "a:1"),
+            ),
+        )
+        assertEquals("a:1", cyclicResolver.resolve("b:2"))
+    }
+
+    @Test
+    fun `unscraped folder projects on the fly with V and P counts and collage thumbnails`() {
+        val files = listOf(
+            LibraryFileInput(fileId = "folder-99", parentId = "root", name = "2026 旅行素材合集", isFolder = true, modifiedAt = 500L),
+            LibraryFileInput(fileId = "v1", parentId = "folder-99", name = "clip1.mp4", isVideo = true, sizeBytes = 50_000_000L, thumbnailUrl = "https://t/1.jpg", modifiedAt = 501L),
+            LibraryFileInput(fileId = "v2", parentId = "folder-99", name = "clip2.mp4", isVideo = true, sizeBytes = 60_000_000L, thumbnailUrl = "https://t/2.jpg", modifiedAt = 502L),
+            LibraryFileInput(fileId = "p1", parentId = "folder-99", name = "photo1.jpg", isImage = true, sizeBytes = 3_000_000L, thumbnailUrl = "https://t/3.jpg", modifiedAt = 503L),
+            LibraryFileInput(fileId = "p2", parentId = "folder-99", name = "photo2.jpg", isImage = true, sizeBytes = 2_000_000L, thumbnailUrl = "https://t/4.jpg", modifiedAt = 504L),
+            LibraryFileInput(fileId = "p3", parentId = "folder-99", name = "photo3.jpg", isImage = true, sizeBytes = 2_000_000L, thumbnailUrl = "https://t/5.jpg", modifiedAt = 505L),
+        )
+
+        val projection = projectLibrary(files = files, metadataByKey = emptyMap(), bindings = emptyList())
+        assertEquals(1, projection.works.size)
+        val card = projection.works.single()
+        assertTrue(card.isUnscrapedCollection)
+        assertEquals("folder:folder-99", card.canonicalKey)
+        assertEquals("2026 旅行素材合集", card.title)
+        assertEquals(LibraryCategory.COLLECTION, card.category)
+        assertEquals(2, card.videoCount)
+        assertEquals(3, card.imageCount)
+        assertEquals(listOf("https://t/1.jpg", "https://t/2.jpg", "https://t/3.jpg", "https://t/4.jpg"), card.collageThumbnails)
+        assertEquals("v1", card.primaryFileId)
+        assertEquals("folder-99", card.primaryParentId)
+        assertEquals(1, projection.categoryCounts[LibraryCategory.COLLECTION])
+        assertEquals(1, projection.filterByCategory(LibraryCategory.COLLECTION).size)
+        assertFalse(projection.works.isEmpty())
+    }
+
+    @Test
+    fun `MultiVersionGroup enforces read-only invariant`() {
+        assertFailsWith<IllegalArgumentException> {
+            MultiVersionGroup(workKey = "tmdb:movie:1", versions = emptyList(), isReadOnly = false)
+        }
+    }
+}

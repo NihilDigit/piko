@@ -303,6 +303,9 @@ class InstantFlowSmokeTest {
         val target = state.target!!
         assertEquals("My Packs", target.name)
         assertNotNull(state.targetNotice)
+        // 保守默认策略保留全部正常文件，此处显式取消勾选 sample 与 nfo 以验证离线整包裁剪
+        val keepOnlyEpisodes = state.items.indices.filterTo(HashSet()) { state.items[it].file.name in setOf("E01.mkv", "E02.mkv") }
+        state.setSourceSelected(state.items.indices.toSet() - keepOnlyEpisodes, false)
         assertEquals(setOf("E01.mkv", "E02.mkv"), state.selectedItems.map { it.file.name }.toSet())
         assertEquals(SaveRoute.OFFLINE_PACK, state.savePlan?.route)
 
@@ -338,7 +341,7 @@ class InstantFlowSmokeTest {
         awaitUntil("解析完成、目标与余量确定") {
             state.resolution != null && state.target != null && state.remainingBytes != null
         }
-        state.toggleSelectAll()
+        if (!state.isAllSelected) state.toggleSelectAll()
         val plan = assertNotNull(state.savePlan)
         assertTrue(plan.lacksSpace)
         assertEquals(false, state.primaryAction?.enabled)
@@ -372,7 +375,7 @@ class InstantFlowSmokeTest {
         awaitUntil("解析完成且保存目标确定") { state.resolution != null && state.target != null }
         val e01 = state.items.indexOfFirst { it.file.name == "E01.mkv" }
         val e02 = state.items.indexOfFirst { it.file.name == "E02.mkv" }
-        state.setItemSelected(e02, false)
+        state.setSourceSelected(state.items.indices.toSet() - setOf(e01), false)
         assertEquals(SaveRoute.INSTANT, state.savePlan?.route)
         assertTrue(state.canPreview(e01))
 

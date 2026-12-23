@@ -1,0 +1,329 @@
+package dev.piko.shared.library
+
+import dev.piko.shared.data.runSuspendCatching
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.expectSuccess
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.cancel
+import kotlin.time.Clock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/**
+ * Pure-Kotlin Ktor [MetadataProvider] for Bangumi API v0 (`https://api.bgm.tv`),
+ * supporting custom mirror [baseUrl], optional Bearer [accessToken], and custom [userAgent].
+ */
+class BangumiMetadataProvider(
+    private val http: HttpClient,
+    baseUrl: String = DEFAULT_BASE_URL,
+    private val accessToken: String = "",
+    private val userAgent: String = DEFAULT_USER_AGENT,
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
+    private val clockMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+) : MetadataProvider {
+    override val providerId: String = PROVIDER_ID
+
+    private val base = baseUrl.trim().trimEnd('/')
+
+    override suspend fun search(query: MetadataQuery): Result<List<MetadataCandidate>> {
+        val keyword = query.title.trim()
+        if (keyword.isEmpty()) return Result.success(emptyList())
+
+        val subjectTypes = when (query.kind) {
+            WorkKind.MOVIE, WorkKind.TV -> listOf(SUBJECT_TYPE_REAL)
+            WorkKind.ANIME -> listOf(SUBJECT_TYPE_ANIME)
+            else -> listOf(SUBJECT_TYPE_ANIME, SUBJECT_TYPE_REAL)
+        }
+        val payload = json.encodeToString(
+            BgmSearchRequest.serializer(),
+            BgmSearchRequest(
+                keyword = keyword,
+                filter = BgmSearchFilter(type = subjectTypes),
+            ),
+        )
+
+        return post("/v0/search/subjects", payload) { body ->
+            val response = json.decodeFromString(BgmSearchResponse.serializer(), body)
+            response.data.map { item ->
+                val displayTitle = item.nameCn.trim().ifEmpty { item.name.trim() }
+                val originalTitle = item.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
+                MetadataCandidate(
+                    canonicalKey = "bgm:${item.id}",
+                    providerId = PROVIDER_ID,
+                    externalId = item.id.toString(),
+                    title = displayTitle,
+                    originalTitle = originalTitle,
+                    releaseDate = item.date?.trim()?.ifEmpty { null },
+                    posterUrl = item.images?.bestPoster(),
+                    kind = if (item.type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
+                    score = item.score.toFloat(),
+                )
+            }
+        }
+    }
+
+    override suspend fun fetchDetail(
+        externalId: String,
+        kind: WorkKind?,
+        language: String,
+    ): Result<MetadataFetchResult?> {
+        val id = externalId.trim().removePrefix("bgm:")
+        if (id.isEmpty()) return Result.success(null)
+
+        val subjectResult = get("/v0/subjects/${id.encodeURLPathPart()}") { body ->
+            json.decodeFromString(BgmSubjectDetail.serializer(), body)
+        }.recoverCatching { err ->
+            if (err is MetadataProviderHttpException && err.status == HttpStatusCode.NotFound) null else throw err
+        }
+
+        val subject = subjectResult.getOrElse { return Result.failure(it) } ?: return Result.success(null)
+        val canonicalKey = "bgm:${subject.id}"
+        val now = clockMillis()
+
+        // Episodes endpoint is best-effort; if it fails we still return the subject metadata.
+        val units = get(
+            path = "/v0/episodes",
+            params = {
+                parameter("subject_id", subject.id)
+                parameter("type", 0)
+                parameter("limit", 100)
+            },
+        ) { body ->
+            val eps = json.decodeFromString(BgmEpisodesResponse.serializer(), body)
+            eps.data.map { ep ->
+                val epNum = ep.ep?.toInt() ?: ep.sort.toInt()
+                WorkUnit(
+                    unitKey = WorkUnit.canonicalUnitKey(seasonNumber = 1, episodeNumber = epNum),
+                    workKey = canonicalKey,
+                    seasonNumber = 1,
+                    episodeNumber = epNum,
+                    title = ep.nameCn.trim().ifEmpty { ep.name.trim() }.ifEmpty { null },
+                    overview = ep.desc.trim().ifEmpty { null },
+                    airDate = ep.airdate.trim().ifEmpty { null },
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        val displayTitle = subject.nameCn.trim().ifEmpty { subject.name.trim() }
+        val originalTitle = subject.name.trim().takeIf { it.isNotEmpty() && it != displayTitle }
+        val studio = extractInfoboxValues(subject.infobox, setOf("动画制作", "制作", "制作会社", "Studio")).firstOrNull()
+        val actors = extractInfoboxValues(subject.infobox, setOf("主演", "配音", "声优", "Cast"))
+        val tags = subject.tags.map { it.name.trim() }.filter(String::isNotEmpty).distinct().take(MAX_TAGS)
+
+        val metadata = WorkMetadata(
+            canonicalKey = canonicalKey,
+            title = displayTitle,
+            originalTitle = originalTitle,
+            overview = subject.summary.trim().ifEmpty { null },
+            releaseDate = subject.date?.trim()?.ifEmpty { null },
+            posterUrl = subject.images?.bestPoster(),
+            backdropUrl = subject.images?.large?.trim()?.ifEmpty { null },
+            actors = actors,
+            tags = tags,
+            studio = studio,
+            series = subject.series.takeIf { it }?.let { displayTitle },
+            kind = if (subject.type == SUBJECT_TYPE_REAL) WorkKind.TV else WorkKind.ANIME,
+            providerId = PROVIDER_ID,
+            updatedAt = now,
+        )
+
+        return Result.success(MetadataFetchResult(metadata = metadata, units = units))
+    }
+
+    private fun extractInfoboxValues(infobox: List<BgmInfoboxItem>, keys: Set<String>): List<String> {
+        val out = mutableListOf<String>()
+        for (item in infobox) {
+            if (item.key.trim() !in keys) continue
+            collectJsonValues(item.value, out)
+        }
+        return out.map(String::trim).filter(String::isNotEmpty).distinct()
+    }
+
+    private fun collectJsonValues(element: JsonElement?, out: MutableList<String>) {
+        when (element) {
+            is JsonPrimitive -> element.contentOrNull?.let { out.add(it) }
+            is JsonArray -> element.forEach { collectJsonValues(it, out) }
+            is JsonObject -> element["v"]?.let { collectJsonValues(it, out) }
+            null -> Unit
+        }
+    }
+
+    private suspend fun <T> get(
+        path: String,
+        params: HttpRequestBuilder.() -> Unit = {},
+        parse: (String) -> T,
+    ): Result<T> = runSuspendCatching {
+        val body = withTimeoutOrNull(timeoutMillis) {
+            http.prepareGet(base + path) {
+                expectSuccess = false
+                header(HttpHeaders.UserAgent, userAgent)
+                if (accessToken.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer ${accessToken.trim()}")
+                }
+                params()
+            }.execute { response ->
+                try {
+                    val text = response.bodyAsText()
+                    if (!response.status.isSuccess()) {
+                        throw MetadataProviderHttpException(PROVIDER_ID, response.status, errorMessageOf(text))
+                    }
+                    text
+                } finally {
+                    runCatching { response.bodyAsChannel().cancel(null) }
+                }
+            }
+        } ?: throw MetadataProviderTimeoutException(PROVIDER_ID, timeoutMillis)
+        parse(body)
+    }
+
+    private suspend fun <T> post(
+        path: String,
+        jsonBody: String,
+        parse: (String) -> T,
+    ): Result<T> = runSuspendCatching {
+        val body = withTimeoutOrNull(timeoutMillis) {
+            http.preparePost(base + path) {
+                expectSuccess = false
+                header(HttpHeaders.UserAgent, userAgent)
+                if (accessToken.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer ${accessToken.trim()}")
+                }
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
+            }.execute { response ->
+                try {
+                    val text = response.bodyAsText()
+                    if (!response.status.isSuccess()) {
+                        throw MetadataProviderHttpException(PROVIDER_ID, response.status, errorMessageOf(text))
+                    }
+                    text
+                } finally {
+                    runCatching { response.bodyAsChannel().cancel(null) }
+                }
+            }
+        } ?: throw MetadataProviderTimeoutException(PROVIDER_ID, timeoutMillis)
+        parse(body)
+    }
+
+    private fun errorMessageOf(body: String): String? = runCatching {
+        json.decodeFromString(BgmErrorResponse.serializer(), body).description
+    }.getOrNull()
+
+    companion object {
+        const val PROVIDER_ID = "bangumi"
+        const val DEFAULT_BASE_URL = "https://api.bgm.tv"
+        const val DEFAULT_USER_AGENT = "NihilDigit/Piko (https://github.com/NihilDigit/piko)"
+        const val DEFAULT_TIMEOUT_MILLIS = 15_000L
+        private const val SUBJECT_TYPE_ANIME = 2
+        private const val SUBJECT_TYPE_REAL = 6
+        private const val MAX_TAGS = 12
+        private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    }
+}
+
+@Serializable
+private data class BgmSearchRequest(
+    val keyword: String,
+    val filter: BgmSearchFilter = BgmSearchFilter(),
+)
+
+@Serializable
+private data class BgmSearchFilter(
+    val type: List<Int> = listOf(2),
+)
+
+@Serializable
+private data class BgmSearchResponse(
+    val data: List<BgmSearchItem> = emptyList(),
+)
+
+@Serializable
+private data class BgmSearchItem(
+    val id: Long = 0L,
+    val type: Int = 2,
+    val name: String = "",
+    @SerialName("name_cn") val nameCn: String = "",
+    val date: String? = null,
+    val score: Double = 0.0,
+    val images: BgmImages? = null,
+)
+
+@Serializable
+private data class BgmImages(
+    val large: String? = null,
+    val common: String? = null,
+    val medium: String? = null,
+) {
+    fun bestPoster(): String? =
+        common?.trim()?.ifEmpty { null }
+            ?: large?.trim()?.ifEmpty { null }
+            ?: medium?.trim()?.ifEmpty { null }
+}
+
+@Serializable
+private data class BgmTag(
+    val name: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+private data class BgmInfoboxItem(
+    val key: String = "",
+    val value: JsonElement? = null,
+)
+
+@Serializable
+private data class BgmSubjectDetail(
+    val id: Long = 0L,
+    val type: Int = 2,
+    val name: String = "",
+    @SerialName("name_cn") val nameCn: String = "",
+    val summary: String = "",
+    val date: String? = null,
+    val series: Boolean = false,
+    val images: BgmImages? = null,
+    val tags: List<BgmTag> = emptyList(),
+    val infobox: List<BgmInfoboxItem> = emptyList(),
+)
+
+@Serializable
+private data class BgmEpisodesResponse(
+    val data: List<BgmEpisodeItem> = emptyList(),
+)
+
+@Serializable
+private data class BgmEpisodeItem(
+    val id: Long = 0L,
+    val ep: Double? = null,
+    val sort: Double = 0.0,
+    val name: String = "",
+    @SerialName("name_cn") val nameCn: String = "",
+    val airdate: String = "",
+    val desc: String = "",
+)
+
+@Serializable
+private data class BgmErrorResponse(
+    val title: String? = null,
+    val description: String? = null,
+)

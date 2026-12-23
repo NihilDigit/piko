@@ -1,0 +1,560 @@
+package dev.piko.shared.library
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Pure, repository-independent file descriptor consumed by [projectLibrary].
+ */
+@Serializable
+data class LibraryFileInput(
+    val fileId: String,
+    val parentId: String,
+    val name: String,
+    val isFolder: Boolean = false,
+    val gcid: String? = null,
+    val sizeBytes: Long = 0L,
+    val mimeType: String? = null,
+    val thumbnailUrl: String? = null,
+    val isVideo: Boolean = false,
+    val isImage: Boolean = false,
+    val modifiedAt: Long = 0L,
+)
+
+/**
+ * A single bound media file participating in a work, unit, or multi-version group.
+ */
+@Serializable
+data class MultiVersionEntry(
+    val fileId: String,
+    val gcid: String?,
+    val fileName: String,
+    val sizeBytes: Long,
+    val partIndex: Int?,
+    val role: BindingRole,
+    val versionAttrs: Set<String>,
+    val source: BindingSource,
+    val confidence: Float,
+    val parentId: String,
+)
+
+/**
+ * Strictly read-only view of multiple versions bound to the same work (or work unit).
+ *
+ * Never carries deletion selection state or auto-selects any version for deletion.
+ */
+@Serializable
+data class MultiVersionGroup(
+    val workKey: String,
+    val unitKey: String? = null,
+    val unitLabel: String? = null,
+    val versions: List<MultiVersionEntry>,
+    val isReadOnly: Boolean = true,
+) {
+    init {
+        require(isReadOnly) { "MultiVersionGroup is strictly read-only" }
+    }
+
+    val versionCount: Int get() = versions.size
+    val hasMultipleVersions: Boolean get() = versions.size > 1
+}
+
+/**
+ * Read-only poster wall card projection for a scraped work or an on-the-fly unscraped folder collection.
+ */
+@Serializable
+data class LibraryWorkCard(
+    val canonicalKey: String,
+    val title: String,
+    val originalTitle: String? = null,
+    val kind: WorkKind,
+    val category: LibraryCategory,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val releaseDate: String? = null,
+    val releaseYear: Int? = null,
+    val studio: String? = null,
+    val tags: List<String> = emptyList(),
+    val actors: List<String> = emptyList(),
+    val isUnscrapedCollection: Boolean = false,
+    val videoCount: Int = 0,
+    val imageCount: Int = 0,
+    val collageThumbnails: List<String> = emptyList(),
+    val versionCount: Int = 1,
+    val unitCount: Int = 0,
+    val primaryFileId: String? = null,
+    val primaryParentId: String? = null,
+    val updatedAt: Long = 0L,
+)
+
+/**
+ * Read-only episode/unit projection inside [LibraryWorkDetail].
+ */
+@Serializable
+data class LibraryUnitDetail(
+    val unitKey: String,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val title: String? = null,
+    val parts: List<MultiVersionEntry> = emptyList(),
+    val versions: MultiVersionGroup,
+)
+
+/**
+ * Read-only detail projection for a selected media work or unscraped folder collection.
+ */
+@Serializable
+data class LibraryWorkDetail(
+    val metadata: WorkMetadata,
+    val units: List<LibraryUnitDetail> = emptyList(),
+    val mainVersions: MultiVersionGroup,
+    val parts: List<MultiVersionEntry> = emptyList(),
+    val extras: List<MultiVersionEntry> = emptyList(),
+    val subtitles: List<MultiVersionEntry> = emptyList(),
+    val primaryFileId: String? = null,
+    val primaryParentId: String? = null,
+    val isUnscrapedCollection: Boolean = false,
+    val videoCount: Int = 0,
+    val imageCount: Int = 0,
+    val collageThumbnails: List<String> = emptyList(),
+)
+
+/**
+ * Immutable read-only projection of the media library for UI rendering.
+ */
+data class LibraryProjection(
+    val works: List<LibraryWorkCard>,
+    val detailsByKey: Map<String, LibraryWorkDetail>,
+    val multiVersionGroups: List<MultiVersionGroup>,
+    val categoryCounts: Map<LibraryCategory, Int>,
+) {
+    fun filterByCategory(category: LibraryCategory): List<LibraryWorkCard> =
+        if (category == LibraryCategory.ALL) works else works.filter { it.category == category }
+
+    fun detailFor(canonicalKey: String): LibraryWorkDetail? = detailsByKey[canonicalKey]
+}
+
+private const val MAX_COLLAGE_THUMBNAILS = 4
+private const val LOCAL_FOLDER_PROVIDER_ID = "local-folder"
+
+/**
+ * Pure projection function that combines drive files, 3-layer metadata/units/bindings, and aliases
+ * into a read-only [LibraryProjection].
+ *
+ * - Cross-provider aliases (`tmdb:` <-> `bgm:`, etc.) are collapsed into a single canonical work.
+ * - High-frequency or small-file `gcid`s are guarded via [GcidGuard] so they never falsely cross-bind files.
+ * - M:N `gcid <-> workKey` bindings are preserved: a single file may appear in multiple works, and a single
+ *   work may aggregate multiple files (versions, CD1/CD2 split parts, episodes, extras, subtitles).
+ * - Unbound folders containing videos or images are projected on-the-fly (non-persisted) as unscraped
+ *   collections with accurate V/P (`videoCount` / `imageCount`) counts and up to 4 collage thumbnails.
+ */
+fun projectLibrary(
+    files: List<LibraryFileInput>,
+    metadataByKey: Map<String, WorkMetadata>,
+    unitsByWorkKey: Map<String, List<WorkUnit>> = emptyMap(),
+    bindings: List<WorkBinding> = emptyList(),
+    aliases: List<WorkKeyAlias> = emptyList(),
+    gcidMinFileSizeBytes: Long = GcidGuard.DEFAULT_MIN_FILE_SIZE_BYTES,
+    gcidMaxFrequency: Int = GcidGuard.DEFAULT_MAX_FREQUENCY,
+    explicitGcidBlacklist: Set<String> = emptySet(),
+): LibraryProjection {
+    val aliasResolver = WorkKeyAliasResolver(aliases)
+    val blacklistedGcids = GcidGuard.detectBlacklistedGcids(
+        files = files,
+        minFileSizeBytes = gcidMinFileSizeBytes,
+        maxFrequency = gcidMaxFrequency,
+        explicitBlacklist = explicitGcidBlacklist,
+    )
+
+    val foldersById = LinkedHashMap<String, LibraryFileInput>()
+    val filesById = LinkedHashMap<String, LibraryFileInput>()
+    val filesByGcid = HashMap<String, MutableList<LibraryFileInput>>()
+
+    for (item in files) {
+        if (item.isFolder) {
+            foldersById[item.fileId] = item
+        } else {
+            filesById[item.fileId] = item
+            val gcid = item.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+            if (gcid != null && gcid !in blacklistedGcids && item.sizeBytes >= gcidMinFileSizeBytes) {
+                filesByGcid.getOrPut(gcid) { mutableListOf() }.add(item)
+            }
+        }
+    }
+
+    // Merge metadata entries whose keys alias to the same canonicalKey (prefer entry matching canonicalKey or newest updatedAt).
+    val canonicalMetadata = LinkedHashMap<String, WorkMetadata>()
+    for ((rawKey, meta) in metadataByKey) {
+        val canonicalKey = aliasResolver.resolve(meta.canonicalKey.ifBlank { rawKey })
+        val normalized = if (meta.canonicalKey == canonicalKey) meta else meta.copy(canonicalKey = canonicalKey)
+        val existing = canonicalMetadata[canonicalKey]
+        canonicalMetadata[canonicalKey] = when {
+            existing == null -> normalized
+            rawKey == canonicalKey && existing.canonicalKey != canonicalKey -> mergeMetadataPreferringPrimary(normalized, existing)
+            normalized.updatedAt > existing.updatedAt -> mergeMetadataPreferringPrimary(normalized, existing)
+            else -> mergeMetadataPreferringPrimary(existing, normalized)
+        }
+    }
+
+    // Merge units by canonical workKey.
+    val canonicalUnitsByWork = HashMap<String, LinkedHashMap<String, WorkUnit>>()
+    for ((rawWorkKey, unitList) in unitsByWorkKey) {
+        val canonicalWorkKey = aliasResolver.resolve(rawWorkKey)
+        val bucket = canonicalUnitsByWork.getOrPut(canonicalWorkKey) { LinkedHashMap() }
+        for (unit in unitList) {
+            val normalizedUnit = if (unit.workKey == canonicalWorkKey) unit else unit.copy(workKey = canonicalWorkKey)
+            bucket.putIfAbsent(normalizedUnit.unitKey, normalizedUnit)
+        }
+    }
+
+    // Resolve bindings to concrete files (preserving M:N).
+    data class ResolvedBoundFile(
+        val binding: WorkBinding,
+        val file: LibraryFileInput,
+    )
+
+    val boundByWorkKey = LinkedHashMap<String, MutableList<ResolvedBoundFile>>()
+    val boundFileIds = HashSet<String>()
+
+    for (rawBinding in bindings) {
+        val fallbackFile = rawBinding.normalizedFallbackFileId?.let { filesById[it] }
+        val sanitized = GcidGuard.sanitizeBinding(
+            binding = rawBinding,
+            fileSizeBytes = fallbackFile?.sizeBytes,
+            blacklistedGcids = blacklistedGcids,
+            minFileSizeBytes = gcidMinFileSizeBytes,
+        ) ?: continue
+
+        val canonicalWorkKey = aliasResolver.resolve(sanitized.workKey)
+        val resolvedBinding = if (canonicalWorkKey == sanitized.workKey) {
+            sanitized
+        } else {
+            sanitized.copy(workKey = canonicalWorkKey)
+        }
+
+        val matchedFiles: List<LibraryFileInput> = when {
+            resolvedBinding.normalizedGcid != null -> {
+                val byGcid = filesByGcid[resolvedBinding.normalizedGcid].orEmpty()
+                if (byGcid.isNotEmpty()) byGcid else listOfNotNull(fallbackFile)
+            }
+            fallbackFile != null -> listOf(fallbackFile)
+            else -> emptyList()
+        }
+
+        if (matchedFiles.isEmpty()) continue
+        val list = boundByWorkKey.getOrPut(canonicalWorkKey) { mutableListOf() }
+        for (file in matchedFiles) {
+            // Avoid exact duplicate (fileId, unitKey, partIndex, role) within the same work.
+            val alreadyPresent = list.any {
+                it.file.fileId == file.fileId &&
+                    it.binding.unitKey == resolvedBinding.unitKey &&
+                    it.binding.partIndex == resolvedBinding.partIndex &&
+                    it.binding.role == resolvedBinding.role
+            }
+            if (!alreadyPresent) {
+                list.add(ResolvedBoundFile(resolvedBinding, file))
+                boundFileIds.add(file.fileId)
+            }
+        }
+    }
+
+    val works = mutableListOf<LibraryWorkCard>()
+    val detailsByKey = LinkedHashMap<String, LibraryWorkDetail>()
+    val multiVersionGroups = mutableListOf<MultiVersionGroup>()
+
+    // 1. Project all scraped works that have at least one bound file in the library.
+    for ((workKey, resolvedFiles) in boundByWorkKey) {
+        val meta = canonicalMetadata[workKey] ?: WorkMetadata(
+            canonicalKey = workKey,
+            title = resolvedFiles.first().file.name,
+            kind = WorkKind.OTHER,
+            providerId = "unknown",
+        )
+        val entries = resolvedFiles.map { (binding, file) ->
+            MultiVersionEntry(
+                fileId = file.fileId,
+                gcid = file.gcid,
+                fileName = file.name,
+                sizeBytes = file.sizeBytes,
+                partIndex = binding.partIndex,
+                role = binding.role,
+                versionAttrs = binding.versionAttrs,
+                source = binding.source,
+                confidence = binding.confidence,
+                parentId = file.parentId,
+            )
+        }
+
+        val mainEntries = entries.filter { it.role == BindingRole.MAIN }
+        val extraEntries = entries.filter {
+            it.role == BindingRole.EXTRA || it.role == BindingRole.TRAILER || it.role == BindingRole.SAMPLE
+        }
+        val subtitleEntries = entries.filter { it.role == BindingRole.SUBTITLE }
+
+        // Group main entries by unitKey when episodic units exist.
+        val unitMetadataMap = canonicalUnitsByWork[workKey].orEmpty()
+        val mainByUnit = LinkedHashMap<String, MutableList<MultiVersionEntry>>()
+        val unitlessMain = mutableListOf<MultiVersionEntry>()
+
+        for (resolved in resolvedFiles) {
+            if (resolved.binding.role != BindingRole.MAIN) continue
+            val entry = MultiVersionEntry(
+                fileId = resolved.file.fileId,
+                gcid = resolved.file.gcid,
+                fileName = resolved.file.name,
+                sizeBytes = resolved.file.sizeBytes,
+                partIndex = resolved.binding.partIndex,
+                role = resolved.binding.role,
+                versionAttrs = resolved.binding.versionAttrs,
+                source = resolved.binding.source,
+                confidence = resolved.binding.confidence,
+                parentId = resolved.file.parentId,
+            )
+            val uKey = resolved.binding.unitKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (uKey != null) {
+                mainByUnit.getOrPut(uKey) { mutableListOf() }.add(entry)
+            } else {
+                unitlessMain.add(entry)
+            }
+        }
+
+        val unitDetails = mainByUnit.entries.map { (uKey, uEntries) ->
+            val unitMeta = unitMetadataMap[uKey]
+            val sortedParts = uEntries.filter { it.partIndex != null }.sortedBy { it.partIndex }
+            val versionList = sortVersionEntries(uEntries)
+            val group = MultiVersionGroup(
+                workKey = workKey,
+                unitKey = uKey,
+                unitLabel = unitMeta?.title ?: uKey,
+                versions = versionList,
+                isReadOnly = true,
+            )
+            if (group.hasMultipleVersions && sortedParts.size < versionList.size) {
+                multiVersionGroups.add(group)
+            }
+            LibraryUnitDetail(
+                unitKey = uKey,
+                seasonNumber = unitMeta?.seasonNumber,
+                episodeNumber = unitMeta?.episodeNumber,
+                title = unitMeta?.title,
+                parts = sortedParts,
+                versions = group,
+            )
+        }.sortedWith(
+            compareBy<LibraryUnitDetail>(
+                { it.seasonNumber ?: Int.MAX_VALUE },
+                { it.episodeNumber ?: Int.MAX_VALUE },
+                { it.unitKey },
+            ),
+        )
+
+        val sortedUnitlessMain = sortVersionEntries(unitlessMain)
+        val topLevelParts = unitlessMain.filter { it.partIndex != null }.sortedBy { it.partIndex }
+        val mainVersions = MultiVersionGroup(
+            workKey = workKey,
+            unitKey = null,
+            unitLabel = null,
+            versions = if (sortedUnitlessMain.isNotEmpty()) {
+                sortedUnitlessMain
+            } else {
+                unitDetails.firstOrNull()?.versions?.versions.orEmpty()
+            },
+            isReadOnly = true,
+        )
+        // A work with CD1/CD2 split parts of the same release isn't a multi-version duplicate unless
+        // multiple entries share the same partIndex (or have no partIndex).
+        val distinctPartBuckets = sortedUnitlessMain.groupBy { it.partIndex }
+        val hasTrueMultiVersionAtRoot = distinctPartBuckets.values.any { it.size > 1 }
+        if (hasTrueMultiVersionAtRoot) {
+            multiVersionGroups.add(mainVersions)
+        }
+
+        val primaryEntry = mainVersions.versions.firstOrNull() ?: entries.firstOrNull()
+        val videoCount = resolvedFiles.count { it.file.isVideo }
+        val imageCount = resolvedFiles.count { it.file.isImage }
+        val thumbnails = resolvedFiles.mapNotNull { it.file.thumbnailUrl?.takeIf(String::isNotBlank) }
+            .distinct()
+            .take(MAX_COLLAGE_THUMBNAILS)
+
+        val effectiveVersionCount = when {
+            unitDetails.isNotEmpty() -> unitDetails.maxOf { it.versions.versionCount }
+            topLevelParts.isNotEmpty() -> distinctPartBuckets.values.maxOfOrNull { it.size } ?: 1
+            else -> mainVersions.versionCount.coerceAtLeast(1)
+        }
+
+        val detail = LibraryWorkDetail(
+            metadata = meta,
+            units = unitDetails,
+            mainVersions = mainVersions,
+            parts = topLevelParts,
+            extras = extraEntries,
+            subtitles = subtitleEntries,
+            primaryFileId = primaryEntry?.fileId,
+            primaryParentId = primaryEntry?.parentId,
+            isUnscrapedCollection = false,
+            videoCount = videoCount,
+            imageCount = imageCount,
+            collageThumbnails = thumbnails,
+        )
+        detailsByKey[workKey] = detail
+
+        works.add(
+            LibraryWorkCard(
+                canonicalKey = workKey,
+                title = meta.title,
+                originalTitle = meta.originalTitle,
+                kind = meta.kind,
+                category = meta.kind.toLibraryCategory(),
+                posterUrl = meta.posterUrl,
+                backdropUrl = meta.backdropUrl,
+                releaseDate = meta.releaseDate,
+                releaseYear = meta.releaseYear,
+                studio = meta.studio,
+                tags = meta.tags,
+                actors = meta.actors,
+                isUnscrapedCollection = false,
+                videoCount = videoCount,
+                imageCount = imageCount,
+                collageThumbnails = thumbnails,
+                versionCount = effectiveVersionCount,
+                unitCount = unitDetails.size,
+                primaryFileId = primaryEntry?.fileId,
+                primaryParentId = primaryEntry?.parentId,
+                updatedAt = meta.updatedAt,
+            ),
+        )
+    }
+
+    // 2. Non-persisted on-the-fly folder projection for unscraped collections with V/P counts.
+    val unboundMediaByParent = LinkedHashMap<String, MutableList<LibraryFileInput>>()
+    for (file in filesById.values) {
+        if (file.fileId in boundFileIds) continue
+        if (!file.isVideo && !file.isImage) continue
+        unboundMediaByParent.getOrPut(file.parentId) { mutableListOf() }.add(file)
+    }
+
+    for ((folderId, mediaFiles) in unboundMediaByParent) {
+        val folder = foldersById[folderId]
+        val canonicalKey = "folder:$folderId"
+        if (canonicalKey in detailsByKey) continue
+        val title = folder?.name?.takeIf { it.isNotBlank() } ?: mediaFiles.first().name
+        val videoCount = mediaFiles.count { it.isVideo }
+        val imageCount = mediaFiles.count { it.isImage }
+        val thumbnails = mediaFiles.mapNotNull { it.thumbnailUrl?.takeIf(String::isNotBlank) }
+            .distinct()
+            .take(MAX_COLLAGE_THUMBNAILS)
+        val latestModified = mediaFiles.maxOfOrNull { it.modifiedAt } ?: folder?.modifiedAt ?: 0L
+
+        val entries = mediaFiles.map { file ->
+            MultiVersionEntry(
+                fileId = file.fileId,
+                gcid = file.gcid,
+                fileName = file.name,
+                sizeBytes = file.sizeBytes,
+                partIndex = null,
+                role = BindingRole.MAIN,
+                versionAttrs = emptySet(),
+                source = BindingSource.AUTO,
+                confidence = 0f,
+                parentId = file.parentId,
+            )
+        }
+        val mainGroup = MultiVersionGroup(
+            workKey = canonicalKey,
+            unitKey = null,
+            unitLabel = null,
+            versions = entries,
+            isReadOnly = true,
+        )
+        val metadata = WorkMetadata(
+            canonicalKey = canonicalKey,
+            title = title,
+            kind = WorkKind.COLLECTION,
+            providerId = LOCAL_FOLDER_PROVIDER_ID,
+            updatedAt = latestModified,
+        )
+        val primaryFile = mediaFiles.firstOrNull { it.isVideo } ?: mediaFiles.first()
+
+        val detail = LibraryWorkDetail(
+            metadata = metadata,
+            units = emptyList(),
+            mainVersions = mainGroup,
+            parts = emptyList(),
+            extras = emptyList(),
+            subtitles = emptyList(),
+            primaryFileId = primaryFile.fileId,
+            primaryParentId = folderId,
+            isUnscrapedCollection = true,
+            videoCount = videoCount,
+            imageCount = imageCount,
+            collageThumbnails = thumbnails,
+        )
+        detailsByKey[canonicalKey] = detail
+
+        works.add(
+            LibraryWorkCard(
+                canonicalKey = canonicalKey,
+                title = title,
+                kind = WorkKind.COLLECTION,
+                category = LibraryCategory.COLLECTION,
+                posterUrl = thumbnails.firstOrNull(),
+                isUnscrapedCollection = true,
+                videoCount = videoCount,
+                imageCount = imageCount,
+                collageThumbnails = thumbnails,
+                versionCount = mediaFiles.size,
+                unitCount = 0,
+                primaryFileId = primaryFile.fileId,
+                primaryParentId = folderId,
+                updatedAt = latestModified,
+            ),
+        )
+    }
+
+    val sortedWorks = works.sortedWith(
+        compareByDescending<LibraryWorkCard> { it.updatedAt }
+            .thenBy { it.isUnscrapedCollection }
+            .thenBy { it.title.lowercase() },
+    )
+
+    val counts = buildMap {
+        put(LibraryCategory.ALL, sortedWorks.size)
+        for (cat in LibraryCategory.entries) {
+            if (cat != LibraryCategory.ALL) {
+                put(cat, sortedWorks.count { it.category == cat })
+            }
+        }
+    }
+
+    return LibraryProjection(
+        works = sortedWorks,
+        detailsByKey = detailsByKey,
+        multiVersionGroups = multiVersionGroups,
+        categoryCounts = counts,
+    )
+}
+
+private fun mergeMetadataPreferringPrimary(primary: WorkMetadata, secondary: WorkMetadata): WorkMetadata =
+    primary.copy(
+        title = primary.title.ifBlank { secondary.title },
+        originalTitle = primary.originalTitle?.takeIf(String::isNotBlank) ?: secondary.originalTitle,
+        overview = primary.overview?.takeIf(String::isNotBlank) ?: secondary.overview,
+        releaseDate = primary.releaseDate?.takeIf(String::isNotBlank) ?: secondary.releaseDate,
+        posterUrl = primary.posterUrl?.takeIf(String::isNotBlank) ?: secondary.posterUrl,
+        backdropUrl = primary.backdropUrl?.takeIf(String::isNotBlank) ?: secondary.backdropUrl,
+        actors = primary.actors.ifEmpty { secondary.actors },
+        tags = (primary.tags + secondary.tags).distinct(),
+        studio = primary.studio?.takeIf(String::isNotBlank) ?: secondary.studio,
+        series = primary.series?.takeIf(String::isNotBlank) ?: secondary.series,
+        kind = if (primary.kind != WorkKind.OTHER) primary.kind else secondary.kind,
+        updatedAt = maxOf(primary.updatedAt, secondary.updatedAt),
+    )
+
+private fun sortVersionEntries(entries: List<MultiVersionEntry>): List<MultiVersionEntry> =
+    entries.sortedWith(
+        compareBy<MultiVersionEntry>(
+            { it.partIndex ?: Int.MAX_VALUE },
+            { if (it.source == BindingSource.MANUAL) 0 else 1 },
+        ).thenByDescending { it.confidence }
+            .thenByDescending { it.sizeBytes }
+            .thenBy { it.fileName.lowercase() },
+    )

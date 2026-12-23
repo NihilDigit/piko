@@ -28,7 +28,9 @@ import dev.piko.shared.data.PikoPathBreadcrumb
 import dev.piko.shared.data.PreviewTempFolder
 import dev.piko.shared.data.isDriveFolderId
 import dev.piko.shared.naming.FileKind
+import dev.piko.shared.naming.ImportExclusionReason
 import dev.piko.shared.naming.MediaFileInput
+import dev.piko.shared.naming.autoExcludedImportFiles
 import dev.piko.shared.naming.av.AvInfo
 import dev.piko.shared.naming.av.AvNamingItem
 import dev.piko.shared.naming.av.canonicalAvNames
@@ -63,6 +65,51 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 data class NameGroupSummary(val selected: Int, val total: Int, val bytes: Long, val unindexed: Int)
+
+/** 保存多文件链接时的目录结构处理方式。 */
+enum class ImportStructureMode {
+    /** 保留原始相对目录结构。 */
+    KEEP_STRUCTURE,
+
+    /** 若所有文件共享同一顶层目录，则剥离该单层外壳目录。 */
+    STRIP_SINGLE_WRAPPER,
+
+    /** 拍平到目标文件夹，不创建子目录。 */
+    FLATTEN,
+}
+
+fun commonSingleWrapperDir(paths: List<String>): String? {
+    if (paths.isEmpty()) return null
+    var wrapper: String? = null
+    for (raw in paths) {
+        val normalized = raw.replace('\\', '/').trim('/')
+        val slash = normalized.indexOf('/')
+        if (slash <= 0) return null
+        val first = normalized.substring(0, slash)
+        if (wrapper == null) wrapper = first
+        else if (wrapper != first) return null
+    }
+    return wrapper
+}
+
+fun transformPathForStructure(
+    path: String,
+    mode: ImportStructureMode,
+    singleWrapper: String?,
+): String {
+    val normalized = path.replace('\\', '/').trim('/')
+    return when (mode) {
+        ImportStructureMode.KEEP_STRUCTURE -> normalized
+        ImportStructureMode.STRIP_SINGLE_WRAPPER -> {
+            if (singleWrapper != null && normalized.startsWith("$singleWrapper/")) {
+                normalized.removePrefix("$singleWrapper/")
+            } else {
+                normalized
+            }
+        }
+        ImportStructureMode.FLATTEN -> normalized.substringAfterLast('/')
+    }
+}
 
 enum class InstantActionKind {
     INSTANT_SAVE,
@@ -109,6 +156,7 @@ internal class InstantSharedContext {
     val account = mutableStateOf(SaveAccount())
 
     val canonicalNames = mutableStateOf(true)
+    val structureMode = mutableStateOf(ImportStructureMode.KEEP_STRUCTURE)
 
     fun updateAccount(free: Boolean?, quota: QuotaResponse) {
         account.value = SaveAccount(free = free == true, offlineLeft = quota.quotas.cloudDownload.remaining)
@@ -287,6 +335,34 @@ class InstantSheetState private constructor(
         useCanonicalNames = enabled
     }
 
+    var structureMode: ImportStructureMode by shared.structureMode
+        private set
+
+    fun updateStructureMode(mode: ImportStructureMode) {
+        if (!canEdit) return
+        resetEditableAttempt()
+        structureMode = mode
+    }
+
+    val singleWrapperDir: String? by derivedStateOf {
+        commonSingleWrapperDir(items.map { it.file.path })
+    }
+
+    val hasSubdirectories: Boolean by derivedStateOf {
+        items.any { '/' in it.file.path.replace('\\', '/').trim('/') }
+    }
+
+    var autoExcluded by mutableStateOf<Map<Int, ImportExclusionReason>>(emptyMap())
+        private set
+
+    fun restoreAutoExcluded(index: Int) {
+        if (index in autoExcluded) setSourceSelected(setOf(index), true)
+    }
+
+    fun restoreAllAutoExcluded() {
+        if (autoExcluded.isNotEmpty()) setSourceSelected(autoExcluded.keys, true)
+    }
+
     private class CanonicalNames(val titled: List<String>, val bare: List<String>, val codes: List<String?>, val videos: List<AvInfo?>)
     private var canonical by mutableStateOf<CanonicalNames?>(null)
 
@@ -316,16 +392,30 @@ class InstantSheetState private constructor(
         if (folderNamedByCode) canonicalResourceName(folderName, selectedVideos) ?: folderName else folderName
     }
 
-    private inner class SaveNaming(toSave: List<InstantFileItem>) {
+    private inner class SaveNaming(toSave: List<InstantFileItem>, pathByOriginalIndex: Map<String, Int>? = null) {
         val folderNameToSave = this@InstantSheetState.folderNameToSave
 
         val fileNames: Map<String, String> = canonical?.takeIf { useCanonicalNames }?.let { names ->
-            val indexOf = items.withIndex().associate { (index, item) -> item.file.path to index }
+            val indexOf = pathByOriginalIndex ?: items.withIndex().associate { (index, item) -> item.file.path to index }
             toSave.mapNotNull { item ->
                 val index = indexOf[item.file.path] ?: return@mapNotNull null
                 fileNameIn(names, index, folderCode, item.file.name).takeIf { it != item.file.name }?.let { item.file.path to it }
             }.toMap()
         }.orEmpty()
+    }
+
+    private fun applyStructureToSaveItems(toSave: List<InstantFileItem>): Triple<List<InstantFileItem>, Map<String, Int>, Boolean> {
+        val mode = structureMode
+        val wrapper = singleWrapperDir
+        val indexByOriginalPath = items.withIndex().associate { (index, item) -> item.file.path to index }
+        val indexByTransformedPath = HashMap<String, Int>(toSave.size)
+        val transformed = toSave.map { item ->
+            val newPath = transformPathForStructure(item.file.path, mode, wrapper)
+            indexByOriginalPath[item.file.path]?.let { idx -> indexByTransformedPath[newPath] = idx }
+            if (newPath == item.file.path) item else item.copy(file = item.file.copy(path = newPath))
+        }
+        val keepStructure = mode != ImportStructureMode.FLATTEN && transformed.any { '/' in it.file.path }
+        return Triple(transformed, indexByTransformedPath, keepStructure)
     }
 
     var remainingBytes by mutableStateOf<Long?>(null)
@@ -387,10 +477,13 @@ class InstantSheetState private constructor(
                 row.state.projectedSaveEntries.map { (idx, file) -> (rowIndex * BATCH_INDEX_STRIDE + idx) to file }
             }
         } else {
+            val mode = structureMode
+            val wrapper = singleWrapperDir
             sourceSelection.selectedIndicesSorted().filter { !effectiveSaveAsReference || items[it].file.gcid != null }.map { index ->
                 val item = items[index]
                 val name = nameToSave(index)
-                val relative = if (willCreateFolder) item.file.path.substringBeforeLast('/', "").let { dir ->
+                val structured = transformPathForStructure(item.file.path, mode, wrapper)
+                val relative = if (willCreateFolder) structured.substringBeforeLast('/', "").let { dir ->
                     if (dir.isEmpty()) name else "$dir/$name"
                 } else name
                 index to item.file.copy(path = if (willCreateFolder) "$folderNameToSave/$relative" else relative)
@@ -1135,9 +1228,10 @@ class InstantSheetState private constructor(
         target: PikoPathBreadcrumb,
         toSave: List<InstantFileItem>,
     ): Result<InstantSaveOutcome.InstantSaved> {
-        val naming = SaveNaming(toSave)
+        val (structuredItems, pathIndexMap, keepStructure) = applyStructureToSaveItems(toSave)
+        val naming = SaveNaming(structuredItems, pathIndexMap)
         val name = driveFolderName(naming.folderNameToSave)
-        if (!startInstantAttempt(target, toSave, name, containerName = name, names = naming.fileNames, keepStructure = true)) return Result.failure(IllegalStateException(errorMessage))
+        if (!startInstantAttempt(target, structuredItems, name, containerName = name, names = naming.fileNames, keepStructure = keepStructure)) return Result.failure(IllegalStateException(errorMessage))
         saveParent = target
         val ref = effectiveSaveAsReference
         val ledger = driveRepo.vaultLedger
@@ -1148,13 +1242,13 @@ class InstantSheetState private constructor(
                 account = account,
                 anchorFolderId = target.id,
                 containerName = name,
-                items = toSave,
+                items = structuredItems,
                 names = naming.fileNames,
-                keepStructure = true,
+                keepStructure = keepStructure,
                 source = referenceSource(),
-                knownMetaLookup = driveRepo.knownVaultMetaLookupFor(toSave),
+                knownMetaLookup = driveRepo.knownVaultMetaLookupFor(structuredItems),
             ).getOrElse { err ->
-                val receipt = InstantSaveReceipt(account, target.id, failed = toSave.mapTo(HashSet()) { it.file.path })
+                val receipt = InstantSaveReceipt(account, target.id, failed = structuredItems.mapTo(HashSet()) { it.file.path })
                 errorMessage = dev.piko.shared.notice.PikoErrorMapper.failure(tr("以引用保存", "Save as references", "参照として保存", "참조로 저장", "以引用儲存"), err)
                 saveIssue = receipt
                 attemptId?.let { saveRecords.finishAttempt(it, receipt) }
@@ -1162,7 +1256,7 @@ class InstantSheetState private constructor(
             }
             val virtualContainerId = outcome.containerFolderId ?: target.id
             val folder = PikoPathBreadcrumb(virtualContainerId, name)
-            val ids = toSave.filter { it.file.gcid != null }.mapNotNull { outcome.confirmedByPath[it.file.path] }
+            val ids = structuredItems.filter { it.file.gcid != null }.mapNotNull { outcome.confirmedByPath[it.file.path] }
             val receipt = InstantSaveReceipt(
                 account = account,
                 targetId = target.id,
@@ -1171,11 +1265,11 @@ class InstantSheetState private constructor(
             )
             attemptId?.let { saveRecords.observeContainer(it, account, virtualContainerId) }
             attemptId?.let { saveRecords.finishAttempt(it, receipt) }
-            saveRecords.add(name, ids.size, toSave.sumOf { it.file.size }, target.name, locateId = virtualContainerId,
+            saveRecords.add(name, ids.size, structuredItems.sumOf { it.file.size }, target.name, locateId = virtualContainerId,
                 id = attemptId, expectedAccount = saveAccount)
             val ledgerSource = normalizedMagnet ?: findShareLink(input)
             if (ledgerSource != null) {
-                driveRepo.sourceLedger.record(ledgerSource, toSave.filter { it.file.path in outcome.confirmedByPath }.map { it.file })
+                driveRepo.sourceLedger.record(ledgerSource, structuredItems.filter { it.file.path in outcome.confirmedByPath }.map { it.file })
             }
             driveRepo.applyChange(dev.piko.shared.data.DriveChange.ContentsChanged(outcome.touchedFolders + target.id))
             saveIssue = null
@@ -1194,14 +1288,15 @@ class InstantSheetState private constructor(
                 attemptId = attemptId,
                 parentTarget = target,
                 containerName = name,
-                items = toSave,
+                items = structuredItems,
                 names = naming.fileNames,
                 reusableIds = previewedIds,
                 ledgerSource = normalizedMagnet ?: findShareLink(input),
+                keepStructure = keepStructure,
             )
             if (!persisted) {
                 val persistErr = kotlinx.io.IOException("Failed to persist durable instant-save container plan")
-                val receipt = InstantSaveReceipt(account, target.id, notAttempted = toSave.mapTo(HashSet()) { it.file.path })
+                val receipt = InstantSaveReceipt(account, target.id, notAttempted = structuredItems.mapTo(HashSet()) { it.file.path })
                 errorMessage = dev.piko.shared.notice.PikoErrorMapper.failure(tr("保存", "Save", "保存", "저장", "儲存"), persistErr)
                 saveIssue = receipt
                 saveRecords.finishAttempt(attemptId, receipt)
@@ -1209,9 +1304,9 @@ class InstantSheetState private constructor(
             }
         }
         val (folderId, isFresh) = driveRepo.createOrClaimFolder(target.id, name).getOrElse { err ->
-            PikoLog.w(TAG, "Failed to create destination folder in ${logFolder(target.id)} for instant save (items=${toSave.size})", err)
+            PikoLog.w(TAG, "Failed to create destination folder in ${logFolder(target.id)} for instant save (items=${structuredItems.size})", err)
             val failureMessage = dev.piko.shared.notice.PikoErrorMapper.failure(tr("新建文件夹", "Create folder", "フォルダーを作成", "폴더 만들기", "新增資料夾"), err)
-            val receipt = InstantSaveReceipt(account, target.id, notAttempted = toSave.mapTo(HashSet()) { it.file.path })
+            val receipt = InstantSaveReceipt(account, target.id, notAttempted = structuredItems.mapTo(HashSet()) { it.file.path })
             errorMessage = failureMessage
             saveIssue = receipt
             instantAttemptId?.let { saveRecords.finishAttempt(it, receipt) }
@@ -1221,8 +1316,8 @@ class InstantSheetState private constructor(
         val folder = PikoPathBreadcrumb(folderId, name)
         savedContainer = folder
         instantAttemptId?.let { saveRecords.observeContainer(it, account, folderId) }
-        return instantSave(folder, toSave, naming, keepStructure = true, targetIsFreshFolder = isFresh).map { ids ->
-            saveRecords.add(name, ids.size, toSave.sumOf { it.file.size }, target.name, locateId = folderId,
+        return instantSave(folder, structuredItems, naming, keepStructure = keepStructure, targetIsFreshFolder = isFresh).map { ids ->
+            saveRecords.add(name, ids.size, structuredItems.sumOf { it.file.size }, target.name, locateId = folderId,
                 id = instantAttemptId, expectedAccount = saveAccount)
             instantAttemptId = null
             savedContainer = null
@@ -1315,6 +1410,7 @@ class InstantSheetState private constructor(
         shareTree = null
         tree = null
         canonical = null
+        autoExcluded = emptyMap()
         selectionState = CompactIndexSelection.EMPTY
         subtitleIndexSet = emptySet()
         sourceSelectionEdited = false
@@ -1368,6 +1464,7 @@ class InstantSheetState private constructor(
         if (isLazyShareMode) {
             tree = null
             canonical = null
+            autoExcluded = emptyMap()
             subtitleIndexSet = emptySet()
             folderNameEdited = false
             resolution = data
@@ -1382,19 +1479,23 @@ class InstantSheetState private constructor(
         isAnalyzing = true
         val parse = preferences.nameParsingFlow.first() && data.items.size <= LARGE_ANALYSIS_THRESHOLD
         val inputs = data.items.map { MediaFileInput(it.file.path, it.file.size) }
+        val excluded = withContext(Dispatchers.Default) {
+            autoExcludedImportFiles(data.items.map { it.file.path })
+        }
         val built = withContext(Dispatchers.Default) {
             if (parse) buildInstantTree(inputs, data.resource.name) else buildRawInstantTree(inputs, data.resource.name)
         }
         val names = if (parse) withContext(Dispatchers.Default) { canonicalNamesOf(data) } else null
         tree = built
         canonical = names
+        autoExcluded = excluded
         subtitleIndexSet = built.rows.flatMapTo(HashSet()) { it.subtitleIndices }
         folderNameEdited = false
         resolution = data
         expandedGroups.clear()
         showsOnlyUnindexed = false
         folderName = built.folderName
-        val initialSel = if (data.items.size == 1 && normalizedMagnet == null) setOf(0) else built.defaultSelection
+        val initialSel = data.items.indices.filterTo(HashSet()) { it !in excluded }
         selectionState = CompactIndexSelection.fromSet(data.items.size, initialSel)
         selectionPicked = false
         if (isRoot) scope.launch { refreshRemainingBytes() }
