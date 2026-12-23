@@ -409,4 +409,80 @@ class LibraryClueExtractorTest {
         assertEquals("FC2-PPV-5678901", prefixed.avCode)
         assertEquals(WorkKind.AV, prefixed.kindHint)
     }
+
+    @Test
+    fun `extracts real Sukebei FC2 and JAV filename patterns cleanly`() {
+        val fc2Titled = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "sk1",
+                parentId = "d",
+                name = "FC2-PPV-1933860 【SP版】制服ギャルをバーチェアに乗せてバックでオナホ扱い.mp4",
+                isVideo = true,
+            ),
+        )
+        assertEquals("FC2-PPV-1933860", fc2Titled.avCode)
+        assertEquals(WorkKind.AV, fc2Titled.kindHint)
+
+        val fc2Part1 = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk2", parentId = "d", name = "FC2PPV-4380700-1.mp4", isVideo = true),
+        )
+        val fc2Part2 = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk3", parentId = "d", name = "FC2PPV-4380700-2.mp4", isVideo = true),
+        )
+        assertEquals("FC2-PPV-4380700", fc2Part1.avCode)
+        assertEquals("FC2-PPV-4380700", fc2Part2.avCode)
+        assertEquals(1, fc2Part1.partIndex)
+        assertEquals(2, fc2Part2.partIndex)
+        assertEquals(fc2Part1.scrapeGroupKey, fc2Part2.scrapeGroupKey)
+
+        val fc2ParentFolder = LibraryClueExtractor.extract(
+            file = LibraryFileInput(fileId = "sk4", parentId = "f", name = "video.mp4", isVideo = true),
+            parentFolderName = "FC2-1174741 [高画质] 标题",
+        )
+        assertEquals("FC2-PPV-1174741", fc2ParentFolder.avCode)
+
+        val avop = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk5", parentId = "d", name = "AVOP-069-U 100人×中出し 上原亜衣.mkv", isVideo = true),
+        )
+        assertEquals("AVOP-069", avop.avCode)
+        assertEquals(WorkKind.AV, avop.kindHint)
+
+        val ipzz = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk6", parentId = "d", name = "IPZZ-545-U 桃乃木かな大乱交レ×プ 20FUCK 20発オーバー！！.mp4", isVideo = true),
+        )
+        assertEquals("IPZZ-545", ipzz.avCode)
+
+        val sitePrefixed = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk7", parentId = "d", name = "[88k.me]ap-678-2.mp4", isVideo = true),
+        )
+        assertEquals("AP-678", sitePrefixed.avCode)
+        assertEquals(2, sitePrefixed.partIndex)
+
+        val restoredLtx = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "sk8",
+                parentId = "d",
+                name = "GVH-202_restoredltx.mp4 LTX",
+                mimeType = "video/mp4",
+                isVideo = true,
+            ),
+        )
+        assertEquals("GVH-202", restoredLtx.avCode)
+
+        val domainPrefixedLtx = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "sk9",
+                parentId = "d",
+                name = "avfan10.com@MEYD-780_restored_wm.mp4 LTX",
+                mimeType = "video/mp4",
+                isVideo = true,
+            ),
+        )
+        assertEquals("MEYD-780", domainPrefixedLtx.avCode)
+
+        val amateur = LibraryClueExtractor.extract(
+            LibraryFileInput(fileId = "sk10", parentId = "d", name = "HOMEV-061 かな(姉).mp4", isVideo = true),
+        )
+        assertEquals("HOMEV-061", amateur.avCode)
+    }
 }

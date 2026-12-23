@@ -211,14 +211,17 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
             storyboardCache = storyboardCache,
             cacheManager = cacheManager,
             syncCipher = JvmSyncCipher(),
-            metaTube = MetaTubeService(sessionManager, cacheStore = cacheStore, scope = appScope) {
-                HttpClient(OkHttp) {
-                    engine {
-                        config {
-                            dispatcher(okhttp3.Dispatcher().apply {
-                                maxRequests = 64
-                                maxRequestsPerHost = 16
-                            })
+            metaTubeFactory = { scopedPreferences, scope ->
+                MetaTubeService(scopedPreferences, cacheStore = cacheStore, scope = scope) {
+                    HttpClient(OkHttp) {
+                        engine {
+                            config {
+                                proxySelector(PikoProxySelector)
+                                dispatcher(okhttp3.Dispatcher().apply {
+                                    maxRequests = 64
+                                    maxRequestsPerHost = 16
+                                })
+                            }
                         }
                     }
                 }

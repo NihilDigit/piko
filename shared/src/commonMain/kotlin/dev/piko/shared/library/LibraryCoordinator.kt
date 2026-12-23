@@ -814,7 +814,16 @@ class LibraryCoordinator(
             store.pruneStaleAutoBindings(auxStaleIdentities, LibraryClueExtractor.EXTRACTOR_VERSION)
         }
 
-        val workBatches = groupedTargets.values.take(limit)
+        val workBatches = groupedTargets.values
+            .sortedByDescending { batch ->
+                val rep = batch.firstOrNull { it.clue.role == BindingRole.MAIN } ?: batch.first()
+                when {
+                    !rep.clue.avCode.isNullOrBlank() -> 2
+                    rep.clue.confidence >= 0.5f -> 1
+                    else -> 0
+                }
+            }
+            .take(limit)
         if (workBatches.isEmpty()) {
             if (auxStaleIdentities.isNotEmpty()) store.flush()
             _lastScanSummary.value = LibraryScanSummary()
@@ -1125,7 +1134,7 @@ class LibraryCoordinator(
 
     companion object {
         private const val TAG = "LibraryCoordinator"
-        const val DEFAULT_SCAN_LIMIT = 50
+        const val DEFAULT_SCAN_LIMIT = 100
         const val DEFAULT_REQUEST_DELAY_MILLIS = 0L
         private const val SCRAPE_CONCURRENCY = 4
         private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -1134,6 +1143,7 @@ class LibraryCoordinator(
             if (!clue.avCode.isNullOrBlank()) {
                 return "${sectionKind.name}:av:${clue.avCode.uppercase()}"
             }
+            if (sectionKind == LibrarySectionKind.CODED) return null
             val title = clue.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val normTitle = title.lowercase().replace(WHITESPACE_REGEX, " ")
             val yearPart = clue.year?.toString().orEmpty()

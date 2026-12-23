@@ -84,8 +84,9 @@ class PikoServices(
     val cacheStore: PikoCacheStore? = null,
     /** 压缩包密码同步进网盘前的加密，两端都传 JvmSyncCipher；为 null 时不同步它们（截图环境）。 */
     syncCipher: SyncCipher? = null,
-    /** 用户自己部署的 MetaTube，两端传入；为 null 时设置里没有刮削一组（截图环境）。 */
-    val metaTube: MetaTubeService? = null,
+    /** 用户自己部署的 MetaTube，两端优先经 [metaTubeFactory] 按账号隔离偏好构造；均为 null 时设置里没有刮削一组（截图环境）。 */
+    metaTube: MetaTubeService? = null,
+    metaTubeFactory: ((PikoUserPreferences, CoroutineScope) -> MetaTubeService)? = null,
     /** 播放器在线字幕检索服务（迅雷 / SubtitleCat），两端传入；为 null 时隐藏在线字幕入口（iOS / 截图环境）。 */
     val onlineSubtitles: OnlineSubtitleService? = null,
     /** 媒体库远程元数据（TMDB / Bangumi）使用的 HTTP 客户端工厂。 */
@@ -119,9 +120,12 @@ class PikoServices(
             scope = backgroundScope,
         )
 
-    /** 平台偏好，其中记着文件夹 ID 的几项换成按账号存的，见 AccountScopedPreferences。 */
+    /** 平台偏好，其中记着文件夹 ID 与 MetaTube 地址/令牌的几项换成按账号存的，见 AccountScopedPreferences。 */
     val preferences: PikoUserPreferences =
         cacheStore?.let { AccountScopedPreferences(platformPreferences, clientManager, it) } ?: platformPreferences
+
+    /** 进程级 MetaTube 服务，必须绑定按账号隔离后的 [preferences] 而非未包装的底层平台偏好。 */
+    val metaTube: MetaTubeService? = metaTubeFactory?.invoke(preferences, backgroundScope) ?: metaTube
 
     val driveRepository: DriveRepository = DriveRepository(
         clientManager,
