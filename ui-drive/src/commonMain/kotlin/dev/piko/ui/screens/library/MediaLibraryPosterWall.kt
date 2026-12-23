@@ -444,8 +444,6 @@ fun LibraryWorkCard(
                     posterUrl = item.posterUrl,
                     collageThumbnails = item.collageThumbnails,
                     isUnscrapedCollection = item.isUnscrapedCollection,
-                    videoCount = item.videoCount,
-                    imageCount = item.imageCount,
                     isSpoilerBlurred = isSpoilerBlurred,
                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     stableId = item.stableId ?: item.workKey,

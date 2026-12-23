@@ -308,8 +308,6 @@ private fun WorkHeroSection(
                     posterUrl = detail.posterUrl,
                     collageThumbnails = detail.collageThumbnails,
                     isUnscrapedCollection = detail.isUnscrapedCollection,
-                    videoCount = detail.videoCount,
-                    imageCount = detail.imageCount,
                     isSpoilerBlurred = isSpoilerBlurred,
                     stableId = detail.workKey,
                     modifier = Modifier
@@ -344,8 +342,6 @@ private fun WorkHeroSection(
                         posterUrl = detail.posterUrl,
                         collageThumbnails = detail.collageThumbnails,
                         isUnscrapedCollection = detail.isUnscrapedCollection,
-                        videoCount = detail.videoCount,
-                        imageCount = detail.imageCount,
                         isSpoilerBlurred = isSpoilerBlurred,
                         stableId = detail.workKey,
                         modifier = Modifier

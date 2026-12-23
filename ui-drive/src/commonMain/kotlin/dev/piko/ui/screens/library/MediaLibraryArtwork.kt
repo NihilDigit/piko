@@ -11,13 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +31,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.piko.ui.components.MetaRow
 import dev.piko.ui.components.PosterSpoilerBlur
 import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.theme.LocalAppearance
@@ -49,8 +46,6 @@ fun LibraryPosterArtwork(
     posterUrl: Any?,
     collageThumbnails: List<Any>,
     isUnscrapedCollection: Boolean,
-    videoCount: Int,
-    imageCount: Int,
     isSpoilerBlurred: Boolean,
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
@@ -85,8 +80,6 @@ fun LibraryPosterArtwork(
             isUnscrapedCollection && collageThumbnails.isNotEmpty() -> {
                 CollectionCollageArtwork(
                     thumbnails = collageThumbnails,
-                    videoCount = videoCount,
-                    imageCount = imageCount,
                     isSpoilerBlurred = isSpoilerBlurred,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -104,18 +97,15 @@ fun LibraryPosterArtwork(
 
 /**
  * 未刮削合集的 2x2 缩略图拼贴组件，所有格位均严格通过 [SpoilerThumbnail] 渲染以遵循防窥模式。
+ * 视/图数量统一由外层卡片副标题与详情页元数据胶囊呈现，不在此重复叠加角标。
  */
 @Composable
 fun CollectionCollageArtwork(
     thumbnails: List<Any>,
-    videoCount: Int,
-    imageCount: Int,
     isSpoilerBlurred: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val isEInk = LocalAppearance.current.isEInk
     val tiles = remember(thumbnails) { thumbnails.take(4) }
-    val countParts = remember(videoCount, imageCount) { formatCollectionMediaParts(videoCount, imageCount) }
 
     Box(modifier = modifier) {
         if (tiles.size == 1) {
@@ -163,30 +153,6 @@ fun CollectionCollageArtwork(
                         )
                     }
                 }
-            }
-        }
-
-        if (countParts.isNotEmpty()) {
-            Surface(
-                color = if (isEInk) Color.White else Color.Black.copy(alpha = 0.68f),
-                contentColor = if (isEInk) Color.Black else Color.White,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .then(
-                        if (isEInk) {
-                            Modifier.border(1.dp, Color.Black, RoundedCornerShape(8.dp))
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                MetaRow(
-                    parts = countParts,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
             }
         }
     }
