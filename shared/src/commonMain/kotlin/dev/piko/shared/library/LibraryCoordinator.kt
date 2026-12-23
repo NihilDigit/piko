@@ -41,7 +41,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -146,32 +148,66 @@ class DriveTreeLibraryFileSource(
         val tree = driveRepository.driveTreeIndex
         if (tree.isClosed) return
 
+        val semaphore = Semaphore(INDEX_CONCURRENCY)
         var listedFolders = 0
         for (section in sections) {
-            val queue = ArrayDeque<String>()
-            queue.addLast(section.folderId)
+            var frontier = listOf(section.folderId)
             val visited = HashSet<String>()
-            while (queue.isNotEmpty() && listedFolders < MAX_INDEX_FOLDERS_PER_PASS) {
+            while (frontier.isNotEmpty() && listedFolders < MAX_INDEX_FOLDERS_PER_PASS) {
                 currentCoroutineContext().ensureActive()
-                val folderId = queue.removeFirst()
-                if (!visited.add(folderId)) continue
+                val batch = frontier.filter { visited.add(it) }
+                if (batch.isEmpty()) break
 
-                val existing = tree.children(folderId)
-                val children = if (existing.coverage != DriveTreeIndex.FolderCoverage.COMPLETE) {
-                    listedFolders++
-                    driveRepository.listAllFiles(folderId)
-                        .onFailure { err ->
-                            PikoLog.w(TAG, "Failed to list library section folder=$folderId: ${err::class.simpleName}")
-                        }
-                        .getOrElse { existing.files }
-                } else {
-                    existing.files
-                }
-                for (child in children) {
-                    if (child.isFolder && !child.trashed && !isPikoInternalFolder(child, child.parentId)) {
-                        queue.addLast(child.id)
+                val alreadyComplete = mutableListOf<String>()
+                val toList = mutableListOf<String>()
+                for (folderId in batch) {
+                    val existing = tree.children(folderId)
+                    if (existing.coverage == DriveTreeIndex.FolderCoverage.COMPLETE) {
+                        alreadyComplete.add(folderId)
+                    } else if (listedFolders + toList.size < MAX_INDEX_FOLDERS_PER_PASS) {
+                        toList.add(folderId)
                     }
                 }
+                listedFolders += toList.size
+
+                val fetchedChildren: List<List<FileStat>> = if (toList.isEmpty()) {
+                    emptyList()
+                } else {
+                    coroutineScope {
+                        toList.map { folderId ->
+                            async {
+                                semaphore.withPermit {
+                                    currentCoroutineContext().ensureActive()
+                                    val fallback = tree.children(folderId).files
+                                    driveRepository.listAllFiles(folderId)
+                                        .onFailure { err ->
+                                            if (err is CancellationException) throw err
+                                            PikoLog.w(TAG, "Failed to list library section folder=$folderId: ${err::class.simpleName}")
+                                        }
+                                        .getOrElse { fallback }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                val nextFrontier = mutableListOf<String>()
+                fun enqueueChildren(children: List<FileStat>) {
+                    for (child in children) {
+                        if (!child.isFolder || child.trashed || isPikoInternalFolder(child, child.parentId)) continue
+                        if (section.kind != LibrarySectionKind.COLLECTION && isAuxiliaryMediaFolder(child.name)) continue
+                        if (child.id !in visited) {
+                            nextFrontier.add(child.id)
+                        }
+                    }
+                }
+                for (folderId in alreadyComplete) {
+                    enqueueChildren(tree.children(folderId).files)
+                }
+                for (children in fetchedChildren) {
+                    enqueueChildren(children)
+                }
+                frontier = nextFrontier
             }
         }
         // Publish immediately so callers (like runScanAndScrape) do not read a stale pre-debounce snapshot.
@@ -190,6 +226,7 @@ class DriveTreeLibraryFileSource(
         private const val TAG = "DriveTreeLibrarySource"
         private const val DEFAULT_DEBOUNCE_MILLIS = 300L
         private const val MAX_INDEX_FOLDERS_PER_PASS = 500
+        private const val INDEX_CONCURRENCY = 4
 
         internal fun collectScopedIndexedFiles(
             driveRepository: PikoDriveRepository,
@@ -366,6 +403,8 @@ class LibraryCoordinator(
     val lastScanSummary: StateFlow<LibraryScanSummary?> = _lastScanSummary.asStateFlow()
 
     private val scanLock = Mutex()
+    private val negativeCacheLock = Mutex()
+    private val negativeQueryCache = HashSet<String>()
     private var activeScanJob: Job? = null
     private var activeScanToken: Long = 0L
 
@@ -376,6 +415,7 @@ class LibraryCoordinator(
                 if (account != lastAccount) {
                     lastAccount = account
                     cancelScan()
+                    negativeCacheLock.withLock { negativeQueryCache.clear() }
                     _lastScanSummary.value = null
                 }
                 store.switchAccount(account)
@@ -723,6 +763,7 @@ class LibraryCoordinator(
             if (file.isFolder || !file.isVideo) continue
             val sectionKind = file.sectionKind ?: LibrarySectionKind.AUTO
             if (sectionKind == LibrarySectionKind.COLLECTION) continue
+            if (isInsideAuxiliaryFolder(file.parentId, foldersById)) continue
 
             val normalizedGcid = file.gcid?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
             val gcidUsable = normalizedGcid != null &&
@@ -738,8 +779,7 @@ class LibraryCoordinator(
                 parentFolderName = parentFolder?.name,
                 grandParentFolderName = grandParentFolder?.name,
             )
-            val groupKey = clue.scrapeGroupKey ?: continue
-            val compositeKey = "${sectionKind.name}:$groupKey"
+            val compositeKey = scrapeBatchKey(sectionKind, clue) ?: continue
             groupedTargets.getOrPut(compositeKey) { mutableListOf() }.add(FileWithClue(file, clue, sectionKind))
         }
 
@@ -751,6 +791,8 @@ class LibraryCoordinator(
 
         val providers = providerResolver()
         val total = workBatches.size
+        val semaphore = Semaphore(SCRAPE_CONCURRENCY)
+        val progressLock = Mutex()
         var done = 0
         var scannedWorks = 0
         var matchedWorks = 0
@@ -759,56 +801,73 @@ class LibraryCoordinator(
         var lastError: String? = null
         _scanProgress.value = 0 to total
 
-        for ((index, batch) in workBatches.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            val first = batch.first()
-            val (orderedProviders, effectiveKind) = resolveProvidersForSection(
-                sectionKind = first.sectionKind,
-                clue = first.clue,
-                providers = providers,
-            )
-            if (orderedProviders.isEmpty()) {
-                skippedNoProvider++
-                done++
-                _scanProgress.value = done to total
-                continue
-            }
+        coroutineScope {
+            workBatches.map { batch ->
+                async {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val first = batch.first()
+                        val (orderedProviders, effectiveKind) = resolveProvidersForSection(
+                            sectionKind = first.sectionKind,
+                            clue = first.clue,
+                            providers = providers,
+                        )
+                        if (orderedProviders.isEmpty()) {
+                            progressLock.withLock {
+                                skippedNoProvider++
+                                done++
+                                _scanProgress.value = done to total
+                            }
+                            return@withPermit
+                        }
 
-            scannedWorks++
-            val attempt = scrapeOneWork(first.clue, effectiveKind, orderedProviders)
-            val fetched = attempt.result
-            if (fetched != null && fetched.metadata.title.isNotBlank()) {
-                matchedWorks++
-                val bindings = batch.map { (file, clue, _) ->
-                    WorkBinding(
-                        gcid = file.gcid,
-                        fallbackFileId = file.fileId,
-                        workKey = fetched.metadata.canonicalKey,
-                        unitKey = clue.unitKey,
-                        partIndex = clue.partIndex,
-                        role = clue.role,
-                        versionAttrs = clue.versionAttrs,
-                        source = BindingSource.AUTO,
-                        confidence = clue.confidence,
-                    )
+                        val attempt = scrapeOneWork(first.clue, effectiveKind, orderedProviders)
+                        val fetched = attempt.result
+                        if (fetched != null && fetched.metadata.title.isNotBlank()) {
+                            val bindings = batch.map { (file, clue, _) ->
+                                WorkBinding(
+                                    gcid = file.gcid,
+                                    fallbackFileId = file.fileId,
+                                    workKey = fetched.metadata.canonicalKey,
+                                    unitKey = clue.unitKey,
+                                    partIndex = clue.partIndex,
+                                    role = clue.role,
+                                    versionAttrs = clue.versionAttrs,
+                                    source = BindingSource.AUTO,
+                                    confidence = clue.confidence,
+                                )
+                            }
+                            store.upsertWork(
+                                metadata = fetched.metadata,
+                                units = fetched.units,
+                                bindings = bindings,
+                                aliases = fetched.aliases,
+                                fileSizesByFileId = fileSizesByFileId,
+                                blacklistedGcids = blacklistedGcids,
+                            )
+                            progressLock.withLock {
+                                scannedWorks++
+                                matchedWorks++
+                                done++
+                                _scanProgress.value = done to total
+                            }
+                        } else {
+                            progressLock.withLock {
+                                scannedWorks++
+                                if (attempt.error != null) {
+                                    failedWorks++
+                                    lastError = attempt.error
+                                }
+                                done++
+                                _scanProgress.value = done to total
+                            }
+                        }
+                        if (requestDelayMillis > 0L) {
+                            delay(requestDelayMillis)
+                        }
+                    }
                 }
-                store.upsertWork(
-                    metadata = fetched.metadata,
-                    units = fetched.units,
-                    bindings = bindings,
-                    aliases = fetched.aliases,
-                    fileSizesByFileId = fileSizesByFileId,
-                    blacklistedGcids = blacklistedGcids,
-                )
-            } else if (attempt.error != null) {
-                failedWorks++
-                lastError = attempt.error
-            }
-            done++
-            _scanProgress.value = done to total
-            if (requestDelayMillis > 0L && index + 1 < total) {
-                delay(requestDelayMillis)
-            }
+            }.awaitAll()
         }
         store.flush()
         _lastScanSummary.value = LibraryScanSummary(
@@ -861,19 +920,30 @@ class LibraryCoordinator(
 
         for (provider in orderedProviders) {
             currentCoroutineContext().ensureActive()
+            val negKey = negativeCacheKey(provider.providerId, query)
+            val isCachedNegative = negativeCacheLock.withLock { negKey in negativeQueryCache }
+            if (isCachedNegative) continue
+
             val searchResult = provider.search(query)
             if (searchResult.isFailure) {
                 val err = searchResult.exceptionOrNull()!!
+                if (err is CancellationException) throw err
                 val detail = err.message ?: err::class.simpleName ?: "error"
                 lastError = "${provider.providerId}: $detail"
+                negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
                 PikoLog.w(TAG, "Scrape search failed on provider=${provider.providerId} query='${query.title}': $detail")
                 continue
             }
             val candidates = searchResult.getOrNull().orEmpty()
-            val best = candidates.firstOrNull { it.title.isNotBlank() } ?: continue
+            val best = candidates.firstOrNull { it.title.isNotBlank() }
+            if (best == null) {
+                negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
+                continue
+            }
             val detailResult = provider.fetchDetail(best.externalId, best.kind)
             if (detailResult.isFailure) {
                 val err = detailResult.exceptionOrNull()!!
+                if (err is CancellationException) throw err
                 val detail = err.message ?: err::class.simpleName ?: "error"
                 lastError = "${provider.providerId}: $detail"
                 PikoLog.w(TAG, "Scrape detail failed on provider=${provider.providerId} id=${best.externalId}: $detail")
@@ -903,7 +973,29 @@ class LibraryCoordinator(
     companion object {
         private const val TAG = "LibraryCoordinator"
         const val DEFAULT_SCAN_LIMIT = 50
-        const val DEFAULT_REQUEST_DELAY_MILLIS = 250L
+        const val DEFAULT_REQUEST_DELAY_MILLIS = 0L
+        private const val SCRAPE_CONCURRENCY = 4
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
+        private fun scrapeBatchKey(sectionKind: LibrarySectionKind, clue: ExtractedMediaClue): String? {
+            if (!clue.avCode.isNullOrBlank()) {
+                return "${sectionKind.name}:av:${clue.avCode.uppercase()}"
+            }
+            val title = clue.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val normTitle = title.lowercase().replace(WHITESPACE_REGEX, " ")
+            val yearPart = clue.year?.toString().orEmpty()
+            return if (sectionKind == LibrarySectionKind.AUTO) {
+                "${sectionKind.name}:${clue.kindHint.name}:$normTitle:$yearPart"
+            } else {
+                "${sectionKind.name}:$normTitle:$yearPart"
+            }
+        }
+
+        private fun negativeCacheKey(providerId: String, query: MetadataQuery): String {
+            val normTitle = query.title.trim().lowercase().replace(WHITESPACE_REGEX, " ")
+            val normCode = query.code?.trim()?.uppercase().orEmpty()
+            return "${providerId.lowercase()}|${query.kind?.name.orEmpty()}|$normCode|$normTitle|${query.year ?: ""}"
+        }
 
         private val EMPTY_PROJECTION = LibraryProjection(
             works = emptyList(),

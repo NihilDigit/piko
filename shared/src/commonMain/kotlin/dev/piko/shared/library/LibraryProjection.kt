@@ -138,6 +138,84 @@ data class LibraryProjection(
 private const val MAX_COLLAGE_THUMBNAILS = 4
 private const val LOCAL_FOLDER_PROVIDER_ID = "local-folder"
 
+private val AUXILIARY_MEDIA_FOLDER_NAMES: Set<String> = setOf(
+    "scans", "scan", "booklet", "booklets", "fonts", "font",
+    "cds", "cd", "ost", "soundtrack", "soundtracks", "music",
+    "sp", "sps", "specials", "special", "extras", "extra",
+    "bonus", "bonuses", "menu", "menus", "ncop", "nced", "op", "ed",
+    "pv", "pvs", "cm", "cms", "sample", "samples", "trailer", "trailers",
+    "sub", "subs", "subtitle", "subtitles",
+    "artwork", "artworks", "cover", "covers", "images", "image", "img",
+    "bk", "bdmv", "certificate", "auxdata", "featurettes",
+    "扫图", "掃圖", "扫图合集", "掃圖合集",
+    "特典", "映像特典", "特典映像", "音声特典",
+    "字体", "字體", "字幕", "字幕包",
+    "音乐", "音樂", "原声", "原聲", "原声带", "原聲帶",
+    "画册", "畫冊", "设定集", "設定集", "菜单", "菜單",
+    "预告", "預告", "样片", "樣片", "封面", "海报", "海報", "花絮",
+)
+
+private val AUXILIARY_MODIFIER_TOKENS: Set<String> = setOf(
+    "flac", "mp3", "wav", "alac", "aac", "png", "jpg", "jpeg", "webp", "pdf",
+    "hires", "lossless", "bd", "dvd", "vol", "disc", "disk", "pack", "and",
+    "映像", "音声", "合集",
+)
+
+private val AUXILIARY_BRACKET_QUALIFIER_REGEX = Regex("""[\[\(【（][^\]\)】）]{1,48}[\]\)】）]""")
+private val AUXILIARY_TOKEN_SPLIT_REGEX = Regex("""[\s._\-/&+]+""")
+private val AUXILIARY_MULTI_SPACE_REGEX = Regex("""\s+""")
+
+/**
+ * Returns `true` when [folderName] is an auxiliary/junk subfolder commonly bundled inside
+ * anime BD/DVD or movie releases (`Scans`, `Booklet`, `CDs`, `Fonts`, `SPs`, `Extras`,
+ * `Subtitles`, `扫图`, `特典`, `字体`, `字幕`, `音乐`, `原声`, etc.).
+ */
+fun isAuxiliaryMediaFolder(folderName: String?): Boolean {
+    val raw = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val lower = raw.lowercase()
+    if (lower in AUXILIARY_MEDIA_FOLDER_NAMES) return true
+
+    val stripped = AUXILIARY_BRACKET_QUALIFIER_REGEX.replace(lower, " ")
+        .replace(AUXILIARY_MULTI_SPACE_REGEX, " ")
+        .trim(' ', '-', '_', '.', '/', '&', '+')
+    if (stripped.isEmpty()) return false
+    if (stripped in AUXILIARY_MEDIA_FOLDER_NAMES) return true
+
+    val tokens = stripped.split(AUXILIARY_TOKEN_SPLIT_REGEX).filter { it.isNotEmpty() }
+    if (tokens.size <= 1) return false
+    // Preserve multi-disc movie folders such as "CD 1" / "CD 2" while still filtering "CDs (FLAC)".
+    if (tokens.size == 2 && tokens[0] == "cd" && tokens[1].all(Char::isDigit)) return false
+
+    var hasAuxToken = false
+    for (token in tokens) {
+        when {
+            token in AUXILIARY_MEDIA_FOLDER_NAMES -> hasAuxToken = true
+            token in AUXILIARY_MODIFIER_TOKENS -> Unit
+            token.all(Char::isDigit) -> Unit
+            else -> return false
+        }
+    }
+    return hasAuxToken
+}
+
+/**
+ * Returns `true` when [folderId] or any of its known ancestor folders in [foldersById] is an
+ * auxiliary subfolder, guarding against parent-child cycles.
+ */
+internal fun isInsideAuxiliaryFolder(
+    folderId: String,
+    foldersById: Map<String, LibraryFileInput>,
+): Boolean {
+    var currentId = folderId
+    val visited = HashSet<String>()
+    while (currentId.isNotEmpty() && visited.add(currentId)) {
+        val folder = foldersById[currentId] ?: break
+        if (isAuxiliaryMediaFolder(folder.name)) return true
+        currentId = folder.parentId
+    }
+    return false
+}
+
 /**
  * Pure projection function that combines drive files, 3-layer metadata/units/bindings, and aliases
  * into a read-only [LibraryProjection].
@@ -438,9 +516,13 @@ fun projectLibrary(
         val folder = foldersById[folderId]
         val canonicalKey = "folder:$folderId"
         if (canonicalKey in detailsByKey) continue
+        if (isInsideAuxiliaryFolder(folderId, foldersById)) continue
         val title = folder?.name?.takeIf { it.isNotBlank() } ?: mediaFiles.first().name
         val videoCount = mediaFiles.count { it.isVideo }
         val imageCount = mediaFiles.count { it.isImage }
+        val effectiveSectionKind = folder?.sectionKind
+            ?: mediaFiles.firstNotNullOfOrNull { it.sectionKind }
+        if (effectiveSectionKind != LibrarySectionKind.COLLECTION && videoCount == 0) continue
         val thumbnails = mediaFiles.mapNotNull { it.thumbnailUrl?.takeIf(String::isNotBlank) }
             .distinct()
             .take(MAX_COLLAGE_THUMBNAILS)
@@ -503,7 +585,7 @@ fun projectLibrary(
                 videoCount = videoCount,
                 imageCount = imageCount,
                 collageThumbnails = thumbnails,
-                versionCount = mediaFiles.size,
+                versionCount = 1,
                 unitCount = 0,
                 primaryFileId = primaryFile.fileId,
                 primaryParentId = folderId,
