@@ -90,6 +90,9 @@ kotlin {
             // 全平台统一使用 AndroidX sqlite-bundled（Android、Desktop、iOS 共享现代 SQLite 3.50.1 引擎）
             implementation(libs.androidx.sqlite.bundled)
         }
+        getByName("jvmSharedMain").dependencies {
+            implementation(libs.anitomyj)
+        }
         getByName("desktopMain").dependencies {
             if (isWindowsArm64 || isMacOsX64) {
                 runtimeOnly(project(":sqlite-woa64"))

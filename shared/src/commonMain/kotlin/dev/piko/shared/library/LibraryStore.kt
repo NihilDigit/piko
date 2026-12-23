@@ -274,6 +274,32 @@ class LibraryStore(
     }
 
     /**
+     * Removes stale [BindingSource.AUTO] bindings whose [WorkBinding.fileIdentityKey] is in [fileIdentityKeys]
+     * and whose [WorkBinding.extractorVersion] is strictly below [minExtractorVersion].
+     * Never removes or alters [BindingSource.MANUAL] bindings.
+     */
+    suspend fun pruneStaleAutoBindings(
+        fileIdentityKeys: Set<String>,
+        minExtractorVersion: Int,
+    ) {
+        if (fileIdentityKeys.isEmpty()) return
+        ensureLoaded()
+        lock.withLock {
+            val current = _state.value
+            val filtered = current.bindings.filterNot { binding ->
+                binding.source == BindingSource.AUTO &&
+                    binding.extractorVersion < minExtractorVersion &&
+                    binding.fileIdentityKey in fileIdentityKeys
+            }
+            if (filtered.size != current.bindings.size) {
+                _state.value = current.copy(bindings = filtered)
+                dirty = true
+                scheduleSaveLocked()
+            }
+        }
+    }
+
+    /**
      * Applies user-selected manual match metadata and [BindingSource.MANUAL] bindings.
      * Supersedes prior [BindingSource.AUTO] bindings for the target file identities and immediately
      * marks the store dirty.

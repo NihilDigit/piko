@@ -478,6 +478,7 @@ class LibraryCoordinatorTest {
                                 providerId = TmdbMetadataProvider.PROVIDER_ID,
                                 externalId = "movie:693134",
                                 title = "沙丘2",
+                                originalTitle = "Dune: Part Two",
                                 kind = WorkKind.MOVIE,
                                 score = 95f,
                             ),
@@ -644,6 +645,375 @@ class LibraryCoordinatorTest {
             assertTrue(ep1.id in indexedIds)
             assertFalse(scanImg.id in indexedIds, "Auxiliary Scans subfolder should not be walked")
             assertFalse(fontFile.id in indexedIds, "Auxiliary Fonts subfolder should not be walked")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `golden regression - title similarity gate rejects unrelated Null Cipher and anime mismatches`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = listOf(
+                LibraryFileInput(fileId = "sec_dir", parentId = "", name = "Shows", isFolder = true),
+                LibraryFileInput(
+                    fileId = "f_fifth",
+                    parentId = "sec_dir",
+                    name = "The Fifth Republic E01 MBC SDTVRip XviD.avi",
+                    gcid = "G_FIFTH_01",
+                    sizeBytes = 700_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_lh_ep2",
+                    parentId = "sec_dir",
+                    name = "[DBD-Raws][胜者即是正义][02][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                    gcid = "G_LH_02",
+                    sizeBytes = 2_000_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_lh_clip",
+                    parentId = "sec_dir",
+                    name = "[DBD-Raws][胜者即是正义][片段][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                    gcid = "G_LH_CLIP",
+                    sizeBytes = 300_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_yc_iv",
+                    parentId = "sec_dir",
+                    name = "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [IV01][Ma10p_1080p][x265_aac].mkv",
+                    gcid = "G_YC_IV",
+                    sizeBytes = 400_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_yc_cm",
+                    parentId = "sec_dir",
+                    name = "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [CM][Ma10p_1080p][x265_flac].mkv",
+                    gcid = "G_YC_CM",
+                    sizeBytes = 100_000_000L,
+                    isVideo = true,
+                ),
+            )
+            val store = LibraryStore(
+                cacheStore = MemoryCacheStore(),
+                scope = scope,
+                initialAccount = "test@example.com",
+                saveDelayMillis = 10L,
+            )
+
+            val bangumi = FakeMetadataProvider(
+                providerId = BangumiMetadataProvider.PROVIDER_ID,
+                onSearch = { query ->
+                    when {
+                        query.title.equals("The Fifth Republic", ignoreCase = true) -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "bgm:99999",
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    externalId = "99999",
+                                    title = "Null Cipher",
+                                    kind = WorkKind.ANIME,
+                                    score = 99f,
+                                ),
+                            ),
+                        )
+                        query.title == "胜者即是正义" -> {
+                            // AUTO section must NOT restrict Bangumi to anime-only (query.kind == null) so live-action dramas match.
+                            assertNull(query.kind)
+                            Result.success(
+                                listOf(
+                                    MetadataCandidate(
+                                        canonicalKey = "bgm:12345",
+                                        providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                        externalId = "12345",
+                                        title = "排球少年剧场版 胜者与败者",
+                                        kind = WorkKind.ANIME,
+                                        score = 95f,
+                                    ),
+                                    MetadataCandidate(
+                                        canonicalKey = "bgm:54321",
+                                        providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                        externalId = "54321",
+                                        title = "最强王者的第二人生 第二季",
+                                        kind = WorkKind.ANIME,
+                                        score = 92f,
+                                    ),
+                                    MetadataCandidate(
+                                        canonicalKey = "bgm:38162",
+                                        providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                        externalId = "38162",
+                                        title = "胜者即是正义",
+                                        originalTitle = "リーガル・ハイ",
+                                        releaseDate = "2012-04-17",
+                                        kind = WorkKind.TV,
+                                        score = 88f,
+                                    ),
+                                ),
+                            )
+                        }
+                        query.title.equals("Yuru Camp", ignoreCase = true) -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "bgm:262897",
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    externalId = "262897",
+                                    title = "摇曳露营△ 第二季",
+                                    originalTitle = "Yuru Camp Season 2",
+                                    releaseDate = "2021-01-07",
+                                    kind = WorkKind.ANIME,
+                                    score = 85f,
+                                ),
+                            ),
+                        )
+                        else -> Result.success(emptyList())
+                    }
+                },
+                onFetchDetail = { externalId, kind ->
+                    when (externalId) {
+                        "38162" -> Result.success(
+                            MetadataFetchResult(
+                                metadata = WorkMetadata(
+                                    canonicalKey = "bgm:38162",
+                                    title = "胜者即是正义",
+                                    originalTitle = "リーガル・ハイ",
+                                    releaseDate = "2012-04-17",
+                                    kind = WorkKind.TV,
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    updatedAt = 10_000L,
+                                ),
+                            ),
+                        )
+                        "262897" -> Result.success(
+                            MetadataFetchResult(
+                                metadata = WorkMetadata(
+                                    canonicalKey = "bgm:262897",
+                                    title = "摇曳露营△ 第二季",
+                                    originalTitle = "Yuru Camp Season 2",
+                                    releaseDate = "2021-01-07",
+                                    kind = WorkKind.ANIME,
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    updatedAt = 10_000L,
+                                ),
+                            ),
+                        )
+                        else -> Result.success(null)
+                    }
+                },
+            )
+
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(bangumi = bangumi) },
+                requestDelayMillis = 0L,
+            )
+            coordinator.addSection("sec_dir", "Shows", LibrarySectionKind.AUTO)
+            coordinator.scanAndScrape(limit = 20).join()
+
+            val bindings = store.state.value.bindings
+            // 1. The Fifth Republic MUST reject Null Cipher and remain unbound.
+            assertTrue(bindings.none { it.fallbackFileId == "f_fifth" })
+            assertNull(store.state.value.metadataByKey["bgm:99999"])
+
+            // 2. Legal High [02] and [片段][01] MUST both bind to bgm:38162 (same work), NOT Haikyuu or TBATE.
+            val lhEp2Binding = bindings.single { it.fallbackFileId == "f_lh_ep2" }
+            val lhClipBinding = bindings.single { it.fallbackFileId == "f_lh_clip" }
+            assertEquals("bgm:38162", lhEp2Binding.workKey)
+            assertEquals("E02", lhEp2Binding.unitKey)
+            assertEquals(BindingRole.MAIN, lhEp2Binding.role)
+            assertEquals(LibraryClueExtractor.EXTRACTOR_VERSION, lhEp2Binding.extractorVersion)
+
+            assertEquals("bgm:38162", lhClipBinding.workKey)
+            assertNull(lhClipBinding.unitKey)
+            assertEquals(BindingRole.EXTRA, lhClipBinding.role)
+
+            // 3. Yuru Camp Season 2 [IV01] and [CM] MUST be EXTRA with NO E02/S02E02 unitKey.
+            val ycIvBinding = bindings.single { it.fallbackFileId == "f_yc_iv" }
+            val ycCmBinding = bindings.single { it.fallbackFileId == "f_yc_cm" }
+            assertEquals("bgm:262897", ycIvBinding.workKey)
+            assertEquals(BindingRole.EXTRA, ycIvBinding.role)
+            assertNull(ycIvBinding.unitKey)
+            assertEquals("bgm:262897", ycCmBinding.workKey)
+            assertEquals(BindingRole.EXTRA, ycCmBinding.role)
+            assertNull(ycCmBinding.unitKey)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `golden regression - extractorVersion bump replaces stale v1 AUTO bindings while keeping MANUAL bindings`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = listOf(
+                LibraryFileInput(fileId = "sec_dir", parentId = "", name = "Shows", isFolder = true),
+                LibraryFileInput(
+                    fileId = "f_fifth",
+                    parentId = "sec_dir",
+                    name = "The Fifth Republic E01 MBC SDTVRip XviD.avi",
+                    gcid = "G_FIFTH_STALE",
+                    sizeBytes = 700_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_lh",
+                    parentId = "sec_dir",
+                    name = "[DBD-Raws][胜者即是正义][02][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                    gcid = "G_LH_STALE",
+                    sizeBytes = 2_000_000_000L,
+                    isVideo = true,
+                ),
+                LibraryFileInput(
+                    fileId = "f_manual",
+                    parentId = "sec_dir",
+                    name = "[DBD-Raws][胜者即是正义][03][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                    gcid = "G_LH_MANUAL",
+                    sizeBytes = 2_000_000_000L,
+                    isVideo = true,
+                ),
+            )
+            val store = LibraryStore(
+                cacheStore = MemoryCacheStore(),
+                scope = scope,
+                initialAccount = "test@example.com",
+                saveDelayMillis = 10L,
+            )
+            // Seed stale v1 bad AUTO bindings and one v1 MANUAL binding.
+            store.upsertWork(
+                metadata = WorkMetadata(
+                    canonicalKey = "bgm:99999",
+                    title = "Null Cipher",
+                    kind = WorkKind.ANIME,
+                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                    updatedAt = 1_000L,
+                ),
+                bindings = listOf(
+                    WorkBinding(
+                        gcid = "G_FIFTH_STALE",
+                        fallbackFileId = "f_fifth",
+                        workKey = "bgm:99999",
+                        source = BindingSource.AUTO,
+                        extractorVersion = 1,
+                    ),
+                ),
+            )
+            store.upsertWork(
+                metadata = WorkMetadata(
+                    canonicalKey = "bgm:12345",
+                    title = "排球少年剧场版 胜者与败者",
+                    kind = WorkKind.ANIME,
+                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                    updatedAt = 1_000L,
+                ),
+                bindings = listOf(
+                    WorkBinding(
+                        gcid = "G_LH_STALE",
+                        fallbackFileId = "f_lh",
+                        workKey = "bgm:12345",
+                        source = BindingSource.AUTO,
+                        extractorVersion = 1,
+                    ),
+                ),
+            )
+            store.applyManualBindings(
+                metadata = WorkMetadata(
+                    canonicalKey = "bgm:77777",
+                    title = "Manual Override Work",
+                    kind = WorkKind.TV,
+                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                    updatedAt = 1_000L,
+                ),
+                bindings = listOf(
+                    WorkBinding(
+                        gcid = "G_LH_MANUAL",
+                        fallbackFileId = "f_manual",
+                        workKey = "bgm:77777",
+                        source = BindingSource.MANUAL,
+                        extractorVersion = 1,
+                    ),
+                ),
+            )
+
+            val bangumi = FakeMetadataProvider(
+                providerId = BangumiMetadataProvider.PROVIDER_ID,
+                onSearch = { query ->
+                    when {
+                        query.title.equals("The Fifth Republic", ignoreCase = true) -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "bgm:99999",
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    externalId = "99999",
+                                    title = "Null Cipher",
+                                    kind = WorkKind.ANIME,
+                                    score = 99f,
+                                ),
+                            ),
+                        )
+                        query.title == "胜者即是正义" -> Result.success(
+                            listOf(
+                                MetadataCandidate(
+                                    canonicalKey = "bgm:38162",
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    externalId = "38162",
+                                    title = "胜者即是正义",
+                                    kind = WorkKind.TV,
+                                    score = 90f,
+                                ),
+                            ),
+                        )
+                        else -> Result.success(emptyList())
+                    }
+                },
+                onFetchDetail = { externalId, _ ->
+                    if (externalId == "38162") {
+                        Result.success(
+                            MetadataFetchResult(
+                                metadata = WorkMetadata(
+                                    canonicalKey = "bgm:38162",
+                                    title = "胜者即是正义",
+                                    kind = WorkKind.TV,
+                                    providerId = BangumiMetadataProvider.PROVIDER_ID,
+                                    updatedAt = 5_000L,
+                                ),
+                            ),
+                        )
+                    } else {
+                        Result.success(null)
+                    }
+                },
+            )
+
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = store,
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(bangumi = bangumi) },
+                requestDelayMillis = 0L,
+            )
+            coordinator.addSection("sec_dir", "Shows", LibrarySectionKind.AUTO)
+            coordinator.scanAndScrape(limit = 20).join()
+
+            val bindings = store.state.value.bindings
+            // Stale bad AUTO binding for The Fifth Republic -> Null Cipher is pruned.
+            assertTrue(bindings.none { it.fallbackFileId == "f_fifth" })
+
+            // Stale bad AUTO binding for Legal High -> Haikyuu is replaced with bgm:38162 at extractorVersion = 2.
+            val lhBindings = bindings.filter { it.fallbackFileId == "f_lh" }
+            assertEquals(1, lhBindings.size)
+            assertEquals("bgm:38162", lhBindings.single().workKey)
+            assertEquals(LibraryClueExtractor.EXTRACTOR_VERSION, lhBindings.single().extractorVersion)
+
+            // MANUAL binding remains untouched.
+            val manualBinding = bindings.single { it.fallbackFileId == "f_manual" }
+            assertEquals("bgm:77777", manualBinding.workKey)
+            assertEquals(BindingSource.MANUAL, manualBinding.source)
         } finally {
             scope.cancel()
         }

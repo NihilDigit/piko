@@ -27,14 +27,14 @@ data class ExtractedMediaClue(
     val versionAttrs: Set<String> = emptySet(),
     val confidence: Float = 0.5f,
 ) {
-    /** Normalized deduplication key so episodes/parts of the same work share one remote lookup. */
+    /** Normalized deduplication key so episodes, extras, and parts of the same work share one remote lookup. */
     val scrapeGroupKey: String?
         get() = when {
             !avCode.isNullOrBlank() -> "av:${avCode.uppercase()}"
             !title.isNullOrBlank() -> {
                 val normTitle = title.trim().lowercase().replace(WHITESPACE_REGEX, " ")
                 val yearPart = year?.toString().orEmpty()
-                "${kindHint.name}:$normTitle:$yearPart"
+                "title:$normTitle:$yearPart"
             }
             else -> null
         }
@@ -45,11 +45,17 @@ data class ExtractedMediaClue(
 }
 
 /**
- * Stateless wrapper over `shared/naming/` utilities to extract AV codes, clean movie/TV/anime titles,
- * season/episode numbers, split part indices (CD1/CD2), and version attributes (4K, 1080p, 中字, 无码, etc.)
- * from [LibraryFileInput] without coupling to Drive UI.
+ * Stateless media clue extractor combining AnitomyJ (on JVM/Android via [parseMediaFilenameWithAnitomy])
+ * with Piko's existing `shared/naming/` AV-code and media parser to extract AV codes, clean titles,
+ * season/episode numbers, split part indices (CD1/CD2), binding roles (MAIN/EXTRA/TRAILER/SAMPLE/SUBTITLE),
+ * and version attributes (4K, 1080p, 中字, 无码, etc.).
  */
 object LibraryClueExtractor {
+    /**
+     * Bumped whenever extraction semantics improve materially so stale [BindingSource.AUTO] bindings
+     * from earlier versions are re-evaluated on the next scan while preserving [BindingSource.MANUAL] bindings.
+     */
+    const val EXTRACTOR_VERSION: Int = 2
 
     fun extract(
         file: LibraryFileInput,
@@ -75,8 +81,9 @@ object LibraryClueExtractor {
         val avInfo = parsed.av ?: parentParsed?.av ?: grandParentParsed?.av
         val avCode = avInfo?.code
 
-        val role = resolveRole(file.name, parsed)
-        val versionAttrs = extractVersionAttrs(file.name, parsed, parentFolderName)
+        val anitomy = if (avCode == null) parseMediaFilenameWithAnitomy(file.name) else ParsedMediaFilename()
+        val role = resolveRole(file.name, parsed, anitomy)
+        val versionAttrs = extractVersionAttrs(file.name, parsed, anitomy, parentFolderName)
         val partIndex = extractPartIndex(file.name, parsed)
 
         if (avCode != null) {
@@ -96,14 +103,22 @@ object LibraryClueExtractor {
             )
         }
 
-        val (seasonNumber, episodeNumber) = extractSeasonEpisode(file.name, parsed, parentFolderName)
-        val unitKey = if (episodeNumber != null) {
+        val (seasonNumber, rawEpisodeNumber) = extractSeasonEpisode(
+            fileName = file.name,
+            parsed = parsed,
+            anitomy = anitomy,
+            parentFolderName = parentFolderName,
+        )
+        // Extras, trailers, samples, and subtitles must never claim a main episode slot.
+        val episodeNumber = if (role == BindingRole.MAIN) rawEpisodeNumber else null
+        val unitKey = if (role == BindingRole.MAIN && episodeNumber != null) {
             WorkUnit.canonicalUnitKey(seasonNumber, episodeNumber)
         } else {
             null
         }
 
         val (cleanTitle, extractedYear) = extractTitleAndYearFromCandidates(
+            anitomy = anitomy,
             parsed = parsed,
             parentParsed = parentParsed,
             parentFolderName = parentFolderName,
@@ -113,6 +128,7 @@ object LibraryClueExtractor {
         )
 
         val kindHint = inferWorkKind(
+            anitomy = anitomy,
             parsed = parsed,
             parentParsed = parentParsed,
             seasonNumber = seasonNumber,
@@ -125,8 +141,8 @@ object LibraryClueExtractor {
 
         val confidence = when {
             cleanTitle.isNullOrBlank() -> 0.1f
-            parsed.opaque -> 0.2f
-            parsed.confidence == Confidence.HIGH -> 0.85f
+            parsed.opaque && anitomy.title.isNullOrBlank() -> 0.2f
+            !anitomy.title.isNullOrBlank() || parsed.confidence == Confidence.HIGH -> 0.85f
             else -> 0.55f
         }
 
@@ -145,14 +161,37 @@ object LibraryClueExtractor {
         )
     }
 
-    private fun resolveRole(fileName: String, parsed: ParsedName): BindingRole {
+    private fun resolveRole(
+        fileName: String,
+        parsed: ParsedName,
+        anitomy: ParsedMediaFilename,
+    ): BindingRole {
         if (parsed.fileKind == FileKind.SUBTITLE) return BindingRole.SUBTITLE
-        val lower = fileName.lowercase()
+        val stem = fileName.substringBeforeLast('.')
+        val lower = stem.lowercase()
         if (SAMPLE_REGEX.containsMatchIn(lower)) return BindingRole.SAMPLE
+
+        // Check AnitomyJ anime_type tokens first (CM, PV, NCOP, NCED, Menu, Preview, SP, etc.).
+        val anitomyTypeTokens = anitomy.animeTypes.map { it.trim().lowercase() }
+        if (anitomyTypeTokens.any { it in TRAILER_TYPE_TOKENS }) return BindingRole.TRAILER
+        if (anitomyTypeTokens.any { it in EXTRA_TYPE_TOKENS }) return BindingRole.EXTRA
+
+        // Inspect bracketed tokens explicitly for extra/trailer markers such as [CM], [IV01], [PV], [片段], [花絮], [特典].
+        val bracketTokens = extractBracketTokens(stem)
+        for (token in bracketTokens) {
+            val normalized = token.trim().lowercase()
+            if (isTrailerToken(normalized)) return BindingRole.TRAILER
+            if (isExtraToken(normalized)) return BindingRole.EXTRA
+        }
+
         return when (parsed.section) {
             Section.PREVIEW -> BindingRole.TRAILER
             Section.BONUS, Section.CREDITLESS, Section.MENU, Section.SPECIAL -> BindingRole.EXTRA
-            else -> if (TRAILER_REGEX.containsMatchIn(lower)) BindingRole.TRAILER else BindingRole.MAIN
+            else -> when {
+                TRAILER_REGEX.containsMatchIn(lower) -> BindingRole.TRAILER
+                EXTRA_STANDALONE_REGEX.containsMatchIn(lower) -> BindingRole.EXTRA
+                else -> BindingRole.MAIN
+            }
         }
     }
 
@@ -168,21 +207,38 @@ object LibraryClueExtractor {
     private fun extractSeasonEpisode(
         fileName: String,
         parsed: ParsedName,
+        anitomy: ParsedMediaFilename,
         parentFolderName: String?,
     ): Pair<Int?, Int?> {
-        var season = parsed.episode?.season
-        var episode = parsed.episode?.number
+        val stem = fileName.substringBeforeLast('.')
+
+        // 1. Season extraction: explicit SxxEyy, Season N, 第N季, AnitomyJ season, or parent folder.
+        var season = anitomy.seasonNumber
+            ?: parsed.episode?.season
+            ?: SEASON_EPISODE_REGEX.find(stem)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: SEASON_ONLY_REGEX.find(stem)?.let { m ->
+                (1..3).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() }
+            }
+
+        // 2. Episode extraction: strip season markers & tech numbers first so "Season 2" or "1080p" never leak.
+        val scrubbedStem = scrubSeasonAndTechTokens(stem)
+
+        var episode = SEASON_EPISODE_REGEX.find(stem)?.groupValues?.getOrNull(2)?.toIntOrNull()
+            ?: anitomy.episodeNumber
+            ?: EXPLICIT_EP_REGEX.find(scrubbedStem)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: CJK_EPISODE_REGEX.find(scrubbedStem)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: DASH_OR_BRACKET_EPISODE_REGEX.find(scrubbedStem)?.let { m ->
+                (1..2).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() }
+            }
+
+        // Only trust parseMediaName's episode if we didn't already get one AND it didn't come from a bare Season N leak.
         if (episode == null) {
-            val stem = fileName.substringBeforeLast('.')
-            SEASON_EPISODE_REGEX.find(stem)?.let { m ->
-                season = season ?: m.groupValues[1].toIntOrNull()
-                episode = m.groupValues[2].toIntOrNull()
-            } ?: CJK_EPISODE_REGEX.find(stem)?.let { m ->
-                episode = m.groupValues[1].toIntOrNull()
-            } ?: DASH_OR_BRACKET_EPISODE_REGEX.find(stem)?.let { m ->
-                episode = (1..2).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() }
+            val parsedEp = parsed.episode?.number
+            if (parsedEp != null && (season == null || parsedEp != season || hasExplicitEpisodeMarker(scrubbedStem))) {
+                episode = parsedEp
             }
         }
+
         if (season == null && parentFolderName != null) {
             SEASON_ONLY_REGEX.find(parentFolderName)?.let { m ->
                 season = (1..3).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() }
@@ -191,7 +247,18 @@ object LibraryClueExtractor {
         return season to episode
     }
 
+    private fun scrubSeasonAndTechTokens(stem: String): String = stem
+        .replace(SEASON_ONLY_REGEX, " ")
+        .replace(TECH_NUMBER_TOKEN_REGEX, " ")
+
+    private fun hasExplicitEpisodeMarker(scrubbedStem: String): Boolean =
+        SEASON_EPISODE_REGEX.containsMatchIn(scrubbedStem) ||
+            EXPLICIT_EP_REGEX.containsMatchIn(scrubbedStem) ||
+            CJK_EPISODE_REGEX.containsMatchIn(scrubbedStem) ||
+            DASH_OR_BRACKET_EPISODE_REGEX.containsMatchIn(scrubbedStem)
+
     private fun extractTitleAndYearFromCandidates(
+        anitomy: ParsedMediaFilename,
         parsed: ParsedName,
         parentParsed: ParsedName?,
         parentFolderName: String?,
@@ -199,7 +266,12 @@ object LibraryClueExtractor {
         grandParentFolderName: String?,
         fileName: String,
     ): Pair<String?, Int?> {
+        val stem = fileName.substringBeforeLast('.')
+        val bracketTitle = extractTitleFromAllBracketedName(stem, anitomy.releaseGroup)
+
         val candidates = buildList {
+            anitomy.title?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            bracketTitle?.let(::add)
             parsed.title?.takeUnless { parsed.opaque || parsed.timed }?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
             val parentIsSeasonFolder = parentFolderName?.trim()?.let { SEASON_FOLDER_ONLY_REGEX.matches(it) } == true
             if (!parentIsSeasonFolder) {
@@ -214,7 +286,7 @@ object LibraryClueExtractor {
         }
 
         var chosenTitle: String? = null
-        var chosenYear: Int? = null
+        var chosenYear: Int? = anitomy.year
         for (candidate in candidates) {
             val (cleaned, year) = cleanTitleAndYear(candidate)
             if (chosenYear == null && year != null) chosenYear = year
@@ -233,6 +305,68 @@ object LibraryClueExtractor {
 
         return chosenTitle to chosenYear
     }
+
+    /**
+     * Handles all-bracketed CJK/fansub filenames such as
+     * `[DBD-Raws][胜者即是正义][片段][01][1080P][BDRip][HEVC-10bit][FLAC]`
+     * where every component is enclosed in `[...]` or `【...】`.
+     */
+    private fun extractTitleFromAllBracketedName(
+        stem: String,
+        anitomyReleaseGroup: String?,
+    ): String? {
+        val tokens = extractBracketTokens(stem)
+        if (tokens.size < 2) return null
+
+        val meaningful = mutableListOf<Pair<Int, String>>()
+        for ((index, rawToken) in tokens.withIndex()) {
+            val token = rawToken.trim()
+            if (token.isEmpty()) continue
+            val lower = token.lowercase()
+            if (isTechBracketToken(lower)) continue
+            if (isEpisodeBracketToken(lower)) continue
+            if (isExtraToken(lower) || isTrailerToken(lower)) continue
+            if (isReleaseGroupToken(token, lower, index, tokens.size, anitomyReleaseGroup)) continue
+            meaningful.add(index to token)
+        }
+        return meaningful.firstOrNull()?.second
+    }
+
+    private fun extractBracketTokens(stem: String): List<String> =
+        BRACKET_CAPTURE_REGEX.findAll(stem).mapNotNull { m ->
+            m.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }.toList()
+
+    private fun isReleaseGroupToken(
+        token: String,
+        lower: String,
+        index: Int,
+        totalTokens: Int,
+        anitomyReleaseGroup: String?,
+    ): Boolean {
+        if (anitomyReleaseGroup != null && token.equals(anitomyReleaseGroup, ignoreCase = true)) return true
+        if (RELEASE_GROUP_KEYWORD_REGEX.containsMatchIn(lower)) return true
+        // First bracket token is typically the release group when followed by other bracket tokens
+        // and looks like an ASCII/Latin group tag (e.g. [DBD-Raws], [ANi], [VCB-Studio]).
+        if (index == 0 && totalTokens >= 3 && !token.any(::isCjkChar)) return true
+        return false
+    }
+
+    private fun isTechBracketToken(lower: String): Boolean {
+        if (YEAR_ONLY_REGEX.matches(lower)) return true
+        if (TECH_BRACKET_WHOLE_REGEX.matches(lower)) return true
+        val subTokens = lower.split(TECH_SPLIT_REGEX).filter { it.isNotEmpty() }
+        return subTokens.isNotEmpty() && subTokens.all { it in KNOWN_TECH_SUBTOKENS || TECH_SUBTOKEN_REGEX.matches(it) }
+    }
+
+    private fun isEpisodeBracketToken(lower: String): Boolean =
+        BRACKET_EPISODE_WHOLE_REGEX.matches(lower)
+
+    private fun isTrailerToken(lower: String): Boolean =
+        lower in TRAILER_TYPE_TOKENS || TRAILER_TOKEN_WHOLE_REGEX.matches(lower)
+
+    private fun isExtraToken(lower: String): Boolean =
+        lower in EXTRA_TYPE_TOKENS || EXTRA_TOKEN_WHOLE_REGEX.matches(lower)
 
     private fun cleanTitleAndYear(rawTitle: String): Pair<String?, Int?> {
         var year: Int? = null
@@ -254,14 +388,14 @@ object LibraryClueExtractor {
                 }
             }
         }
-        // Strip bracketed fansub/release tags such as [VCB-Studio], [1080p], 【简日双语】.
         cleaned = cleaned
             .replace(BRACKET_TAG_REGEX, " ")
             .replace(SEASON_EPISODE_REGEX, " ")
+            .replace(EXPLICIT_EP_REGEX, " ")
             .replace(CJK_EPISODE_REGEX, " ")
             .replace(PART_NUMBER_REGEX, " ")
             .replace(SEASON_ONLY_REGEX, " ")
-        // Cut off trailing technical release metadata (resolution, codec, source, audio).
+        // Cut off trailing technical release metadata (resolution, codec, source, audio, broadcast).
         TECH_TOKEN_CUTOFF_REGEX.find(cleaned)?.let { m ->
             cleaned = cleaned.substring(0, m.range.first)
         }
@@ -280,8 +414,6 @@ object LibraryClueExtractor {
     private fun selectPrimaryBilingualSegment(raw: String): String {
         val parts = raw.split(BILINGUAL_SEP_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size <= 1) return raw
-        // Prefer the first CJK segment when bilingual (e.g. "葬送的芙莉莲 / Sousou no Frieren"),
-        // otherwise keep the first non-empty segment.
         return parts.firstOrNull { seg -> seg.any(::isCjkChar) } ?: parts.first()
     }
 
@@ -289,6 +421,7 @@ object LibraryClueExtractor {
         c in '\u4E00'..'\u9FFF' || c in '\u3040'..'\u30FF' || c in '\uAC00'..'\uD7AF'
 
     private fun inferWorkKind(
+        anitomy: ParsedMediaFilename,
         parsed: ParsedName,
         parentParsed: ParsedName?,
         seasonNumber: Int?,
@@ -299,12 +432,13 @@ object LibraryClueExtractor {
         parentFolderName: String?,
     ): WorkKind {
         if (parsed.kind == NameKind.AV || parentParsed?.kind == NameKind.AV) return WorkKind.AV
-        val hasAnimeSignal = parsed.group != null ||
+        val hasAnimeSignal = !anitomy.releaseGroup.isNullOrBlank() ||
+            parsed.group != null ||
             parentParsed?.group != null ||
             parsed.tags.any { it.kind == TagKind.GROUP || it.text in ANIME_SUBTITLE_MARKERS } ||
             ANIME_HINT_REGEX.containsMatchIn(fileName) ||
             (parentFolderName != null && ANIME_HINT_REGEX.containsMatchIn(parentFolderName))
-        if (hasAnimeSignal && (episodeNumber != null || parsed.section == Section.OVA || parsed.section == Section.MOVIE)) {
+        if (hasAnimeSignal && (episodeNumber != null || seasonNumber != null || parsed.section == Section.OVA || parsed.section == Section.MOVIE)) {
             return WorkKind.ANIME
         }
         if (episodeNumber != null || seasonNumber != null || parsed.kind == NameKind.EPISODE) {
@@ -319,9 +453,11 @@ object LibraryClueExtractor {
     private fun extractVersionAttrs(
         fileName: String,
         parsed: ParsedName,
+        anitomy: ParsedMediaFilename,
         parentFolderName: String?,
     ): Set<String> {
         val attrs = LinkedHashSet<String>()
+        anitomy.videoResolution?.let { attrs.add(normalizeResolution(it)) }
         for (tag in parsed.tags) {
             when (tag.kind) {
                 TagKind.RESOLUTION -> attrs.add(normalizeResolution(tag.text))
@@ -359,30 +495,55 @@ object LibraryClueExtractor {
     }
 
     private fun normalizeResolution(raw: String): String = when (raw.lowercase()) {
-        "2160p", "4k", "uhd" -> "4K"
-        "1080p", "fhd" -> "1080p"
-        "720p", "hd" -> "720p"
+        "2160p", "4k", "uhd", "3840x2160" -> "4K"
+        "1080p", "fhd", "1920x1080" -> "1080p"
+        "720p", "hd", "1280x720" -> "720p"
         else -> raw
     }
 
     private val PART_NUMBER_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:cd|disc|disk|part|pt)[\s._\-]?([0-9]{1,2})(?=$|[\s._\-\]\)])""")
     private val SEASON_EPISODE_REGEX = Regex("""(?i)[Ss]([0-9]{1,2})\s*[Ee][Pp]?([0-9]{1,4})""")
+    private val EXPLICIT_EP_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])[Ee][Pp]?([0-9]{1,4})(?=$|[\s._\-\]\)])""")
     private val CJK_EPISODE_REGEX = Regex("""第\s*([0-9]{1,4})\s*[集话話回]""")
     private val DASH_OR_BRACKET_EPISODE_REGEX = Regex("""(?:\s+-\s+0?([0-9]{1,3})(?=\s*[\[\(]|$)|\[([0-9]{2,3})(?:[vV][0-9])?\])""")
     private val SEASON_ONLY_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:season\s*([0-9]{1,2})|S([0-9]{1,2})|第\s*([0-9]{1,2})\s*季)(?=$|[\s._\-\]\)])""")
     private val SEASON_FOLDER_ONLY_REGEX = Regex("""(?i)^(?:season\s*[0-9]{1,2}|S[0-9]{1,2}|第\s*[0-9]{1,2}\s*季|specials?|extras?|ova|oad)$""")
     private val GENERIC_TITLE_REGEX = Regex("""(?i)^(?:video|movie|clip|season|part\s*[0-9]+|cd\s*[0-9]+|[0-9]{1,4}|[Ss][0-9]{1,2}[Ee][Pp]?[0-9]{1,4}|[Ee][Pp]?[0-9]{1,4}|第\s*[0-9]{1,4}\s*[集话話回])$""")
-    private val BRACKET_TAG_REGEX = Regex("""[\[【][^\]】]{1,48}[\]】]""")
-    private val TECH_TOKEN_CUTOFF_REGEX = Regex("""(?i)(?:^|[\s._\-])(?:2160p|1080p|720p|480p|4k|uhd|web-?dl|webrip|blu-?ray|bdrip|remux|hdr10\+?|dovi|hevc|x264|x265|h\.?264|h\.?265|10bit|ma10p|aac|flac|ddp5\.?1)(?=$|[\s._\-])""")
+    private val BRACKET_TAG_REGEX = Regex("""[\[【][^\]】]{1,64}[\]】]""")
+    private val BRACKET_CAPTURE_REGEX = Regex("""[\[【]([^\]】]{1,64})[\]】]""")
+    private val TECH_NUMBER_TOKEN_REGEX = Regex("""(?i)(?:2160p|1080p|720p|480p|4k|x265|x264|h\.?265|h\.?264|10bit|8bit|ma10p|hi10p|hdr10\+?|ddp5\.?1|ac3|5\.1|7\.1)""")
+    private val TECH_TOKEN_CUTOFF_REGEX = Regex("""(?i)(?:^|[\s._\-])(?:2160p|1080p|720p|480p|4k|uhd|web-?dl|webrip|sdtvrip|hdtvrip|hdtv|blu-?ray|bdrip|dvdrip|remux|hdr10\+?|dovi|hevc|x264|x265|xvid|divx|h\.?264|h\.?265|10bit|8bit|ma10p|hi10p|aac|flac|ddp5\.?1|mbc|kbs|sbs|tvn|jtbc)(?=$|[\s._\-])""")
     private val BILINGUAL_SEP_REGEX = Regex("""\s*(?:/|\|)\s*""")
     private val DOT_OR_UNDERSCORE_SEP_REGEX = Regex("""[._]+""")
     private val YEAR_IN_BRACKETS_REGEX = Regex("""[\(\[（【]((?:19|20)[0-9]{2})[\)\]）】]""")
+    private val YEAR_ONLY_REGEX = Regex("""^(?:19|20)[0-9]{2}$""")
     private val TRAILING_YEAR_REGEX = Regex("""[\s._\-]((?:19|20)[0-9]{2})$""")
     private val YEAR_TOKEN_REGEX = Regex("""(?:^|[\s._\-\(\[（【])((?:19|20)[0-9]{2})(?=$|[\s._\-\)\]）】])""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
-    private val SAMPLE_REGEX = Regex("""(?i)(?:^|[\s._\-])(sample|样片|樣片)(?:$|[\s._\-])""")
-    private val TRAILER_REGEX = Regex("""(?i)(?:^|[\s._\-])(trailer|teaser|预告|預告)(?:$|[\s._\-])""")
+    private val SAMPLE_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(sample|样片|樣片)(?:$|[\s._\-\]\)])""")
+    private val TRAILER_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(trailer|teaser|preview|预告|預告)(?:$|[\s._\-\]\)])""")
+    private val EXTRA_STANDALONE_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(ncop[0-9a-z]*|nced[0-9a-z]*|menu[0-9]*|cm[0-9]*|pv[0-9]*|iv[0-9]{1,3}|片段|花絮|特典|映像特典)(?:$|[\s._\-\]\)])""")
+    private val TRAILER_TOKEN_WHOLE_REGEX = Regex("""^(?:pv|trailer|teaser|preview|预告|預告)[0-9a-z_\-\s]*$""")
+    private val EXTRA_TOKEN_WHOLE_REGEX = Regex("""^(?:cm|iv|ncop|nced|menu|sp|special|extra|bonus|片段|花絮|特典|映像特典|音声特典)[0-9a-z_\-\s]*$""")
+    private val BRACKET_EPISODE_WHOLE_REGEX = Regex("""^(?:[Ee][Pp]?|SP)?[0-9]{1,4}(?:[vV][0-9])?$""")
+    private val RELEASE_GROUP_KEYWORD_REGEX = Regex("""(?:raws|sub|subs|studio|压制|壓制|字幕|airota|nekomoe|vcb|lilith|lolihouse|reinforce|snow-raws|jsum|ank-raws|dbd)""")
+    private val TECH_SPLIT_REGEX = Regex("""[\s._\-/+]+""")
+    private val TECH_BRACKET_WHOLE_REGEX = Regex("""^(?:[0-9]{3,4}p|4k|uhd|bdrip|webrip|web-dl|sdtvrip|hdtv|remux|hevc|avc|x265|x264|xvid|10bit|8bit|ma10p|hi10p|flac|aac|ac3|dts|hdr|hdr10\+?|dovi|简繁|簡繁|简日|繁日|简中|繁中|内封|內封|内嵌|內嵌|国语|國語|粤语|粵語|中字|双语|雙語|chs|cht|jpn|eng)$""")
+    private val TECH_SUBTOKEN_REGEX = Regex("""^(?:[0-9]{3,4}p|x26[45]|h26[45]|10bit|8bit|ma10p|hi10p|hdr10\+?|flacx?[0-9]?|aacx?[0-9]?|[0-9]+ch|5\.1|7\.1)$""")
+    private val KNOWN_TECH_SUBTOKENS = setOf(
+        "4k", "uhd", "fhd", "hd", "bdrip", "bd", "webrip", "web", "dl", "sdtvrip", "hdtvrip", "hdtv",
+        "dvdrip", "remux", "hevc", "avc", "xvid", "divx", "flac", "aac", "ac3", "eac3", "dts", "opus",
+        "hdr", "dovi", "dv", "chs", "cht", "jpn", "eng", "baha", "nyaa", "gb", "big5",
+        "简繁", "簡繁", "简日", "繁日", "简中", "繁中", "内封", "內封", "内嵌", "內嵌", "国语", "國語", "粤语", "粵語", "中字", "双语", "雙語",
+    )
+
+    private val TRAILER_TYPE_TOKENS = setOf("pv", "trailer", "teaser", "preview", "预告", "預告")
+    private val EXTRA_TYPE_TOKENS = setOf(
+        "cm", "iv", "ncop", "nced", "menu", "sp", "special", "extra", "bonus",
+        "片段", "花絮", "特典", "映像特典", "音声特典",
+    )
+
     private val ANIME_HINT_REGEX = Regex("""(?i)(?:bdrip|webrip|vcb-?studio|lilith-?raws|loli-?house|nyaa|baha|简日|繁日|双语字幕|雙語字幕)""")
     private val FOUR_K_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(4k|2160p|uhd)(?=$|[\s._\-\]\)])""")
     private val FHD_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(1080p|fhd)(?=$|[\s._\-\]\)])""")

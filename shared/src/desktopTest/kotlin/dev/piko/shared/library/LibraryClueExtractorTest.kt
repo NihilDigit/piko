@@ -171,4 +171,103 @@ class LibraryClueExtractorTest {
         assertEquals(1, clue.episodeNumber)
         assertNotNull(clue.scrapeGroupKey)
     }
+
+    @Test
+    fun `golden regression - The Fifth Republic E01 MBC SDTVRip XviD`() {
+        val clue = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "fr1",
+                parentId = "drama",
+                name = "The Fifth Republic E01 MBC SDTVRip XviD.avi",
+                isVideo = true,
+            ),
+        )
+        assertEquals("The Fifth Republic", clue.title)
+        assertEquals(1, clue.episodeNumber)
+        assertEquals("E01", clue.unitKey)
+        assertEquals(BindingRole.MAIN, clue.role)
+    }
+
+    @Test
+    fun `golden regression - all-bracketed CJK fansub Legal High main episode and extra clip share work group`() {
+        val extraClip = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "lh_clip",
+                parentId = "drama",
+                name = "[DBD-Raws][胜者即是正义][片段][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                isVideo = true,
+            ),
+        )
+        val mainEp2 = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "lh_ep2",
+                parentId = "drama",
+                name = "[DBD-Raws][胜者即是正义][02][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                isVideo = true,
+            ),
+        )
+
+        assertEquals("胜者即是正义", mainEp2.title)
+        assertEquals(BindingRole.MAIN, mainEp2.role)
+        assertEquals(2, mainEp2.episodeNumber)
+        assertEquals("E02", mainEp2.unitKey)
+
+        assertEquals("胜者即是正义", extraClip.title)
+        assertEquals(BindingRole.EXTRA, extraClip.role)
+        assertNull(extraClip.episodeNumber)
+        assertNull(extraClip.unitKey)
+
+        assertNotNull(mainEp2.scrapeGroupKey)
+        assertEquals(mainEp2.scrapeGroupKey, extraClip.scrapeGroupKey)
+    }
+
+    @Test
+    fun `golden regression - Yuru Camp Season 2 IV01 and CM are EXTRA with no Season 2 leak into E02`() {
+        val iv01 = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "yc_iv",
+                parentId = "anime",
+                name = "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [IV01][Ma10p_1080p][x265_aac].mkv",
+                isVideo = true,
+            ),
+        )
+        val cm = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "yc_cm",
+                parentId = "anime",
+                name = "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [CM][Ma10p_1080p][x265_flac].mkv",
+                isVideo = true,
+            ),
+        )
+        val ep01 = LibraryClueExtractor.extract(
+            LibraryFileInput(
+                fileId = "yc_ep1",
+                parentId = "anime",
+                name = "[Airota&Nekomoe kissaten&VCB-Studio] Yuru Camp Season 2 [01][Ma10p_1080p][x265_flac].mkv",
+                isVideo = true,
+            ),
+        )
+
+        assertEquals("Yuru Camp", iv01.title)
+        assertEquals(2, iv01.seasonNumber)
+        assertEquals(BindingRole.EXTRA, iv01.role)
+        assertNull(iv01.episodeNumber)
+        assertNull(iv01.unitKey)
+
+        assertEquals("Yuru Camp", cm.title)
+        assertEquals(2, cm.seasonNumber)
+        assertEquals(BindingRole.EXTRA, cm.role)
+        assertNull(cm.episodeNumber)
+        assertNull(cm.unitKey)
+
+        assertEquals("Yuru Camp", ep01.title)
+        assertEquals(2, ep01.seasonNumber)
+        assertEquals(1, ep01.episodeNumber)
+        assertEquals("S02E01", ep01.unitKey)
+        assertEquals(BindingRole.MAIN, ep01.role)
+
+        assertNotNull(ep01.scrapeGroupKey)
+        assertEquals(ep01.scrapeGroupKey, iv01.scrapeGroupKey)
+        assertEquals(ep01.scrapeGroupKey, cm.scrapeGroupKey)
+    }
 }

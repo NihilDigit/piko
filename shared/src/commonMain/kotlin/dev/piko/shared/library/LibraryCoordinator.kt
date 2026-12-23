@@ -707,6 +707,7 @@ class LibraryCoordinator(
                     versionAttrs = clue?.versionAttrs.orEmpty(),
                     source = BindingSource.MANUAL,
                     confidence = 1.0f,
+                    extractorVersion = LibraryClueExtractor.EXTRACTOR_VERSION,
                 ),
             )
         }
@@ -742,20 +743,25 @@ class LibraryCoordinator(
         val blacklistedGcids = GcidGuard.detectBlacklistedGcids(files)
         val fileSizesByFileId = files.filterNot { it.isFolder }.associate { it.fileId to it.sizeBytes }
 
-        val boundIdentities = HashSet<String>()
+        val upToDateAutoIdentities = HashSet<String>()
+        val staleAutoIdentities = HashSet<String>()
         val manualIdentities = HashSet<String>()
         for (binding in snapshot.bindings) {
             val idKey = binding.fileIdentityKey ?: continue
-            boundIdentities.add(idKey)
-            if (binding.source == BindingSource.MANUAL) {
-                manualIdentities.add(idKey)
+            when {
+                binding.source == BindingSource.MANUAL -> manualIdentities.add(idKey)
+                binding.extractorVersion >= LibraryClueExtractor.EXTRACTOR_VERSION -> upToDateAutoIdentities.add(idKey)
+                else -> staleAutoIdentities.add(idKey)
             }
         }
+        staleAutoIdentities.removeAll(manualIdentities)
+        staleAutoIdentities.removeAll(upToDateAutoIdentities)
 
         data class FileWithClue(
             val file: LibraryFileInput,
             val clue: ExtractedMediaClue,
             val sectionKind: LibrarySectionKind,
+            val identityKey: String,
         )
 
         val groupedTargets = LinkedHashMap<String, MutableList<FileWithClue>>()
@@ -770,7 +776,7 @@ class LibraryCoordinator(
                 normalizedGcid !in blacklistedGcids &&
                 file.sizeBytes >= GcidGuard.DEFAULT_MIN_FILE_SIZE_BYTES
             val identityKey = if (gcidUsable) "gcid:$normalizedGcid" else "file:${file.fileId}"
-            if (identityKey in manualIdentities || identityKey in boundIdentities) continue
+            if (identityKey in manualIdentities || identityKey in upToDateAutoIdentities) continue
 
             val parentFolder = foldersById[file.parentId]
             val grandParentFolder = parentFolder?.let { foldersById[it.parentId] }
@@ -780,7 +786,9 @@ class LibraryCoordinator(
                 grandParentFolderName = grandParentFolder?.name,
             )
             val compositeKey = scrapeBatchKey(sectionKind, clue) ?: continue
-            groupedTargets.getOrPut(compositeKey) { mutableListOf() }.add(FileWithClue(file, clue, sectionKind))
+            groupedTargets.getOrPut(compositeKey) { mutableListOf() }.add(
+                FileWithClue(file, clue, sectionKind, identityKey),
+            )
         }
 
         val workBatches = groupedTargets.values.take(limit)
@@ -806,10 +814,10 @@ class LibraryCoordinator(
                 async {
                     semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
-                        val first = batch.first()
+                        val representative = batch.firstOrNull { it.clue.role == BindingRole.MAIN } ?: batch.first()
                         val (orderedProviders, effectiveKind) = resolveProvidersForSection(
-                            sectionKind = first.sectionKind,
-                            clue = first.clue,
+                            sectionKind = representative.sectionKind,
+                            clue = representative.clue,
                             providers = providers,
                         )
                         if (orderedProviders.isEmpty()) {
@@ -821,10 +829,16 @@ class LibraryCoordinator(
                             return@withPermit
                         }
 
-                        val attempt = scrapeOneWork(first.clue, effectiveKind, orderedProviders)
+                        val batchStaleIds = batch.mapNotNullTo(HashSet()) { item ->
+                            item.identityKey.takeIf { it in staleAutoIdentities }
+                        }
+                        val attempt = scrapeOneWork(representative.clue, effectiveKind, orderedProviders)
                         val fetched = attempt.result
                         if (fetched != null && fetched.metadata.title.isNotBlank()) {
-                            val bindings = batch.map { (file, clue, _) ->
+                            if (batchStaleIds.isNotEmpty()) {
+                                store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
+                            }
+                            val bindings = batch.map { (file, clue, _, _) ->
                                 WorkBinding(
                                     gcid = file.gcid,
                                     fallbackFileId = file.fileId,
@@ -835,6 +849,7 @@ class LibraryCoordinator(
                                     versionAttrs = clue.versionAttrs,
                                     source = BindingSource.AUTO,
                                     confidence = clue.confidence,
+                                    extractorVersion = LibraryClueExtractor.EXTRACTOR_VERSION,
                                 )
                             }
                             store.upsertWork(
@@ -852,6 +867,9 @@ class LibraryCoordinator(
                                 _scanProgress.value = done to total
                             }
                         } else {
+                            if (attempt.error == null && batchStaleIds.isNotEmpty()) {
+                                store.pruneStaleAutoBindings(batchStaleIds, LibraryClueExtractor.EXTRACTOR_VERSION)
+                            }
                             progressLock.withLock {
                                 scannedWorks++
                                 if (attempt.error != null) {
@@ -898,7 +916,9 @@ class LibraryCoordinator(
         LibrarySectionKind.COLLECTION -> emptyList<MetadataProvider>() to WorkKind.COLLECTION
         LibrarySectionKind.AUTO -> when (clue.kindHint) {
             WorkKind.AV -> listOfNotNull(providers.metaTube) to WorkKind.AV
-            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to WorkKind.ANIME
+            // In AUTO sections, BDRip/fansub naming can belong to live-action dramas (e.g. Legal High / 胜者即是正义),
+            // so pass null kind to let Bangumi search both anime (2) and real (6) instead of restricting to anime-only.
+            WorkKind.ANIME -> listOfNotNull(providers.bangumi, providers.tmdb) to null
             WorkKind.MOVIE -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.MOVIE
             WorkKind.TV -> listOfNotNull(providers.tmdb, providers.bangumi) to WorkKind.TV
             else -> listOfNotNull(providers.tmdb, providers.bangumi) to null
@@ -935,7 +955,7 @@ class LibraryCoordinator(
                 continue
             }
             val candidates = searchResult.getOrNull().orEmpty()
-            val best = candidates.firstOrNull { it.title.isNotBlank() }
+            val best = MetadataTitleMatcher.selectBestCandidate(query, candidates)
             if (best == null) {
                 negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
                 continue
@@ -984,11 +1004,7 @@ class LibraryCoordinator(
             val title = clue.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val normTitle = title.lowercase().replace(WHITESPACE_REGEX, " ")
             val yearPart = clue.year?.toString().orEmpty()
-            return if (sectionKind == LibrarySectionKind.AUTO) {
-                "${sectionKind.name}:${clue.kindHint.name}:$normTitle:$yearPart"
-            } else {
-                "${sectionKind.name}:$normTitle:$yearPart"
-            }
+            return "${sectionKind.name}:$normTitle:$yearPart"
         }
 
         private fun negativeCacheKey(providerId: String, query: MetadataQuery): String {
