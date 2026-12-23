@@ -46,4 +46,18 @@ class MetadataSourcesSettingsTest {
         assertTrue(matchesMetadataSourceQuery("MetaTube"))
         assertFalse(matchesMetadataSourceQuery("WebDAV"))
     }
+
+    @Test
+    fun connectionTestFailureFormattingContainsDetailAndNoMiddleDots() {
+        val withMessage = formatConnectionTestFailure(IllegalStateException("HTTP 401 Unauthorized"))
+        assertTrue(withMessage.contains("HTTP 401 Unauthorized"))
+        val withoutMessage = formatConnectionTestFailure(IllegalStateException())
+        assertTrue(withoutMessage.contains("IllegalStateException"))
+
+        listOf(withMessage, withoutMessage).forEach { text ->
+            forbiddenDots.forEach { dot ->
+                assertFalse(text.contains(dot), "Failure message must not contain '$dot': $text")
+            }
+        }
+    }
 }

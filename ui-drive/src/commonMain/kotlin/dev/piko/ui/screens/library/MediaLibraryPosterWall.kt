@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.library.LibrarySection
 import dev.piko.ui.adaptive.isDesktopLayout
 import dev.piko.ui.components.BarItem
 import dev.piko.ui.components.CompactProgressIndicator
@@ -96,6 +98,9 @@ fun MediaLibraryScreen(
     works: List<LibraryWorkCardItem>,
     detailFor: (workKey: String) -> LibraryWorkDetail?,
     isSpoilerBlurred: Boolean,
+    sections: List<LibrarySection> = emptyList(),
+    scanFeedback: LibraryScanFeedback? = null,
+    onDismissScanFeedback: (() -> Unit)? = null,
     isLoading: Boolean = false,
     isScanning: Boolean = false,
     scanProgress: Pair<Int, Int>? = null,
@@ -105,6 +110,8 @@ fun MediaLibraryScreen(
     onBackClick: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     onCancelScan: (() -> Unit)? = null,
+    onManageSections: (() -> Unit)? = null,
+    onAddSection: (() -> Unit)? = null,
     onPlayVersion: (detail: LibraryWorkDetail, unitKey: String?, version: LibraryWorkVersionItem) -> Unit,
     onRematchMetadata: (detail: LibraryWorkDetail) -> Unit,
     onLocateInDrive: (fileId: String) -> Unit,
@@ -144,12 +151,17 @@ fun MediaLibraryScreen(
             onSearchQueryChange = { searchQuery = it },
             categoryCounts = categoryCounts,
             isSpoilerBlurred = isSpoilerBlurred,
+            sections = sections,
+            scanFeedback = scanFeedback,
+            onDismissScanFeedback = onDismissScanFeedback,
             isLoading = isLoading,
             isScanning = isScanning,
             scanProgress = scanProgress,
             onBackClick = onBackClick,
             onRefresh = onRefresh,
             onCancelScan = onCancelScan,
+            onManageSections = onManageSections,
+            onAddSection = onAddSection,
             onSelectWork = { setActiveWorkKey(it.workKey) },
             modifier = modifier,
         )
@@ -167,6 +179,9 @@ fun MediaLibraryPosterWall(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     isSpoilerBlurred: Boolean,
+    sections: List<LibrarySection> = emptyList(),
+    scanFeedback: LibraryScanFeedback? = null,
+    onDismissScanFeedback: (() -> Unit)? = null,
     categoryCounts: Map<LibraryCategory, Int> = emptyMap(),
     isLoading: Boolean = false,
     isScanning: Boolean = false,
@@ -174,6 +189,8 @@ fun MediaLibraryPosterWall(
     onBackClick: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     onCancelScan: (() -> Unit)? = null,
+    onManageSections: (() -> Unit)? = null,
+    onAddSection: (() -> Unit)? = null,
     onSelectWork: (LibraryWorkCardItem) -> Unit,
     modifier: Modifier = Modifier,
     gridState: LazyGridState = rememberLazyGridState(),
@@ -205,6 +222,15 @@ fun MediaLibraryPosterWall(
                 onQueryChange = onSearchQueryChange,
                 modifier = Modifier.width(220.dp).captionExclusion(),
             )
+            if (onManageSections != null) {
+                Spacer(Modifier.width(4.dp))
+                TooltipIconButton(
+                    icon = Icons.Outlined.FolderCopy,
+                    label = tr("管理文件夹", "Manage folders", "フォルダーを管理", "폴더 관리", "管理資料夾"),
+                    onClick = onManageSections,
+                    modifier = Modifier.captionExclusion(),
+                )
+            }
             if (onRefresh != null) {
                 Spacer(Modifier.width(4.dp))
                 if (isScanning) {
@@ -245,6 +271,17 @@ fun MediaLibraryPosterWall(
                                     icon = Icons.Outlined.Search,
                                     label = tr("搜索作品", "Search library", "作品を検索", "작품 검색", "搜尋作品"),
                                     onClick = { compactSearchOpen = true },
+                                )
+                            },
+                        )
+                    }
+                    if (onManageSections != null) {
+                        add(
+                            BarItem(key = "libraryManageSections", priority = 2) {
+                                TooltipIconButton(
+                                    icon = Icons.Outlined.FolderCopy,
+                                    label = tr("管理文件夹", "Manage folders", "フォルダーを管理", "폴더 관리", "管理資料夾"),
+                                    onClick = onManageSections,
                                 )
                             },
                         )
@@ -298,17 +335,27 @@ fun MediaLibraryPosterWall(
                 )
             }
 
-            LibraryCategoryFilterBar(
-                selected = selectedCategory,
-                counts = categoryCounts,
-                onSelect = onSelectCategory,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (sections.isNotEmpty() || works.isNotEmpty()) {
+                LibraryCategoryFilterBar(
+                    selected = selectedCategory,
+                    counts = categoryCounts,
+                    onSelect = onSelectCategory,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             AnimatedVisibility(visible = isScanning) {
                 LibraryScanProgressStrip(
                     scanProgress = scanProgress,
                     onCancel = onCancelScan,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (!isScanning && scanFeedback != null) {
+                LibraryScanFeedbackBanner(
+                    feedback = scanFeedback,
+                    onDismiss = onDismissScanFeedback,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -319,6 +366,12 @@ fun MediaLibraryPosterWall(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             PikoLoadingIndicator()
                         }
+                    }
+                    sections.isEmpty() && works.isEmpty() && onAddSection != null -> {
+                        MediaLibraryNoSectionsEmptyState(
+                            onAddSection = onAddSection,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                     filteredWorks.isEmpty() -> {
                         val hasFilter = selectedCategory != LibraryCategory.ALL || searchQuery.isNotBlank()

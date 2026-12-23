@@ -599,6 +599,12 @@ internal fun SavingSettingsSection(
                     metaTubeUrl = metaTubeUrl,
                     onOpenMetaTube = { showMetaTubeDialog = true },
                     config = metadataSourcesConfig,
+                    onTestTmdb = { apiKey, baseUrl ->
+                        services.libraryCoordinator.testTmdbConnection(apiKey, baseUrl)
+                    },
+                    onTestBangumi = { token, baseUrl ->
+                        services.libraryCoordinator.testBangumiConnection(token, baseUrl)
+                    },
                     onConfigChange = { updated ->
                         scope.launch {
                             if (updated.tmdbApiKey != metadataSourcesConfig.tmdbApiKey) {

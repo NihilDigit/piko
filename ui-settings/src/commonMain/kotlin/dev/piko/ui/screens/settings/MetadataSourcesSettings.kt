@@ -1,21 +1,32 @@
 package dev.piko.ui.screens.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
 import dev.piko.ui.components.PikoTextField
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 媒体元数据来源的界面配置槽位：在保留现有 MetaTube 配置的基础上，
@@ -134,6 +145,8 @@ internal fun MetadataSourcesSettingsGroup(
     onOpenMetaTube: () -> Unit,
     config: MetadataSourcesUiConfig,
     onConfigChange: (MetadataSourcesUiConfig) -> Unit,
+    onTestTmdb: (suspend (apiKey: String, baseUrl: String) -> Result<String>)? = null,
+    onTestBangumi: (suspend (token: String, baseUrl: String) -> Result<String>)? = null,
 ) {
     var showTmdbDialog by remember { mutableStateOf(false) }
     var showBangumiDialog by remember { mutableStateOf(false) }
@@ -142,6 +155,7 @@ internal fun MetadataSourcesSettingsGroup(
         TmdbSettingsDialog(
             currentApiKey = config.tmdbApiKey,
             currentBaseUrl = config.tmdbBaseUrl,
+            onTestConnection = onTestTmdb,
             onSave = { apiKey, baseUrl ->
                 showTmdbDialog = false
                 onConfigChange(config.copy(tmdbApiKey = apiKey, tmdbBaseUrl = baseUrl))
@@ -153,6 +167,7 @@ internal fun MetadataSourcesSettingsGroup(
         BangumiSettingsDialog(
             currentToken = config.bangumiToken,
             currentBaseUrl = config.bangumiBaseUrl,
+            onTestConnection = onTestBangumi,
             onSave = { token, baseUrl ->
                 showBangumiDialog = false
                 onConfigChange(config.copy(bangumiToken = token, bangumiBaseUrl = baseUrl))
@@ -224,15 +239,31 @@ internal fun MetadataSourcesSettingsGroup(
     }
 }
 
+internal fun formatConnectionTestFailure(error: Throwable): String {
+    val detail = error.message?.trim()?.takeIf { it.isNotEmpty() } ?: error::class.simpleName.orEmpty()
+    return tr(
+        "连接失败：$detail",
+        "Connection failed: $detail",
+        "接続に失敗しました：$detail",
+        "연결 실패: $detail",
+        "連線失敗：$detail",
+    )
+}
+
 @Composable
 internal fun TmdbSettingsDialog(
     currentApiKey: String,
     currentBaseUrl: String,
     onSave: (apiKey: String, baseUrl: String) -> Unit,
     onDismiss: () -> Unit,
+    onTestConnection: (suspend (apiKey: String, baseUrl: String) -> Result<String>)? = null,
 ) {
     var apiKey by remember { mutableStateOf(currentApiKey) }
     var baseUrl by remember { mutableStateOf(currentBaseUrl) }
+    var testResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var testing by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val trimmedApiKey = apiKey.trim()
     val trimmedBaseUrl = baseUrl.trim()
     val urlInvalid = !isValidMetadataBaseUrl(trimmedBaseUrl)
 
@@ -246,13 +277,19 @@ internal fun TmdbSettingsDialog(
             "영화 및 TV 포스터, 회차, 줄거리를 가져올 TMDB API 키를 입력합니다. 비워 두면 사용하지 않습니다.",
             "填寫自備的 TMDB API 金鑰以取得影視作品海報、劇集與簡介；金鑰留空即不啟用。",
         ),
-        onSave = { onSave(apiKey.trim(), trimmedBaseUrl) },
+        onSave = {
+            testing?.cancel()
+            onSave(trimmedApiKey, trimmedBaseUrl)
+        },
         saveEnabled = !urlInvalid,
-        onDismiss = onDismiss,
+        onDismiss = {
+            testing?.cancel()
+            onDismiss()
+        },
     ) {
         PikoTextField(
             value = apiKey,
-            onValueChange = { apiKey = it },
+            onValueChange = { apiKey = it; testResult = null },
             label = tr("API 密钥", "API key", "API キー", "API 키", "API 金鑰"),
             supportingText = tr(
                 "支持 TMDB API Key 或 Bearer Read Access Token",
@@ -266,7 +303,7 @@ internal fun TmdbSettingsDialog(
         )
         PikoTextField(
             value = baseUrl,
-            onValueChange = { baseUrl = it },
+            onValueChange = { baseUrl = it; testResult = null },
             label = tr("自定义镜像地址（可选）", "Custom mirror URL (optional)", "カスタムミラー URL（任意）", "사용자 지정 미러 주소 (선택)", "自訂鏡像位址（選填）"),
             placeholder = "https://api.themoviedb.org/3",
             isError = urlInvalid,
@@ -279,6 +316,46 @@ internal fun TmdbSettingsDialog(
             ),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
+        if (onTestConnection != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        testing?.cancel()
+                        testResult = null
+                        testing = scope.launch {
+                            try {
+                                testResult = onTestConnection(trimmedApiKey, trimmedBaseUrl).fold(
+                                    onSuccess = { message -> message to false },
+                                    onFailure = { err -> formatConnectionTestFailure(err) to true },
+                                )
+                            } finally {
+                                testing = null
+                            }
+                        }
+                    },
+                    enabled = trimmedApiKey.isNotEmpty() && !urlInvalid && testing == null,
+                ) {
+                    Text(
+                        if (testing != null) {
+                            tr("正在测试", "Testing", "テスト中", "테스트 중", "正在測試")
+                        } else {
+                            tr("测试连接", "Test connection", "接続をテスト", "연결 테스트", "測試連線")
+                        },
+                    )
+                }
+                testResult?.let { (message, isError) ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -288,9 +365,14 @@ internal fun BangumiSettingsDialog(
     currentBaseUrl: String,
     onSave: (token: String, baseUrl: String) -> Unit,
     onDismiss: () -> Unit,
+    onTestConnection: (suspend (token: String, baseUrl: String) -> Result<String>)? = null,
 ) {
     var token by remember { mutableStateOf(currentToken) }
     var baseUrl by remember { mutableStateOf(currentBaseUrl) }
+    var testResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var testing by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val trimmedToken = token.trim()
     val trimmedBaseUrl = baseUrl.trim()
     val urlInvalid = !isValidMetadataBaseUrl(trimmedBaseUrl)
 
@@ -304,13 +386,19 @@ internal fun BangumiSettingsDialog(
             "애니메이션 제목, 회차 및 출연진 정보를 수집합니다. 공개 API는 토큰 없이 동작하며, 토큰을 입력하면 더 많은 항목에 접근할 수 있습니다.",
             "用於刮削動漫作品的中文標題、分集與演職資訊。公開介面無須權杖，填寫存取權杖可讀取更多條目。",
         ),
-        onSave = { onSave(token.trim(), trimmedBaseUrl) },
+        onSave = {
+            testing?.cancel()
+            onSave(trimmedToken, trimmedBaseUrl)
+        },
         saveEnabled = !urlInvalid,
-        onDismiss = onDismiss,
+        onDismiss = {
+            testing?.cancel()
+            onDismiss()
+        },
     ) {
         PikoTextField(
             value = token,
-            onValueChange = { token = it },
+            onValueChange = { token = it; testResult = null },
             label = tr("访问令牌（可选）", "Access token (optional)", "アクセストークン（任意）", "액세스 토큰 (선택)", "存取權杖（選填）"),
             supportingText = tr(
                 "留空时仅使用公开接口",
@@ -324,7 +412,7 @@ internal fun BangumiSettingsDialog(
         )
         PikoTextField(
             value = baseUrl,
-            onValueChange = { baseUrl = it },
+            onValueChange = { baseUrl = it; testResult = null },
             label = tr("自定义镜像地址（可选）", "Custom mirror URL (optional)", "カスタムミラー URL（任意）", "사용자 지정 미러 주소 (선택)", "自訂鏡像位址（選填）"),
             placeholder = "https://api.bgm.tv",
             isError = urlInvalid,
@@ -337,5 +425,45 @@ internal fun BangumiSettingsDialog(
             ),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
+        if (onTestConnection != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        testing?.cancel()
+                        testResult = null
+                        testing = scope.launch {
+                            try {
+                                testResult = onTestConnection(trimmedToken, trimmedBaseUrl).fold(
+                                    onSuccess = { message -> message to false },
+                                    onFailure = { err -> formatConnectionTestFailure(err) to true },
+                                )
+                            } finally {
+                                testing = null
+                            }
+                        }
+                    },
+                    enabled = !urlInvalid && testing == null,
+                ) {
+                    Text(
+                        if (testing != null) {
+                            tr("正在测试", "Testing", "テスト中", "테스트 중", "正在測試")
+                        } else {
+                            tr("测试连接", "Test connection", "接続をテスト", "연결 테스트", "測試連線")
+                        },
+                    )
+                }
+                testResult?.let { (message, isError) ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }
