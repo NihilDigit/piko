@@ -290,11 +290,12 @@ fun InstantSheetContent(
             if (fullWorkspace) {
                 val sources = batch?.rows?.map { row -> ImportSource(row.key, row.state, { batch.remove(row) }, !batch.isSaving) }
                     ?: listOf(ImportSource("single", state))
+                val hasSubdirectories = sources.any { it.state.hasSubdirectories }
+                val hasSingleWrapper = sources.any { it.state.singleWrapperDir != null }
                 ResolvedImportWorkspace(
                     sources = sources,
                     view = view,
                     onDownloaded = { showReceipt(QUEUED_RECEIPT) },
-                    onOpenLink = onOpenLink ?: state::updateInput,
                     managementShown = view.expanded,
                     onManagementChange = { view.expanded = it },
                     onShortcut = saveKeyHandler,
@@ -302,29 +303,17 @@ fun InstantSheetContent(
                         if (batch == null) ImportResolutionStatus(state, notice)
                         else ImportBatchStatus(batch, notice)
                     },
-                    saveBar = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SaveSettings(showReferenceCheckbox = true)
-                            if (batch != null) {
-                                SaveButton(
-                                    label = if (reference) tr("全部以引用保存", "Save all as references", "すべて参照として保存", "모두 참조로 저장", "全部以引用儲存") else tr("全部保存", "Save all", "すべて保存", "모두 저장", "全部儲存"),
-                                    enabled = batch.canSaveAll,
-                                    isSaving = batch.isSaving,
-                                    onClick = batch::saveAll,
-                                )
-                            } else if (action != null) {
-                                SaveBar(state = state, action = action, onSave = saveMagnet, showProblems = false, saveAsReference = reference, referenceToggle = null)
-                            }
-                        }
-                    },
-                    config = {
+                    saveOptions = {
                         if (batch == null) {
                             LinkInput(state)
                             SharePassCodeInput(state)
                         }
-                        if (sources.any { it.state.offersCanonicalNames }) {
-                            CanonicalNamesToggle(state.useCanonicalNames, enabled = state.canEdit, onChange = state::updateUseCanonicalNames)
-                        }
+                        TargetRow(
+                            target = state.target,
+                            notice = state.targetNotice,
+                            enabled = state.canEdit,
+                            onClick = { showTargetPicker = true },
+                        )
                         sources.filter { it.state.willCreateFolder }.forEach { source ->
                             val blank = source.state.folderNameToSave.isBlank()
                             FileNameField(
@@ -337,6 +326,38 @@ fun InstantSheetContent(
                                 supportingText = if (blank) tr("名称不能为空", "Name cannot be empty", "名前を入力してください", "이름을 입력해 주세요", "名稱不能為空") else null,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                        if (hasSubdirectories) {
+                            ImportStructureSelector(
+                                mode = state.structureMode,
+                                enabled = state.canEdit && batch?.isSaving != true,
+                                hasSingleWrapper = hasSingleWrapper,
+                                onModeChange = state::updateStructureMode,
+                            )
+                        }
+                        if (supportsReferenceSave) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .toggleable(reference, enabled = referenceEnabled, role = Role.Checkbox, onValueChange = updateReference),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(reference, null, Modifier.size(44.dp).clearAndSetSemantics {}, enabled = referenceEnabled)
+                                Text(stringResource(Res.string.text_save_as_references), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    },
+                    saveButton = {
+                        if (batch != null) {
+                            SaveButton(
+                                label = if (reference) tr("全部以引用保存", "Save all as references", "すべて参照として保存", "모두 참조로 저장", "全部以引用儲存") else tr("全部保存", "Save all", "すべて保存", "모두 저장", "全部儲存"),
+                                enabled = batch.canSaveAll,
+                                isSaving = batch.isSaving,
+                                onClick = batch::saveAll,
+                            )
+                        } else if (action != null) {
+                            SaveBar(state = state, action = action, onSave = saveMagnet, showProblems = false, saveAsReference = reference, referenceToggle = null)
                         }
                     },
                 )

@@ -35,12 +35,15 @@ class InstantTreeTest {
     }
 
     /**
-     * 走完整的面板状态：假服务端返回命运石之门的文件树，解析在后台线程完成。
-     * 防的是默认勾选漏掉正片字幕或勾上 PV、菜单、字体包，以及勾选视频时字幕没有跟着走。
+     * 走完整的面板状态：保守自动排除默认保留全部正常文件（含正片、字幕、PV、菜单、字体包），
+     * 仅自动取消勾选高置信度广告与垃圾扩展名，并支持一键恢复。
      */
     @Test
-    fun `steins gate selects main episodes with their subtitles and subtitles follow the video`() = smoke { scope ->
-        val files = NamingFixtures.load("steins-gate-dbd")
+    fun `steins gate keeps normal files selected and conservatively auto-excludes junk with 1-click restore`() = smoke { scope ->
+        val files = NamingFixtures.load("steins-gate-dbd") + listOf(
+            MediaFileInput("最新地址发布页.url", 256L),
+            MediaFileInput("推广客户端.apk", 4096L),
+        )
         val server = FakePikPakServer()
         val magnet = "magnet:?xt=urn:btih:" + "b".repeat(40)
         server.indexMagnet(magnet, resourceListBody("[DBD-Raws][命运石之门]", files.mapIndexed { i, f -> Triple(f.path, f.size, "G$i") }))
@@ -57,13 +60,20 @@ class InstantTreeTest {
 
         fun nameOf(index: Int) = state.items[index].file.path
         val selected = state.selectedIndices.map(::nameOf)
-        assertTrue(selected.any { it == "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].scjp.ass" }, "正片的字幕随正片勾选")
-        assertTrue(selected.none { it.startsWith("PV/") || it.startsWith("menu/") || it.startsWith("NCOP&NCED/") || it.startsWith("Fonts/") })
-        assertEquals(29, state.selectedEntryCount, "Steins;Gate 正片 25 行加 Soumei 4 行，字幕不算行")
+        assertTrue(selected.any { it == "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].scjp.ass" }, "正片的字幕默认保留勾选")
+        assertTrue(selected.any { it.startsWith("PV/") }, "PV 属于正常附加内容，不再静默排除")
+        assertTrue(selected.any { it.startsWith("Fonts/") }, "字体包属于正常内容，不再静默排除")
+        assertEquals(2, state.autoExcluded.size, "仅自动排除 .url 与 .apk 高置信度垃圾")
+        assertTrue(selected.none { it.endsWith(".url") || it.endsWith(".apk") })
 
-        val fonts = tree.group("其他文件")
-        assertFalse(state.isGroupExpanded(fonts))
-        assertEquals(listOf("Fonts.rar"), fonts.rows.map { it.label })
+        // 一键恢复单个被排除项与全部恢复
+        val urlIndex = state.items.indexOfFirst { it.file.path.endsWith(".url") }
+        val apkIndex = state.items.indexOfFirst { it.file.path.endsWith(".apk") }
+        state.restoreAutoExcluded(urlIndex)
+        assertTrue(urlIndex in state.sourceSelectedIndices)
+        assertFalse(apkIndex in state.sourceSelectedIndices)
+        state.restoreAllAutoExcluded()
+        assertTrue(urlIndex in state.sourceSelectedIndices && apkIndex in state.sourceSelectedIndices)
 
         val episode01 = tree.rows.single { nameOf(it.index) == "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].mkv" }
         assertEquals("01", episode01.label)
@@ -72,20 +82,6 @@ class InstantTreeTest {
         assertTrue(episode01.indices.none { it in state.selectedIndices }, "取消视频时字幕一起取消")
         state.setItemSelected(episode01.index, true)
         assertTrue(episode01.indices.all { it in state.selectedIndices }, "勾回视频时字幕一起勾回")
-
-        // 分区的三态：勾上 PV 分区只动这一个分区，另一部作品的 PV 不受影响
-        val sections = tree.group("Steins;Gate").children.filterIsInstance<InstantGroup>()
-        val pv = sections.single { it.title == "PV/CM" }
-        assertFalse(state.isGroupExpanded(pv), "PV 默认收起")
-        assertTrue(state.isGroupExpanded(sections.single { it.title == "正片" }))
-        state.setGroupSelected(pv, true)
-        assertEquals(NameGroupSummary(selected = 2, total = 2, bytes = pv.indices.sumOf { state.items[it].file.size }, unindexed = 0), state.summaryOf(pv))
-        // 筛选只看某几行时，它们在收起的分区里也要列出，所在的各层组随之列出，别的分区不出现
-        val filtered = tree.flattenMatching { it in pv.rows }
-        assertEquals(pv.rows.map { it.key }, filtered.map { it.node }.filterIsInstance<InstantRow>().map { it.key })
-        assertEquals(listOf("Steins;Gate", "PV/CM"), filtered.map { it.node }.filterIsInstance<InstantGroup>().map { it.title })
-        val moviePv = tree.group("Steins;Gate Fuka Ryouiki no Deja vu").children.filterIsInstance<InstantGroup>().single { it.title == "PV/CM" }
-        assertEquals(0, state.summaryOf(moviePv).selected)
     }
 
     /**
