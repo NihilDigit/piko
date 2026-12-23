@@ -141,6 +141,10 @@ val SyncedSettings: List<SyncedSetting> = listOf(
     bool("galleryShowImages", { it.galleryShowImagesFlow }) { setGalleryShowImages(it) },
     bool("skipFeedExitConfirm", { it.skipFeedExitConfirmFlow }) { setSkipFeedExitConfirm(it) },
     bool("resumePlaybackEnabled", { it.resumePlaybackEnabledFlow }) { setResumePlaybackEnabled(it) },
+    SyncedSetting("tmdbMirrorUrl", { it.tmdbMirrorUrlFlow }, { prefs, value -> prefs.setTmdbMirrorUrl(value) }),
+    SyncedSetting("bangumiMirrorUrl", { it.bangumiMirrorUrlFlow }, { prefs, value -> prefs.setBangumiMirrorUrl(value) }),
+    bool("nfoMetadataEnabled", { it.nfoMetadataEnabledFlow }) { setNfoMetadataEnabled(it) },
+    bool("mediaLibraryShowCarousel", { it.mediaLibraryShowCarouselFlow }) { setMediaLibraryShowCarousel(it) },
 )
 
 /**

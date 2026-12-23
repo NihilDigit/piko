@@ -351,6 +351,8 @@ class LibraryCoordinator(
     private val clockMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val metadataHttpClient: (() -> HttpClient)? = null,
 ) {
+    /** Per-account metadata and section store shared with [dev.piko.shared.sync.MediaLibrarySync]. */
+    val libraryStore: LibraryStore get() = store
     private constructor(
         fileSource: LibraryFileSource,
         store: LibraryStore,

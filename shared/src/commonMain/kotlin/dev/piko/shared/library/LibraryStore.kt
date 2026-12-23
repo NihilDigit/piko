@@ -5,6 +5,7 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.runSuspendCatching
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
+import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,13 +28,38 @@ import kotlinx.serialization.json.Json
 data class LibrarySnapshot(
     val version: Int = CURRENT_VERSION,
     val sections: List<LibrarySection> = emptyList(),
+    val sectionUpdatedAt: Map<String, Long> = emptyMap(),
+    val sectionTombstones: Map<String, Long> = emptyMap(),
     val metadataByKey: Map<String, WorkMetadata> = emptyMap(),
     val unitsByWorkKey: Map<String, List<WorkUnit>> = emptyMap(),
     val bindings: List<WorkBinding> = emptyList(),
     val aliases: List<WorkKeyAlias> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = sections.isEmpty() && metadataByKey.isEmpty() && unitsByWorkKey.isEmpty() && bindings.isEmpty() && aliases.isEmpty()
+        get() = sections.isEmpty() && sectionTombstones.isEmpty() && metadataByKey.isEmpty() && unitsByWorkKey.isEmpty() && bindings.isEmpty() && aliases.isEmpty()
+
+    companion object {
+        const val CURRENT_VERSION = 1
+    }
+}
+
+/**
+ * Compact cross-device sync payload for user-owned Media Library state:
+ * configured [LibrarySection]s (with per-section LWW timestamps and deletion tombstones)
+ * plus explicit [BindingSource.MANUAL] overrides and their referenced [WorkMetadata].
+ */
+@Serializable
+data class MediaLibrarySyncPayload(
+    val version: Int = CURRENT_VERSION,
+    val sections: List<LibrarySection> = emptyList(),
+    val sectionUpdatedAt: Map<String, Long> = emptyMap(),
+    val sectionTombstones: Map<String, Long> = emptyMap(),
+    val manualBindings: List<WorkBinding> = emptyList(),
+    val manualMetadata: Map<String, WorkMetadata> = emptyMap(),
+    val aliases: List<WorkKeyAlias> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = sections.isEmpty() && sectionTombstones.isEmpty() && manualBindings.isEmpty() && manualMetadata.isEmpty() && aliases.isEmpty()
 
     companion object {
         const val CURRENT_VERSION = 1
@@ -168,7 +194,12 @@ class LibraryStore(
                 normalizedSections + section
             }
             if (updatedSections != current.sections) {
-                _state.value = current.copy(sections = updatedSections)
+                val stamp = Clock.System.now().toEpochMilliseconds()
+                _state.value = current.copy(
+                    sections = updatedSections,
+                    sectionUpdatedAt = current.sectionUpdatedAt + (section.id to stamp),
+                    sectionTombstones = current.sectionTombstones - section.id,
+                )
                 dirty = true
                 scheduleSaveLocked()
             }
@@ -212,7 +243,12 @@ class LibraryStore(
                 normalizedSections + section
             }
             if (updatedSections != current.sections) {
-                _state.value = current.copy(sections = updatedSections)
+                val stamp = Clock.System.now().toEpochMilliseconds()
+                _state.value = current.copy(
+                    sections = updatedSections,
+                    sectionUpdatedAt = current.sectionUpdatedAt + (section.id to stamp),
+                    sectionTombstones = current.sectionTombstones - section.id,
+                )
                 dirty = true
                 scheduleSaveLocked()
             }
@@ -256,7 +292,12 @@ class LibraryStore(
             }
             val result = updatedTarget ?: return@withLock null
             if (updatedSections != current.sections) {
-                _state.value = current.copy(sections = updatedSections)
+                val stamp = Clock.System.now().toEpochMilliseconds()
+                _state.value = current.copy(
+                    sections = updatedSections,
+                    sectionUpdatedAt = current.sectionUpdatedAt + (result.id to stamp),
+                    sectionTombstones = current.sectionTombstones - result.id,
+                )
                 dirty = true
                 scheduleSaveLocked()
             }
@@ -273,7 +314,12 @@ class LibraryStore(
             val current = _state.value
             val updatedSections = current.sections.filterNot { it.id == normalizedId }
             if (updatedSections.size == current.sections.size) return@withLock false
-            _state.value = current.copy(sections = updatedSections)
+            val stamp = Clock.System.now().toEpochMilliseconds()
+            _state.value = current.copy(
+                sections = updatedSections,
+                sectionUpdatedAt = current.sectionUpdatedAt - normalizedId,
+                sectionTombstones = current.sectionTombstones + (normalizedId to stamp),
+            )
             dirty = true
             scheduleSaveLocked()
             true
@@ -298,10 +344,113 @@ class LibraryStore(
                 }
             }
             if (!changed) return@withLock false
-            _state.value = current.copy(sections = updatedSections)
+            val stamp = Clock.System.now().toEpochMilliseconds()
+            _state.value = current.copy(
+                sections = updatedSections,
+                sectionUpdatedAt = current.sectionUpdatedAt + (normalizedId to stamp),
+                sectionTombstones = current.sectionTombstones - normalizedId,
+            )
             dirty = true
             scheduleSaveLocked()
             true
+        }
+    }
+
+    /** Exports the user-owned syncable slice (sections + tombstones + manual bindings/metadata). */
+    fun exportSyncPayload(snapshot: LibrarySnapshot = _state.value): MediaLibrarySyncPayload =
+        buildSyncPayload(snapshot)
+
+    /**
+     * Merges a remote [MediaLibrarySyncPayload] into the active account's snapshot using per-section LWW
+     * timestamps/tombstones and [WorkBindingMerger] for [BindingSource.MANUAL] bindings.
+     * Returns the merged [MediaLibrarySyncPayload] ready for remote push, or `null` if the active account switched.
+     */
+    suspend fun mergeRemoteSync(
+        remote: MediaLibrarySyncPayload,
+        expectedAccount: String,
+    ): MediaLibrarySyncPayload? {
+        val normalizedAccount = expectedAccount.trim()
+        if (normalizedAccount.isEmpty()) return null
+        switchAccount(normalizedAccount)
+        ensureLoaded(normalizedAccount)
+        return lock.withLock {
+            if (activeAccount != normalizedAccount) return@withLock null
+            val current = _state.value
+            val localSectionsById = current.sections.associate { it.normalized().let { n -> n.id to n } }
+            val remoteSectionsById = remote.sections.associate { it.normalized().let { n -> n.id to n } }
+            val allSectionIds = LinkedHashSet<String>().apply {
+                addAll(localSectionsById.keys)
+                addAll(remoteSectionsById.keys)
+                addAll(current.sectionTombstones.keys)
+                addAll(remote.sectionTombstones.keys)
+            }
+            val mergedSections = mutableListOf<LibrarySection>()
+            val mergedSectionUpdatedAt = LinkedHashMap<String, Long>()
+            val mergedSectionTombstones = LinkedHashMap<String, Long>()
+            for (secId in allSectionIds) {
+                val localSec = localSectionsById[secId]
+                val remoteSec = remoteSectionsById[secId]
+                val localLiveTs = if (localSec != null) current.sectionUpdatedAt[secId] ?: 1L else 0L
+                val remoteLiveTs = if (remoteSec != null) remote.sectionUpdatedAt[secId] ?: 1L else 0L
+                val localTombTs = current.sectionTombstones[secId] ?: 0L
+                val remoteTombTs = remote.sectionTombstones[secId] ?: 0L
+                val bestLiveTs = maxOf(localLiveTs, remoteLiveTs)
+                val bestTombTs = maxOf(localTombTs, remoteTombTs)
+                if (bestTombTs >= bestLiveTs && bestTombTs > 0L) {
+                    mergedSectionTombstones[secId] = bestTombTs
+                } else if (bestLiveTs > 0L) {
+                    val winner = if (remoteSec != null && (localSec == null || remoteLiveTs >= localLiveTs)) {
+                        remoteSec
+                    } else {
+                        localSec!!
+                    }
+                    mergedSections += winner
+                    mergedSectionUpdatedAt[secId] = bestLiveTs
+                }
+            }
+
+            val mergedAliases = mergeAliases(current.aliases, remote.aliases)
+            val resolver = WorkKeyAliasResolver(mergedAliases)
+            val incomingManual = remote.manualBindings
+                .filter { it.source == BindingSource.MANUAL }
+                .map { b ->
+                    val rk = resolver.resolve(b.workKey)
+                    if (rk == b.workKey) b else b.copy(workKey = rk)
+                }
+            val mergedBindings = if (incomingManual.isEmpty()) {
+                current.bindings
+            } else {
+                WorkBindingMerger.merge(
+                    existing = current.bindings,
+                    incoming = incomingManual,
+                )
+            }
+            val mergedMetadata = LinkedHashMap(current.metadataByKey)
+            for ((rawKey, meta) in remote.manualMetadata) {
+                val key = resolver.resolve(rawKey.ifBlank { meta.canonicalKey })
+                val normalizedMeta = if (meta.canonicalKey == key) meta else meta.copy(canonicalKey = key)
+                val prev = mergedMetadata[key]
+                mergedMetadata[key] = if (prev == null) {
+                    normalizedMeta
+                } else {
+                    mergeWorkMetadata(prev, normalizedMeta, preferIncoming = normalizedMeta.updatedAt >= prev.updatedAt)
+                }
+            }
+
+            val next = current.copy(
+                sections = mergedSections,
+                sectionUpdatedAt = mergedSectionUpdatedAt,
+                sectionTombstones = mergedSectionTombstones,
+                metadataByKey = mergedMetadata,
+                bindings = mergedBindings,
+                aliases = mergedAliases,
+            )
+            if (next != current) {
+                _state.value = next
+                dirty = true
+                scheduleSaveLocked()
+            }
+            buildSyncPayload(next)
         }
     }
 
@@ -588,6 +737,23 @@ class LibraryStore(
                     }
                 }
             }
+        }
+
+        private fun buildSyncPayload(snapshot: LibrarySnapshot): MediaLibrarySyncPayload {
+            val normalizedSections = snapshot.sections.map { it.normalized() }
+            val manualBindings = snapshot.bindings.filter { it.source == BindingSource.MANUAL }
+            val manualKeys = manualBindings.mapTo(HashSet()) { it.workKey }
+            val manualMetadata = snapshot.metadataByKey.filterKeys { it in manualKeys }
+            val relevantAliases = snapshot.aliases.filter { it.canonicalKey in manualKeys }
+            return MediaLibrarySyncPayload(
+                version = MediaLibrarySyncPayload.CURRENT_VERSION,
+                sections = normalizedSections,
+                sectionUpdatedAt = snapshot.sectionUpdatedAt.filterKeys { id -> normalizedSections.any { it.id == id } },
+                sectionTombstones = snapshot.sectionTombstones,
+                manualBindings = manualBindings,
+                manualMetadata = manualMetadata,
+                aliases = relevantAliases,
+            )
         }
 
         private fun allocateUniqueSectionId(existingIds: Set<String>, firstFolderId: String): String {

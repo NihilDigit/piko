@@ -234,6 +234,13 @@ class PikoServices(
         .also { it.start() }
     val pinnedTabSync = PinnedTabSync(clientManager, driveRepository, driveWorkspace.pinnedTabs, backgroundScope, preferences.settingsSyncFlow)
         .also { it.start() }
+    val mediaLibrarySync = dev.piko.shared.sync.MediaLibrarySync(
+        clientManager,
+        driveRepository,
+        libraryCoordinator.libraryStore,
+        backgroundScope,
+        preferences.settingsSyncFlow,
+    ).also { it.start() }
     val subtitleCalibrations = dev.piko.shared.data.SubtitleCalibrationProfileStore(cacheStore, backgroundScope)
         .also { it.switchAccount(clientManager.currentClient.value?.account) }
     val subtitleCalibrationSync = dev.piko.shared.sync.SubtitleCalibrationSync(
@@ -254,6 +261,7 @@ class PikoServices(
         kotlinx.coroutines.coroutineScope {
             launch { settingsSync.syncNow() }
             launch { pinnedTabSync.syncNow() }
+            launch { mediaLibrarySync.syncNow() }
             launch { subtitleCalibrationSync.syncNow() }
             launch { vaultTreeSync.syncNow() }
             launch { vaultStarSync.syncNow() }
@@ -285,6 +293,7 @@ class PikoServices(
             if (clientManager.currentClient.value != null && preferences.settingsSyncFlow.first()) {
                 io.github.nihildigit.pikpak.withApiPriority(io.github.nihildigit.pikpak.ApiRequestPriority.BACKGROUND) {
                     pinnedTabSync.syncNow()
+                    mediaLibrarySync.syncNow()
                     subtitleCalibrationSync.syncNow()
                     vaultOpsSync.syncIfEnabled()
                     settingsSync.syncNow()

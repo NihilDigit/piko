@@ -95,7 +95,7 @@ class MetaTubeSync(
 
     private val lock = Mutex()
     private var cachedKey: CachedKey? = null
-    private var lastSyncedPair: Pair<String, Pair<String, String>>? = null
+    private var lastSyncedSecrets: Pair<String, LocalSecrets>? = null
 
     @OptIn(FlowPreview::class)
     fun start() {
@@ -109,9 +109,13 @@ class MetaTubeSync(
                     combine(
                         preferences.metaTubeUrlFlowFor(account),
                         preferences.metaTubeTokenFlowFor(account),
-                    ) { url, token -> url to token }
-                        .distinctUntilChanged().debounce(PUSH_DELAY_MS).collect { pair ->
-                            if (lastSyncedPair != (account to pair)) syncNow()
+                        preferences.tmdbApiKeyFlow,
+                        preferences.bangumiTokenFlow,
+                    ) { url, token, tmdbApiKey, bangumiToken ->
+                        LocalSecrets(url, token, tmdbApiKey, bangumiToken)
+                    }
+                        .distinctUntilChanged().debounce(PUSH_DELAY_MS).collect { secrets ->
+                            if (lastSyncedSecrets != (account to secrets)) syncNow()
                         }
                 }
         }
@@ -208,13 +212,17 @@ class MetaTubeSync(
             requireCurrent(expectedAccount)
             val localToken = preferences.metaTubeTokenFlowFor(expectedAccount).first()
             requireCurrent(expectedAccount)
+            val localTmdbApiKey = preferences.tmdbApiKeyFlow.first()
+            requireCurrent(expectedAccount)
+            val localBangumiToken = preferences.bangumiTokenFlow.first()
+            requireCurrent(expectedAccount)
             val known = cacheStore?.read(stateKey(expectedAccount))?.let { raw ->
                 runCatching { json.decodeFromString(LocalState.serializer(), raw) }.getOrNull()
             }
             requireCurrent(expectedAccount)
             val remoteText = remote.read(expectedAccount)
             requireCurrent(expectedAccount)
-            if (remoteText == null && localUrl.isEmpty() && localToken.isEmpty() && known == null) {
+            if (remoteText == null && localUrl.isEmpty() && localToken.isEmpty() && localTmdbApiKey.isEmpty() && localBangumiToken.isEmpty() && known == null) {
                 _status.value = EncryptedSyncStatus.Unlocked
                 return@withLock EncryptedSyncApplyOutcome.UNLOCKED
             }
@@ -247,6 +255,8 @@ class MetaTubeSync(
             }
             val urlDigest = digest(localUrl)
             val tokenDigest = digest(localToken)
+            val tmdbDigest = digest(localTmdbApiKey)
+            val bgmDigest = digest(localBangumiToken)
             fun entry(value: String, sha256: String, last: FieldDigest?): Entry = Entry(
                 value,
                 when {
@@ -257,26 +267,40 @@ class MetaTubeSync(
             )
             fun merge(a: Entry, b: Entry?): Entry = if (b != null && b.updatedAt >= a.updatedAt) b else a
             val merged = Payload(
-                merge(entry(localUrl, urlDigest, known?.url), remotePayload?.url),
-                merge(entry(localToken, tokenDigest, known?.token), remotePayload?.token),
+                url = merge(entry(localUrl, urlDigest, known?.url), remotePayload?.url),
+                token = merge(entry(localToken, tokenDigest, known?.token), remotePayload?.token),
+                tmdbApiKey = merge(entry(localTmdbApiKey, tmdbDigest, known?.tmdbApiKey), remotePayload?.tmdbApiKey),
+                bangumiToken = merge(entry(localBangumiToken, bgmDigest, known?.bangumiToken), remotePayload?.bangumiToken),
             )
             requireCurrent(expectedAccount)
             if (merged.url.value != localUrl) preferences.setMetaTubeUrlFor(expectedAccount, merged.url.value)
             requireCurrent(expectedAccount)
             if (merged.token.value != localToken) preferences.setMetaTubeTokenFor(expectedAccount, merged.token.value)
             requireCurrent(expectedAccount)
-            lastSyncedPair = expectedAccount to (merged.url.value to merged.token.value)
+            if (merged.tmdbApiKey.value != localTmdbApiKey) preferences.setTmdbApiKey(merged.tmdbApiKey.value)
+            requireCurrent(expectedAccount)
+            if (merged.bangumiToken.value != localBangumiToken) preferences.setBangumiToken(merged.bangumiToken.value)
+            requireCurrent(expectedAccount)
+            lastSyncedSecrets = expectedAccount to LocalSecrets(
+                merged.url.value,
+                merged.token.value,
+                merged.tmdbApiKey.value,
+                merged.bangumiToken.value,
+            )
             val state = LocalState(
-                FieldDigest(digest(merged.url.value), merged.url.updatedAt),
-                FieldDigest(digest(merged.token.value), merged.token.updatedAt),
+                url = FieldDigest(digest(merged.url.value), merged.url.updatedAt),
+                token = FieldDigest(digest(merged.token.value), merged.token.updatedAt),
+                tmdbApiKey = FieldDigest(digest(merged.tmdbApiKey.value), merged.tmdbApiKey.updatedAt),
+                bangumiToken = FieldDigest(digest(merged.bangumiToken.value), merged.bangumiToken.updatedAt),
             )
             requireCurrent(expectedAccount)
             cacheStore?.write(stateKey(expectedAccount), json.encodeToString(LocalState.serializer(), state))
             val hasRemoteFile = direct !is RemotePayloadResult.Absent
             val versionNeedsUpgrade = direct is RemotePayloadResult.Opened && direct.envelope.version < VERSION_PASSPHRASE
+            val hasAnyValue = merged.hasAnyNonEmpty()
             val mustPush = rotatedFromPrevious || versionNeedsUpgrade ||
-                (merged != remotePayload && (hasRemoteFile || merged.url.value.isNotEmpty() || merged.token.value.isNotEmpty()))
-            if (mustPush && (hasRemoteFile || merged.url.value.isNotEmpty() || merged.token.value.isNotEmpty())) {
+                (merged != remotePayload && (hasRemoteFile || hasAnyValue))
+            if (mustPush && (hasRemoteFile || hasAnyValue)) {
                 val writeStamp = maxOf(stamp, remote.latestStamp(expectedAccount) + 1L)
                 requireCurrent(expectedAccount)
                 val salt = if (!rotatedFromPrevious && !versionNeedsUpgrade && direct is RemotePayloadResult.Opened) {
@@ -334,17 +358,25 @@ class MetaTubeSync(
             requireCurrent(account)
             val localToken = preferences.metaTubeTokenFlowFor(account).first()
             requireCurrent(account)
+            val localTmdbApiKey = preferences.tmdbApiKeyFlow.first()
+            requireCurrent(account)
+            val localBangumiToken = preferences.bangumiTokenFlow.first()
+            requireCurrent(account)
             val payload = Payload(
                 url = Entry(localUrl, if (localUrl.isEmpty()) 0L else writeStamp),
                 token = Entry(localToken, if (localToken.isEmpty()) 0L else writeStamp),
+                tmdbApiKey = Entry(localTmdbApiKey, if (localTmdbApiKey.isEmpty()) 0L else writeStamp),
+                bangumiToken = Entry(localBangumiToken, if (localBangumiToken.isEmpty()) 0L else writeStamp),
             )
             val state = LocalState(
-                FieldDigest(digest(localUrl), payload.url.updatedAt),
-                FieldDigest(digest(localToken), payload.token.updatedAt),
+                url = FieldDigest(digest(localUrl), payload.url.updatedAt),
+                token = FieldDigest(digest(localToken), payload.token.updatedAt),
+                tmdbApiKey = FieldDigest(digest(localTmdbApiKey), payload.tmdbApiKey.updatedAt),
+                bangumiToken = FieldDigest(digest(localBangumiToken), payload.bangumiToken.updatedAt),
             )
             cacheStore?.write(stateKey(account), json.encodeToString(LocalState.serializer(), state))
-            lastSyncedPair = account to (localUrl to localToken)
-            if (remoteText != null || localUrl.isNotEmpty() || localToken.isNotEmpty()) {
+            lastSyncedSecrets = account to LocalSecrets(localUrl, localToken, localTmdbApiKey, localBangumiToken)
+            if (remoteText != null || payload.hasAnyNonEmpty()) {
                 val salt = cipher.newSalt()
                 val key = keyFor(keyInfo.secret, salt, ITERATIONS)
                 val sealed = cipher.seal(key, json.encodeToString(Payload.serializer(), payload).encodeToByteArray())
@@ -399,6 +431,10 @@ class MetaTubeSync(
         requireCurrent(account)
         val localToken = preferences.metaTubeTokenFlowFor(account).first()
         requireCurrent(account)
+        val localTmdbApiKey = preferences.tmdbApiKeyFlow.first()
+        requireCurrent(account)
+        val localBangumiToken = preferences.bangumiTokenFlow.first()
+        requireCurrent(account)
         val known = cacheStore?.read(stateKey(account))?.let { raw ->
             runCatching { json.decodeFromString(LocalState.serializer(), raw) }
                 .onFailure { PikoLog.w(TAG, "Failed to parse local MetaTube sync ledger (${it::class.simpleName}); treating as unsynced") }
@@ -407,7 +443,7 @@ class MetaTubeSync(
         requireCurrent(account)
         val remoteText = remote.read(account)
         requireCurrent(account)
-        if (remoteText == null && localUrl.isEmpty() && localToken.isEmpty() && known == null) {
+        if (remoteText == null && localUrl.isEmpty() && localToken.isEmpty() && localTmdbApiKey.isEmpty() && localBangumiToken.isEmpty() && known == null) {
             _status.value = EncryptedSyncStatus.Unlocked
             return
         }
@@ -441,6 +477,8 @@ class MetaTubeSync(
         val versionChanged = remoteResult is RemotePayloadResult.Opened && remoteResult.envelope.version != outVersion
         val urlDigest = digest(localUrl)
         val tokenDigest = digest(localToken)
+        val tmdbDigest = digest(localTmdbApiKey)
+        val bgmDigest = digest(localBangumiToken)
 
         // 首次参与同步（last == null）时的时间戳优先级约定：
         // - 空值取 0L（最低优先级，不覆盖任何有效配置）；
@@ -456,8 +494,10 @@ class MetaTubeSync(
         )
         fun merge(a: Entry, b: Entry?): Entry = if (b != null && b.updatedAt >= a.updatedAt) b else a
         val merged = Payload(
-            merge(entry(localUrl, urlDigest, known?.url), remotePayload?.url),
-            merge(entry(localToken, tokenDigest, known?.token), remotePayload?.token),
+            url = merge(entry(localUrl, urlDigest, known?.url), remotePayload?.url),
+            token = merge(entry(localToken, tokenDigest, known?.token), remotePayload?.token),
+            tmdbApiKey = merge(entry(localTmdbApiKey, tmdbDigest, known?.tmdbApiKey), remotePayload?.tmdbApiKey),
+            bangumiToken = merge(entry(localBangumiToken, bgmDigest, known?.bangumiToken), remotePayload?.bangumiToken),
         )
         requireCurrent(account)
         val urlUpdated = merged.url.value != localUrl
@@ -466,15 +506,28 @@ class MetaTubeSync(
         val tokenUpdated = merged.token.value != localToken
         if (tokenUpdated) preferences.setMetaTubeTokenFor(account, merged.token.value)
         requireCurrent(account)
-        lastSyncedPair = account to (merged.url.value to merged.token.value)
+        val tmdbUpdated = merged.tmdbApiKey.value != localTmdbApiKey
+        if (tmdbUpdated) preferences.setTmdbApiKey(merged.tmdbApiKey.value)
+        requireCurrent(account)
+        val bgmUpdated = merged.bangumiToken.value != localBangumiToken
+        if (bgmUpdated) preferences.setBangumiToken(merged.bangumiToken.value)
+        requireCurrent(account)
+        lastSyncedSecrets = account to LocalSecrets(
+            merged.url.value,
+            merged.token.value,
+            merged.tmdbApiKey.value,
+            merged.bangumiToken.value,
+        )
         val state = LocalState(
-            FieldDigest(digest(merged.url.value), merged.url.updatedAt),
-            FieldDigest(digest(merged.token.value), merged.token.updatedAt),
+            url = FieldDigest(digest(merged.url.value), merged.url.updatedAt),
+            token = FieldDigest(digest(merged.token.value), merged.token.updatedAt),
+            tmdbApiKey = FieldDigest(digest(merged.tmdbApiKey.value), merged.tmdbApiKey.updatedAt),
+            bangumiToken = FieldDigest(digest(merged.bangumiToken.value), merged.bangumiToken.updatedAt),
         )
         requireCurrent(account)
         cacheStore?.write(stateKey(account), json.encodeToString(LocalState.serializer(), state))
         val pushed = (merged != remotePayload || versionChanged) &&
-            (hasRemoteFile || merged.url.value.isNotEmpty() || merged.token.value.isNotEmpty())
+            (hasRemoteFile || merged.hasAnyNonEmpty())
         if (pushed) {
             val salt = (remoteResult as? RemotePayloadResult.Opened)?.takeUnless { versionChanged }?.salt ?: cipher.newSalt()
             val key = keyFor(keyInfo.secret, salt, ITERATIONS)
@@ -486,8 +539,8 @@ class MetaTubeSync(
         _status.value = EncryptedSyncStatus.Unlocked
         PikoLog.d(
             TAG,
-            "MetaTube config synced: remote=${if (remoteResult is RemotePayloadResult.Absent) "none" else "ok"}, " +
-                "urlUpdated=$urlUpdated, tokenUpdated=$tokenUpdated, pushed=$pushed, version=$outVersion, elapsed=${now() - stamp} ms",
+            "Metadata secrets synced: remote=${if (remoteResult is RemotePayloadResult.Absent) "none" else "ok"}, " +
+                "urlUpdated=$urlUpdated, tokenUpdated=$tokenUpdated, tmdbUpdated=$tmdbUpdated, bgmUpdated=$bgmUpdated, pushed=$pushed, version=$outVersion, elapsed=${now() - stamp} ms",
         )
     }
 
@@ -535,11 +588,25 @@ class MetaTubeSync(
 
     private fun stateKey(account: String) = "metatube-sync-${account.replace(UNSAFE_KEY_CHARS, "_")}.json"
     private class CachedKey(val secret: String, val salt: ByteArray, val iterations: Int, val key: ByteArray)
+    private data class LocalSecrets(val url: String, val token: String, val tmdbApiKey: String, val bangumiToken: String)
     @Serializable private data class Envelope(val version: Int, val iterations: Int, val salt: String, val data: String)
     @Serializable private data class Entry(val value: String, val updatedAt: Long)
-    @Serializable private data class Payload(val url: Entry = Entry("", 0L), val token: Entry = Entry("", 0L))
+    @Serializable private data class Payload(
+        val url: Entry = Entry("", 0L),
+        val token: Entry = Entry("", 0L),
+        val tmdbApiKey: Entry = Entry("", 0L),
+        val bangumiToken: Entry = Entry("", 0L),
+    ) {
+        fun hasAnyNonEmpty(): Boolean =
+            url.value.isNotEmpty() || token.value.isNotEmpty() || tmdbApiKey.value.isNotEmpty() || bangumiToken.value.isNotEmpty()
+    }
     @Serializable private data class FieldDigest(val sha256: String, val updatedAt: Long)
-    @Serializable private data class LocalState(val url: FieldDigest? = null, val token: FieldDigest? = null)
+    @Serializable private data class LocalState(
+        val url: FieldDigest? = null,
+        val token: FieldDigest? = null,
+        val tmdbApiKey: FieldDigest? = null,
+        val bangumiToken: FieldDigest? = null,
+    )
 
     private companion object {
         const val FILE_PREFIX = "metatube-"
