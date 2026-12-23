@@ -70,7 +70,7 @@ object OnlineSubtitleValidator {
             controlCount.toDouble() / nonWhitespaceCount > 0.03
         ) {
             return OnlineSubtitleDownloadResult.RejectedBadSubtitle(
-                tr("检测到字幕正文乱码，请换下一条", "Garbled subtitle text detected; please try another one", "文字化けした字幕が検出されました。別の候補をお試しください", "깨진 자막이 감지되었습니다. 다른 항목을 선택해 주세요", "偵測到字幕正文亂碼，請換下一條"),
+                tr("检测到字幕正文乱码，请尝试下一条", "Garbled subtitle text detected; please try another one", "文字化けした字幕が検出されました。別の候補をお試しください", "깨진 자막이 감지되었습니다. 다른 항목을 선택해 주세요", "偵測到字幕正文亂碼，請換下一條"),
             )
         }
 
@@ -94,7 +94,7 @@ object OnlineSubtitleValidator {
             (dialogueNonWhitespace > 0 && meaningfulLetters.toDouble() / dialogueNonWhitespace < MIN_VALID_LETTER_RATIO)
         ) {
             return OnlineSubtitleDownloadResult.RejectedBadSubtitle(
-                tr("字幕正文有效字符过少或乱码，请换下一条", "Subtitle contains too few valid characters; please try another one", "有効な文字が少なすぎるか文字化けしています", "유효한 문자가 너무 적거나 깨져 있습니다", "字幕正文有效字元過少或亂碼，請換下一條"),
+                tr("字幕正文有效字符过少或存在乱码，请尝试下一条", "Subtitle contains too few valid characters; please try another one", "有効な文字が少なすぎるか文字化けしています", "유효한 문자가 너무 적거나 깨져 있습니다", "字幕正文有效字元過少或亂碼，請換下一條"),
             )
         }
 

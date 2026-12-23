@@ -256,8 +256,8 @@
     <string name="text_logs_cleared">已清除日志</string>
     <string name="text_this_workspace_has_ended">当前工作区已结束</string>
     <string name="text_choose_a_destination_folder_in_the_drive">请选择网盘中的目标文件夹</string>
-    <string name="text_this_browsing_session_ended_open_it_again">当前浏览上下文已结束，请重新打开</string>
-    <string name="text_this_browsing_session_has_ended">当前浏览上下文已结束</string>
+    <string name="text_this_browsing_session_ended_open_it_again">当前浏览会话已结束，请重新打开</string>
+    <string name="text_this_browsing_session_has_ended">当前浏览会话已结束</string>
     <string name="text_this_action_requires_files_stored_in_the_drive">此操作只适用于网盘中的真实文件</string>
     <string name="text_select_files_first">请先选择文件</string>
     <string name="text_cannot_move_a_folder_into_itself_or_its_subfolders">不能将文件夹放入自身或其子目录</string>
@@ -268,11 +268,11 @@
     <string name="text_the_archive_manifest_is_being_reverted_try_again_when_finished">相关归档清单正在撤销，完成后再试</string>
     <string name="text_related_folders_are_being_archived_or_restored_try_again_when_finished">相关文件夹正在归档或恢复，完成后再试</string>
     <string name="text_undo_record_is_unavailable_or_already_being_reverted">撤销记录已不可用，或正在撤销</string>
-    <string name="text_account_changed_operation_not_submitted">账号已改变，尚未提交操作</string>
-    <string name="text_account_changed_share_save_not_submitted">账号已改变，尚未提交转存</string>
-    <string name="text_account_changed_edit_not_submitted">账号已改变，尚未提交编辑</string>
-    <string name="text_account_changed_cloud_download_not_submitted">账号已改变，尚未提交离线任务</string>
-    <string name="text_this_share_session_has_ended">当前分享上下文已结束</string>
+    <string name="text_account_changed_operation_not_submitted">账号已切换，未提交操作</string>
+    <string name="text_account_changed_share_save_not_submitted">账号已切换，未提交转存</string>
+    <string name="text_account_changed_edit_not_submitted">账号已切换，未提交编辑</string>
+    <string name="text_account_changed_cloud_download_not_submitted">账号已切换，未提交离线任务</string>
+    <string name="text_this_share_session_has_ended">当前分享会话已结束</string>
     <string name="text_select_items_in_the_share_first">请先选择分享里的条目</string>
     <string name="text_no_records_to_remove">没有可移除的记录</string>
     <string name="text_no_archive_items_to_edit">没有可编辑的归档条目</string>
@@ -285,7 +285,7 @@
     <string name="text_related_files_or_folders_have_save_upload_or_extraction_tasks_complete_check">相关文件或目录有保存、上传或解压任务，请先在任务页完成、核对或移除相关任务</string>
     <string name="text_folder_archive_manifests_are_being_edited_or_awaiting_confirmation_try_again">相关文件夹的归档清单正在编辑或待确认，完成后再试</string>
     <string name="text_related_folders_have_save_upload_or_extraction_tasks_check_tasks_first">相关目录有保存、上传或解压任务，请先在任务页处理</string>
-    <string name="text_this_save_session_has_ended">当前保存上下文已结束</string>
+    <string name="text_this_save_session_has_ended">当前保存会话已结束</string>
     <string name="text_check_this_save_result_in_tasks_before_submitting_again">本次保存结果需要先在任务页核对，不能再次提交</string>
     <string name="text_no_files_are_confirmed_unsaved_check_results_in_tasks_first">没有确定未保存的文件，请先在任务页检查结果</string>
     <string name="text_daily_cloud_download_limit_reached_batch_not_submitted">今日离线次数已用完，不提交整包离线</string>
@@ -295,7 +295,7 @@
     <string name="text_failed_to_submit_manifest_edit">未能提交归档清单编辑</string>
     <string name="text_unable_to_read_a_verified_manifest_edit_not_submitted">未能读取可信清单，尚未提交编辑</string>
     <string name="text_operation_incomplete">操作未完成</string>
-    <string name="text_upload_session_ended_or_no_files_selected">当前上传上下文已结束，或未选择文件</string>
+    <string name="text_upload_session_ended_or_no_files_selected">当前上传会话已结束，或未选择文件</string>
     <string name="text_restoring_upload_tasks_please_wait">正在恢复上传任务，请稍候</string>
     <string name="text_this_file_has_an_unfinished_upload_resume_or_remove_it_in_tasks_first">此文件已有未完成的上传，请在任务页继续或先移除原任务</string>
     <string name="text_this_source_already_has_an_upload_in_this_folder_check_tasks_first">此文件夹中已有相同来源的上传记录，请先在任务页核对</string>
@@ -322,7 +322,7 @@
     <string name="text_extraction_failed">解压失败</string>
     <string name="text_in_progress">进行中</string>
     <string name="text_comparing">正在比对</string>
-    <string name="text_save_added_links">保存添加链接</string>
+    <string name="text_save_added_links">保存所添加的链接</string>
     <string name="text_processing_cloud_task">正在处理云端任务</string>
     <string name="text_listing_folder">正在列出文件夹</string>
     <string name="text_waiting_for_download_quota_confirmation">等待确认下载额度</string>
@@ -722,7 +722,7 @@
     <string name="text_disabling_prevents_all_apps_from_connecting">关闭后各应用均无法连接</string>
     <string name="text_alternative_address">备用地址</string>
     <string name="text_apps">应用</string>
-    <string name="text_no_apps_added_each_app_has_its_own_credentials_that_can_be_reset_or_deleted_">尚未添加应用。每个应用各用一套用户名与密码，可单独重置或删除</string>
+    <string name="text_no_apps_added_each_app_has_its_own_credentials_that_can_be_reset_or_deleted_">未添加应用</string>
     <string name="text_reset_alt">重置</string>
     <string name="text_delete_app">删除应用</string>
     <string name="text_copy_username">复制用户名</string>
@@ -735,7 +735,7 @@
     <string name="text_use_a_lower_transcode_when_the_selected_quality_is_exceeded_or_the_original_">超过所选画质时改放较低的转码，无合适转码则放原画。播放时可临时切换。</string>
     <string name="text_undo_incomplete_check_the_current_files_before_continuing">撤销未完成，请检查文件现状后再处理</string>
     <string name="text_undo_stopped_you_can_continue_with_remaining_items">撤销已停止，可继续撤销剩余项目</string>
-    <string name="text_file_name_has_changed_again">文件名称已发生其他变化</string>
+    <string name="text_file_name_has_changed_again">文件名称已变更</string>
     <string name="text_show_piko">显示 Piko</string>
     <string name="text_quit_now">立即退出</string>
     <string name="text_reopen_from_the_menu_bar_icon">可从菜单栏图标重新打开</string>
@@ -864,10 +864,10 @@
     <string name="text_use_this_name">使用此名称</string>
     <string name="text_go_back_to_edit">返回修改</string>
     <string name="text_name_only_contains_unsupported_pikpak_characters">名称只含 PikPak 不支持的字符</string>
-    <string name="text_the_server_rejected_this_password">服务端拒绝了这个密码</string>
+    <string name="text_the_server_rejected_this_password">服务端拒绝了此密码</string>
     <string name="text_saved_passwords">已保存的密码</string>
     <string name="text_selected">已选</string>
-    <string name="text_no_saved_passwords_verified_archive_passwords_are_saved_here_for_reuse">尚无保存的密码。解压加密压缩包时，验证通过的密码记在此处，供下次选用。</string>
+    <string name="text_no_saved_passwords_verified_archive_passwords_are_saved_here_for_reuse">未保存密码</string>
     <string name="text_verified_passwords_most_recent_first_stored_on_this_device_only">验证通过的密码，最近用过的在前，仅存于本机。</string>
     <string name="text_landscape">横屏</string>
     <string name="text_hide_controls">隐藏控件</string>
@@ -1292,7 +1292,7 @@
     <string name="text_upload_to">上传到</string>
     <string name="text_choose_this_folder">选择此目录</string>
     <string name="text_change">更改</string>
-    <string name="text_account_changed_choose_an_upload_destination_again">账号已改变，请重新选择上传目标</string>
+    <string name="text_account_changed_choose_an_upload_destination_again">账号已切换，请重新选择上传目标</string>
     <string name="text_undoing_cleanup">正在撤销清理</string>
     <string name="text_moving_to_trash">正在移入回收站</string>
     <string name="text_cleanup_incomplete">清理未完成</string>
@@ -1320,7 +1320,7 @@
     <string name="text_will_discard_duplicate_results_completed_file_operations_are_kept">的本次查重结果将不再保留。已执行的文件操作不会撤销。</string>
     <string name="text_will_discard_unsubmitted_contents_submitted_saves_continue_check_results_in_">中未提交的内容将不再保留。已提交的保存继续执行，结果可在任务页查看。</string>
     <string name="text_confirm_closing_work">确认关闭工作</string>
-    <string name="text_links_in_this_tab_are_being_saved_wait_before_closing_it">当前标签页中的链接正在保存，请等待保存完成后再关闭标签页。</string>
+    <string name="text_links_in_this_tab_are_being_saved_wait_before_closing_it">当前标签页中的链接正在保存，请待保存完成后关闭。</string>
     <string name="text_download_for_this_platform_is_not_available_yet">，本平台附件尚未上传</string>
     <string name="text_previous_update_was_incomplete_current_version_is_unchanged">上次更新未完成，当前版本未受影响</string>
     <string name="text_update_check_failed">检查更新失败</string>
@@ -1350,7 +1350,7 @@
     <string name="text_back_or_forward_mouse_side_buttons_also_work">后退或前进（支持鼠标侧键）</string>
     <string name="text_ctrl_l_alt_d_or_f4">Ctrl+L、Alt+D 或 F4</string>
     <string name="text_enter_path_in_address_bar">在地址栏输入路径</string>
-    <string name="text_complete_current_path_segment">地址栏中补全当前一段</string>
+    <string name="text_complete_current_path_segment">在地址栏中补全当前路径段</string>
     <string name="text_remove_selected_recent_entry">地址栏中删除所选的最近记录</string>
     <string name="text_expand_or_collapse_folder_map">展开或收起目录图</string>
     <string name="text_zoom_views_step_through_list_and_three_poster_sizes_resize_gallery_tiles">缩放视图：切换列表与网格尺寸，或调整瀑布流缩略图大小</string>
@@ -1361,7 +1361,7 @@
     <string name="text_alt_enter_or_ctrl_i">Alt+Enter 或 Ctrl+I</string>
     <string name="text_menu_key_or_shift_f10">菜单键 或 Shift+F10</string>
     <string name="text_close_panel_or_return_from_a_link_to_the_list">关闭面板，或从某条链接返回列表</string>
-    <string name="text_select_or_run_the_item_s_primary_action">选中、执行这一项的主操作</string>
+    <string name="text_select_or_run_the_item_s_primary_action">选择或执行默认操作</string>
     <string name="text_select_all_visible_tasks">全选当前可见任务</string>
     <string name="text_or_delete">⌘⌫ 或 Delete</string>
     <string name="text_delete_selection">删除所选</string>
@@ -1403,7 +1403,7 @@
     <string name="text_file_transfers">文件传输</string>
     <string name="text_background_progress_for_downloads_uploads_extraction_archiving_and_duplicate">应用在后台时下载、上传、解压、归档与查找重复的进度</string>
     <string name="text_no_valid_data_produced_by_video_extraction">视频片段提取未生成有效数据</string>
-    <string name="text_no_supported_video_or_audio_tracks_in_source">源媒体中未找到受支持的视频或音频轨道</string>
+    <string name="text_no_supported_video_or_audio_tracks_in_source">源文件中未找到支持的视频或音频轨道</string>
     <string name="text_cannot_read_video_container_or_codec_is_unsupported">不支持此视频的容器格式或编码</string>
     <string name="text_task_results">任务结果</string>
     <string name="text_notify_when_downloads_uploads_extraction_archiving_or_duplicate_searches_fin">下载、上传、解压、归档与查找重复完成或失败时提醒</string>
@@ -1415,7 +1415,7 @@
     <string name="text_untitled">未命名</string>
     <string name="text_development_build">开发版</string>
     <string name="text_system_colors_are_unavailable_on_desktop_a_built_in_theme_is_used">桌面端不支持系统取色，已回退至内置主题</string>
-    <string name="text_downloaded_files_are_saved_in_this_folder">下载的文件保存到这个文件夹。</string>
+    <string name="text_downloaded_files_are_saved_in_this_folder">下载的文件将保存至此文件夹。</string>
     <string name="text_choose_download_location">选择下载位置</string>
     <string name="text_choose_files_to_upload">选择要上传的文件</string>
     <string name="text_choose_folder_to_upload">选择要上传的文件夹</string>

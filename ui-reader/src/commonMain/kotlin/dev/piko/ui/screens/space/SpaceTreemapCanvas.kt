@@ -212,7 +212,7 @@ internal fun SpaceTreemapContent(
                             if (treeBuildProgress.isBuilding) {
                                 Text(
                                     text = tr(
-                                        "首次建立完成后将持久保存在本机，后续打开与跨目录排序可直接秒开并增量复用",
+                                        "首次统计完成后将保存在本机，后续打开与跨目录排序可直接复用",
                                         "Once built, the index is persisted locally for instant startup and incremental updates",
                                         "初回構築後は端末に保存され、次回から即座に表示、差分更新されます",
                                         "최초 구축이 완료되면 기기에 저장되어 다음부터는 즉시 열리고 증분 업데이트됩니다",

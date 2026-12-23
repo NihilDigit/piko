@@ -291,7 +291,7 @@ internal fun TransferSettingsSection(
                                 )
                             } else {
                                 tr(
-                                    "受系统电池优化限制，切到后台可能被暂停，点击前往应用设置将电池设为「无限制」",
+                                    "受系统电池优化限制，切至后台可能暂停。前往系统设置将电池用量设为「无限制」",
                                     "Restricted by system battery optimization; tap to set battery usage to Unrestricted in app settings",
                                     "システムのバッテリー最適化により制限されています。タップしてアプリ設定からバッテリーを「制限なし」に変更",
                                     "시스템 배터리 최적화로 제한됨. 탭하여 앱 설정에서 배터리를 '제한 없음'으로 변경",

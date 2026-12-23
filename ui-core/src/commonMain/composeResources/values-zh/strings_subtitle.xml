@@ -19,7 +19,7 @@
     <string name="subtitle_style_ass_notice">当前为 ASS 字幕，样式由字幕自带</string>
     <string name="subtitle_style_ass_override_action">覆盖样式</string>
     <string name="subtitle_style_disabled_notice">当前未开启字幕，修改将在开启后生效</string>
-    <string name="subtitle_style_unsupported_player_notice">当前播放器样式仅对 AI 字幕生效</string>
+    <string name="subtitle_style_unsupported_player_notice">在此播放器中，字幕样式仅对 AI 字幕生效</string>
     <string name="subtitle_style_font">字体</string>
     <string name="subtitle_style_font_default">系统默认</string>
     <string name="subtitle_style_font_serif">衬线</string>

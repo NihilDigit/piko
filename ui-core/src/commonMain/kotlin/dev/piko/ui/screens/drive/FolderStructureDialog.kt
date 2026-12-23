@@ -233,7 +233,7 @@ fun FolderStructureDialog(
                         ) {
                             Text(
                                 text = tr(
-                                    "自动穿透单层套娃文件夹",
+                                    "自动跳过单层嵌套文件夹",
                                     "Auto-unwrap single-child wrapper folders",
                                     "単一子フォルダーの入れ子を自動で展開",
                                     "단일 하위 폴더 중첩 자동 풀기",
@@ -454,7 +454,7 @@ private fun PreviewSummaryCard(
                         )
                         Text(
                             text = tr(
-                                "将移入回收站 ${plan.foldersToTrash.size} 个空文件夹",
+                                "将 ${plan.foldersToTrash.size} 个空文件夹移入回收站",
                                 "Move ${enCount(plan.foldersToTrash.size, "empty folder", "empty folders")} to trash",
                                 "空の ${plan.foldersToTrash.size} フォルダーをゴミ箱へ移動",
                                 "빈 폴더 ${plan.foldersToTrash.size}개를 휴지통으로 이동",
@@ -467,7 +467,7 @@ private fun PreviewSummaryCard(
                     if (plan.penetratedWrapperCount > 0) {
                         Text(
                             text = tr(
-                                "已穿透 ${plan.penetratedWrapperCount} 层单子文件夹",
+                                "已跳过 ${plan.penetratedWrapperCount} 层单层嵌套文件夹",
                                 "Penetrated ${enCount(plan.penetratedWrapperCount, "wrapper layer", "wrapper layers")}",
                                 "${plan.penetratedWrapperCount} 階層の単一フォルダーを展開",
                                 "단일 하위 폴더 ${plan.penetratedWrapperCount}단계 통과",

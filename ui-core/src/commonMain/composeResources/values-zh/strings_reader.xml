@@ -33,7 +33,7 @@
     <string name="reader_settings_encoding">文本编码</string>
     <string name="reader_settings_encoding_auto">自动识别（%1$s）</string>
     <string name="reader_truncated_notice">文件较大，当前仅预览前 %1$s（共 %2$s）</string>
-    <string name="reader_binary_notice">此文件可能包含二进制数据，已按纯文本尝试显示</string>
+    <string name="reader_binary_notice">此文件可能包含二进制数据，已尝试按纯文本显示</string>
     <string name="reader_empty_document">文件为空</string>
     <string name="reader_load_failed">无法读取文档</string>
     <string name="reader_copied_notice">已复制到剪贴板</string>

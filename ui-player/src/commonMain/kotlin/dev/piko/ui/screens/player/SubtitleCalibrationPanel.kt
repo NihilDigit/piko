@@ -175,7 +175,7 @@ internal fun SubtitleCalibrationPanel(
                     )
                     Text(
                         text = tr(
-                            "已打锚点：${session.anchors.size} 个",
+                            "已设锚点：${session.anchors.size} 个",
                             "Anchors: ${session.anchors.size}",
                             "基準点：${session.anchors.size} 個",
                             "기준점: ${session.anchors.size}개",
@@ -233,7 +233,7 @@ internal fun SubtitleCalibrationPanel(
                                         text = if (option.lowConfidenceSource) {
                                             tr("在线参考（需确认预览）", "Online reference (preview confirm)", "オンライン参照（要確認）", "온라인 참조 (미리보기 확인)", "線上參考（需確認預覽）")
                                         } else {
-                                            tr("零视频流量，1 秒内自动对齐", "Zero video traffic, aligns under 1 s", "動画通信なし、1秒以内で自動同期", "동영상 트래픽 없이 1초 이내 자동 정렬", "零影片流量，1 秒內自動對齊")
+                                            tr("不消耗视频流量，自动完成对齐", "Zero video traffic, aligns under 1 s", "動画通信なし、1秒以内で自動同期", "동영상 트래픽 없이 1초 이내 자동 정렬", "零影片流量，1 秒內自動對齊")
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSecondaryContainer.copy(alpha = 0.8f),
@@ -265,7 +265,7 @@ internal fun SubtitleCalibrationPanel(
         PlayerPanelSection(
             title = tr("按句对齐", "Align by cue", "セリフ合わせ", "대사로 맞추기", "按句對齊"),
             supportingText = tr(
-                "听到某句台词刚出口时，点击下方对应台词即可一键对准",
+                "听到某句台词开头时，点击下方对应条目即可对齐",
                 "Tap the matching line right as you hear it start speaking",
                 "セリフが聞こえた瞬間に下の該当行をタップすると即座に合います",
                 "대사가 들리기 시작하는 순간 아래 해당 대사를 눌러 바로 맞추세요",
@@ -374,14 +374,14 @@ internal fun SubtitleCalibrationPanel(
         val anchors = session?.anchors.orEmpty()
         val anchorGuideText = when (anchors.size) {
             0 -> tr(
-                "第 1 步：先在片头把字幕调准，再点击下方记录锚点 1",
+                "第 1 步：在片头调准字幕后，记录锚点 1",
                 "Step 1: Align subtitles near the start, then tap below to record Anchor 1",
                 "手順 1：冒頭で字幕を合わせてから下を押して基準点 1 を記録します",
                 "1단계: 초반에서 자막을 맞춘 뒤 아래를 눌러 기준점 1을 기록하세요",
                 "第 1 步：先在片頭把字幕調準，再點擊下方記錄錨點 1",
             )
             1 -> tr(
-                "第 2 步：拖到至少 1 分钟后的片尾再次调准字幕，再点击记录锚点 2",
+                "第 2 步：在至少 1 分钟后的片尾再次调准字幕，记录锚点 2",
                 "Step 2: Seek at least 1 min later, re-align subtitles, then tap to record Anchor 2",
                 "手順 2：1 分以上先の終盤へ移動して再び字幕を合わせ、基準点 2 を記録します",
                 "2단계: 최소 1분 이상 뒤 후반으로 이동해 자막을 다시 맞춘 뒤 기준점 2를 기록하세요",
@@ -396,7 +396,7 @@ internal fun SubtitleCalibrationPanel(
             )
         }
         PlayerPanelSection(
-            title = tr("双点校准（解决越看越偏）", "Two-point drift calibration", "2点ドリフト校正", "2점 드리프트 보정", "雙點校準（解決越看越偏）"),
+            title = tr("双点校准（修正时间轴漂移）", "Two-point drift calibration", "2点ドリフト校正", "2점 드리프트 보정", "雙點校準（解決越看越偏）"),
             supportingText = anchorGuideText,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

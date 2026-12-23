@@ -126,7 +126,7 @@ object VideoSegmentExtractor {
                     }
 
                     if (trackIndexMap.isEmpty()) {
-                        error(tr("源媒体中未找到受支持的视频或音频轨道", "No supported video or audio tracks in source", "元メディアに対応する動画・音声トラックがありません", "원본 미디어에 지원하는 비디오 또는 오디오 트랙이 없습니다", "來源媒體中找不到支援的影片或音訊軌道"))
+                        error(tr("源文件中未找到支持的视频或音频轨道", "No supported video or audio tracks in source", "元メディアに対応する動画・音声トラックがありません", "원본 미디어에 지원하는 비디오 또는 오디오 트랙이 없습니다", "來源媒體中找不到支援的影片或音訊軌道"))
                     }
                     // 系统解析器认不出视频编码时只交出音频（TS 里的 HEVC 即如此，见 TsDemuxer），
                     // 照样写下去就是一个只有声音的「视频」，明确失败

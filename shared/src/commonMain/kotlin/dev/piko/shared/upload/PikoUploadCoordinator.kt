@@ -428,7 +428,7 @@ class PikoUploadCoordinator(
                 val skipped = work.issues.count { it.kind == UploadPreparationIssueKind.NOT_ATTEMPTED }
                 if (skipped > 0) add(tr("$skipped 个文件未入队", "${enCount(skipped, "file", "files")} not queued", "$skipped ファイルをキューに追加していません", "파일 ${skipped}개 대기열에 추가 안 됨", "$skipped 個檔案未加入佇列"))
                 val failed = work.issues.size - skipped
-                if (failed > 0) add(tr("$failed 项未准备成功", "${enCount(failed, "item", "items")} failed preparation", "$failed 項目の準備に失敗しました", "${failed}개 항목 준비 실패", "$failed 項未準備成功"))
+                if (failed > 0) add(tr("$failed 项准备失败", "${enCount(failed, "item", "items")} failed preparation", "$failed 項目の準備に失敗しました", "${failed}개 항목 준비 실패", "$failed 項未準備成功"))
                 if (stopped) add(tr("准备已停止，请核对目标文件夹", "Preparation stopped. Check the destination folder", "準備を停止しました。保存先フォルダーを確認してください", "준비를 중지했습니다. 대상 폴더를 확인해 주세요", "準備已停止，請核對目標資料夾"))
                 if (unexpected) add(tr("准备出错，请核对队列中的文件与目标文件夹", "Preparation failed. Check queued files and destination folder", "準備中にエラーが発生しました。キュー内のファイルと保存先フォルダーを確認してください", "준비 중 오류가 발생했습니다. 대기열의 파일과 대상 폴더를 확인해 주세요", "準備發生錯誤，請核對佇列中的檔案與目標資料夾"))
             }.joinToString("，")

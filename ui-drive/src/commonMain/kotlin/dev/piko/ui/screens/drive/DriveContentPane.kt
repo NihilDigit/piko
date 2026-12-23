@@ -589,7 +589,7 @@ private fun DriveEmptyState(state: DriveScreenState, modifier: Modifier = Modifi
                         description = when {
                             state.isGlobalSearching -> tr("正在逐层扫描文件夹，匹配结果将实时显示", "Scanning folders; matches appear as they are found", "フォルダーを順にスキャンし、見つかった項目から表示します", "폴더를 차례로 스캔하며 찾은 항목을 실시간으로 표시합니다", "正在逐層掃描資料夾，相符結果將即時顯示")
                             state.isGlobalSearchActive -> tr("全盘没有名称包含「${state.searchQuery}」的文件", "No drive files with “${state.searchQuery}” in their name", "ドライブ内に「${state.searchQuery}」を含む名前のファイルはありません", "전체 드라이브에 이름에 “${state.searchQuery}”이(가) 포함된 파일이 없습니다", "整個雲端硬碟沒有名稱包含「${state.searchQuery}」的檔案")
-                            else -> tr("当前文件夹中无名称包含「${state.searchQuery}」的项目，可点击顶部「全盘」搜索整个网盘", "No items matching “${state.searchQuery}” in this folder. Click Entire drive to search everywhere", "このフォルダーに「${state.searchQuery}」を含む項目はありません。上部の「ドライブ全体」から全体を検索できます", "현재 폴더에 “${state.searchQuery}”이(가) 포함된 항목이 없습니다. 상단의 '전체 드라이브'로 전체를 검색할 수 있습니다", "目前資料夾中無名稱包含「${state.searchQuery}」的項目，可點選頂部「全碟」搜尋整個雲端硬碟")
+                            else -> tr("当前文件夹中没有包含「${state.searchQuery}」的项目，可切换至「全盘」搜索", "No items matching “${state.searchQuery}” in this folder. Click Entire drive to search everywhere", "このフォルダーに「${state.searchQuery}」を含む項目はありません。上部の「ドライブ全体」から全体を検索できます", "현재 폴더에 “${state.searchQuery}”이(가) 포함된 항목이 없습니다. 상단의 '전체 드라이브'로 전체를 검색할 수 있습니다", "目前資料夾中無名稱包含「${state.searchQuery}」的項目，可點選頂部「全碟」搜尋整個雲端硬碟")
                         },
                         icon = Icons.Outlined.SearchOff,
                     )

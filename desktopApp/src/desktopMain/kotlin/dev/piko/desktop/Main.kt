@@ -610,7 +610,7 @@ fun main(args: Array<String>) {
                                 text = {
                                     Text(
                                         tr(
-                                            "该 .torrent 文件已损坏，或仅包含暂不支持的 BitTorrent v2 信息字典。",
+                                            "此 .torrent 文件已损坏，或仅包含暂不支持的 BitTorrent v2 格式。",
                                             "The .torrent file is corrupted or uses a BitTorrent v2-only info dictionary that cannot be converted into a magnet link.",
                                             "この .torrent ファイルは破損しているか、マグネットリンクに変換できない BitTorrent v2 専用の形式です。",
                                             "이 .torrent 파일이 손상되었거나 마그넷 링크로 변환할 수 없는 BitTorrent v2 전용 형식입니다.",

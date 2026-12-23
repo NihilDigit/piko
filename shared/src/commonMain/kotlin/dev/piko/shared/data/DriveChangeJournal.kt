@@ -313,7 +313,7 @@ class DriveChangeJournal internal constructor(
                 try {
                     change.renames.asReversed().drop(completed).forEachIndexed { offset, step ->
                         val current = access.detail(step.id).getOrThrow()
-                        check(!current.trashed && (current.name == step.newName || current.name == step.oldName)) { tr("文件名称已发生其他变化", "File name has changed again", "ファイル名がさらに変更されています", "파일 이름이 다른 작업으로 변경되었습니다", "檔案名稱已發生其他變更") }
+                        check(!current.trashed && (current.name == step.newName || current.name == step.oldName)) { tr("文件名称已变更", "File name has changed again", "ファイル名がさらに変更されています", "파일 이름이 다른 작업으로 변경되었습니다", "檔案名稱已發生其他變更") }
                         if (current.name != step.oldName) {
                             val written = access.rename(step.id, step.oldName)
                             if (written.isFailure && access.detail(step.id).getOrNull()?.name != step.oldName) written.getOrThrow()

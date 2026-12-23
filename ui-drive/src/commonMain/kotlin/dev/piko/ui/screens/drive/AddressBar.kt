@@ -531,7 +531,7 @@ private fun SiblingChevron(
             val loaded = folders
             when {
                 loaded == null -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { CompactProgressIndicator(size = 18.dp) }
-                loaded.isFailure -> MenuNote(loaded.exceptionOrNull()?.message ?: tr("列不出这个文件夹，请检查网络", "Unable to list this folder. Check your connection", "フォルダーの内容を表示できません。接続を確認してください", "폴더 내용을 표시할 수 없습니다. 네트워크를 확인해 주세요", "無法列出此資料夾，請檢查網路"))
+                loaded.isFailure -> MenuNote(loaded.exceptionOrNull()?.message ?: tr("无法加载此文件夹，请检查网络连接", "Unable to list this folder. Check your connection", "フォルダーの内容を表示できません。接続を確認してください", "폴더 내용을 표시할 수 없습니다. 네트워크를 확인해 주세요", "無法列出此資料夾，請檢查網路"))
                 loaded.getOrThrow().isEmpty() -> MenuNote(tr("没有子文件夹", "No subfolders", "サブフォルダーはありません", "하위 폴더가 없습니다", "沒有子資料夾"))
                 else -> {
                     val list = loaded.getOrThrow()

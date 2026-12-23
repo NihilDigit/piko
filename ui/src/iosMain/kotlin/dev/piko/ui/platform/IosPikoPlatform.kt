@@ -331,7 +331,7 @@ class IosPikoPlatform(
 
         // 下载固定在文档目录的 Piko 下，系统不提供「另存到别处」的持久授权
         override val description: String get() = tr(
-            "下载的文件保存在本应用的文稿目录里，可在「文件」App 的 Piko 文件夹查看。",
+            "下载的文件保存在本应用文稿目录中，可在「文件」App 的 Piko 文件夹内查看。",
             "Downloads are saved in this app’s Documents directory, available in the Piko folder in Files.",
             "ダウンロードはアプリの書類ディレクトリに保存され、「ファイル」アプリの Piko フォルダで確認できます。",
             "다운로드한 파일은 앱의 문서 디렉터리에 저장되며 파일 앱의 Piko 폴더에서 확인할 수 있습니다.",

@@ -151,5 +151,5 @@
     <string name="listen_retry">重试</string>
     <string name="listen_local_badge">本机</string>
     <string name="listen_cloud_badge">网盘</string>
-    <string name="listen_empty_queue">当前目录暂无其他可播条目</string>
+    <string name="listen_empty_queue">当前目录没有其他可播放项</string>
 </resources>

@@ -405,7 +405,7 @@ internal fun CacheSectionContent(
                                             .padding(start = contentStartPad, end = groupStyle.horizontalPadding, top = 8.dp, bottom = 14.dp),
                                     ) {
                                         Text(
-                                            text = tr("暂无可展示的视频缓存", "No cached videos found", "表示できるキャッシュ動画はありません", "표시할 캐시 동영상이 없습니다", "尚無可顯示的影片快取"),
+                                            text = tr("没有视频缓存", "No cached videos found", "表示できるキャッシュ動画はありません", "표시할 캐시 동영상이 없습니다", "尚無可顯示的影片快取"),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.onSurfaceVariant,
                                         )
@@ -438,7 +438,7 @@ internal fun CacheSectionContent(
                                         ) {
                                             Text(
                                                 text = tr(
-                                                    "当前仅包含不足 1 MB 的零碎小缓存",
+                                                    "当前仅有小于 1 MB 的少量缓存",
                                                     "Only small cache files under 1 MB",
                                                     "1 MB 未満の小さなキャッシュのみです",
                                                     "1 MB 미만의 작은 캐시 파일만 있습니다",

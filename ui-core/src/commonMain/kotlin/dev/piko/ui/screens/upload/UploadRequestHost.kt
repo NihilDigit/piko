@@ -101,7 +101,7 @@ fun UploadRequestHost(uploads: PikoUploadCoordinator, saveTarget: SaveTargetCont
                 enabled = blocked == null,
                 onClick = {
                     val currentBlock = saveTarget.availability(target.first) as? ActionAvailability.Blocked
-                    if (services.driveRepository.currentAccount != shownAccount) rejection = tr("账号已改变，请重新选择上传目标", "Account changed. Choose an upload destination again", "アカウントが変わりました。アップロード先を選択し直してください", "계정이 변경되었습니다. 업로드 대상을 다시 선택하세요", "帳號已變更，請重新選擇上傳目標")
+                    if (services.driveRepository.currentAccount != shownAccount) rejection = tr("账号已切换，请重新选择上传目标", "Account changed. Choose an upload destination again", "アカウントが変わりました。アップロード先を選択し直してください", "계정이 변경되었습니다. 업로드 대상을 다시 선택하세요", "帳號已變更，請重新選擇上傳目標")
                     else if (currentBlock != null) rejection = currentBlock.reason else {
                         when (val accepted = uploads.enqueue(request, target.first, target.second)) {
                             is UploadEnqueueResult.Accepted -> uploads.clearRequest()
