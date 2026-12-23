@@ -1,6 +1,11 @@
 package dev.piko.ui.screens.drive
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -592,7 +597,12 @@ internal fun DriveScreenContent(
             },
     ) {
         TaskSheetScaffold(taskSheet) {
+            val navigationHeight = LocalDriveNavigationHeight.current
+            val insets = ScaffoldDefaults.contentWindowInsets
             Scaffold(
+                contentWindowInsets = if (navigationHeight > 0.dp) {
+                    insets.add(WindowInsets(bottom = navigationHeight))
+                } else insets,
                 modifier = Modifier.fillMaxSize(),
                 containerColor = if (pathInTopBar) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
                 snackbarHost = {
@@ -862,3 +872,6 @@ internal fun DriveScreenContent(
         onDismissSheet = events.onDismissSheet,
     )
 }
+
+// Scaffold positions the FAB and snackbar. DriveFileGrid consumes the same inset as scrollable padding.
+val LocalDriveNavigationHeight = compositionLocalOf { 0.dp }

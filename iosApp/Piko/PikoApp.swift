@@ -25,6 +25,9 @@ struct PikoApp: App {
 
     init() {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
+        if #available(iOS 26.0, *) {
+            PikoHomeFactory.shared.install()
+        }
         IosVlcBridge.shared.registerFactory(factory: PikoVlcFactory())
     }
 

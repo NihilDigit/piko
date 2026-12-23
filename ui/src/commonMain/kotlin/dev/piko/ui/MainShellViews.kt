@@ -7,6 +7,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import dev.piko.ui.screens.drive.LocalDriveNavigationHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -222,6 +228,14 @@ internal fun MainHomeContent(
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
+    val renderer = LocalNativeHomeNavigation.current
+    val useNative = if (renderer == null || sidebarMode || heightCompact || LocalAppearance.current.isEInk) {
+        false
+    } else {
+        val size = LocalWindowInfo.current.containerSize
+        val density = LocalDensity.current
+        nativeHomeFits(size.width / density.density, size.height / density.density, density.fontScale)
+    }
     val mainContent: @Composable () -> Unit = {
         AnimatedContent(
             targetState = currentTab,
@@ -304,8 +318,16 @@ internal fun MainHomeContent(
             else -> null
         }
         val selectingFiles = currentTab == MainTab.FILES && activeDriveState?.isSelectionMode == true
+        val activeTransferCount = if (sidebarMode) 0 else rememberActiveTransferCount()
+        val showBar = useNative && showNativeHomeBar(
+            onHome, selectingFiles, feedFullScreen, WindowInsets.ime.getBottom(LocalDensity.current),
+        )
+        val clearance = 76.dp
+        val density = LocalDensity.current
+        val barHeight = clearance + with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val underlap = currentTab == MainTab.FILES && activeContext is WorkspaceContext.File && !feedShown
         val navigationSuiteType = when {
-            sidebarMode || selectingFiles -> NavigationSuiteType.None
+            useNative || sidebarMode || selectingFiles -> NavigationSuiteType.None
             heightCompact -> NavigationSuiteType.WideNavigationRailCollapsed
             else -> NavigationSuiteType.ShortNavigationBarCompact
         }
@@ -315,25 +337,41 @@ internal fun MainHomeContent(
             LocalWindowCaption provides if (feedFullScreen) null else LocalWindowCaption.current,
         ) {
             NavigationSuiteScaffold(
+                modifier = if (showBar && !underlap) Modifier.padding(bottom = clearance) else Modifier,
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
                 navigationItems = {
-                    val activeTransferCount = if (sidebarMode) 0 else rememberActiveTransferCount()
                     MainTab.entries.forEach { tab ->
                         val selected = currentTab == tab
-                        val badgeCount = activeTransferCount.takeIf { tab == MainTab.TRANSFERS && !selected && it > 0 }
+                        val badgeText = transferBadge(activeTransferCount, selected || tab != MainTab.TRANSFERS)
                         NavigationSuiteItem(
                             selected = selected,
                             onClick = { onTabClick(tab) },
                             navigationSuiteType = navigationSuiteType,
                             icon = { Icon(imageVector = tab.icon(selected), contentDescription = null) },
                             label = { Text(tab.title, fontWeight = if (selected) FontWeight.Bold else null) },
-                            badge = badgeCount?.let { count -> { Badge { Text(if (count > 99) "99+" else "$count") } } },
+                            badge = badgeText.takeIf { it.isNotEmpty() }?.let { value -> { Badge { Text(value) } } },
                         )
                     }
                 },
                 navigationSuiteType = navigationSuiteType,
                 navigationItemVerticalArrangement = Arrangement.Center,
-                content = mainContent,
+                content = {
+                    CompositionLocalProvider(
+                        LocalDriveNavigationHeight provides if (showBar && underlap) clearance else 0.dp,
+                        content = mainContent,
+                    )
+                },
+            )
+        }
+
+        if (showBar && renderer != null) {
+            renderer.Bar(
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(barHeight),
+                selected = currentTab,
+                badge = transferBadge(activeTransferCount, currentTab == MainTab.TRANSFERS),
+                onClick = onTabClick,
             )
         }
 
