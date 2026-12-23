@@ -113,6 +113,30 @@ class LibraryUiModelTest {
     }
 
     @Test
+    fun versionBadgeIsNeverShownForUnscrapedCollections() {
+        val unscrapedWithManyFiles = LibraryWorkCardItem(
+            workKey = "folder:col-22",
+            title = "旅行摄影",
+            category = LibraryCategory.COLLECTION,
+            isUnscrapedCollection = true,
+            imageCount = 22,
+            versionCount = 22,
+        )
+        val scrapedSingleVersion = LibraryWorkCardItem(
+            workKey = "tmdb:movie:1",
+            title = "星际穿越",
+            category = LibraryCategory.MOVIE_TV,
+            isUnscrapedCollection = false,
+            versionCount = 1,
+        )
+        val scrapedMultiVersion = scrapedSingleVersion.copy(versionCount = 3)
+
+        assertFalse(shouldShowVersionBadge(unscrapedWithManyFiles))
+        assertFalse(shouldShowVersionBadge(scrapedSingleVersion))
+        assertTrue(shouldShowVersionBadge(scrapedMultiVersion))
+    }
+
+    @Test
     fun formattedMetadataContainsNoMiddleDots() {
         val allStrings = buildList {
             LibraryCategory.entries.forEach { add(it.label) }

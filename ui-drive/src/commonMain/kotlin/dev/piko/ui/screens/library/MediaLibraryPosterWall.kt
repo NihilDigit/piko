@@ -548,7 +548,7 @@ fun LibraryWorkCard(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if (item.versionCount > 1) {
+                if (shouldShowVersionBadge(item)) {
                     Surface(
                         color = if (isEInk) Color.White else Color.Black.copy(alpha = 0.68f),
                         contentColor = if (isEInk) Color.Black else Color.White,

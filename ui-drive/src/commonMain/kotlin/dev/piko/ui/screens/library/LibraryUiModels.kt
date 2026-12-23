@@ -231,6 +231,12 @@ fun resolvePrimaryPlayTarget(
 }
 
 /**
+ * 仅已刮削且存在多个独立版本的作品展示版本数徽章；未刮削合集卡片永不展示。
+ */
+fun shouldShowVersionBadge(item: LibraryWorkCardItem): Boolean =
+    !item.isUnscrapedCollection && item.versionCount > 1
+
+/**
  * 未刮削合集的视频与图片数量片段，供 MetaRow 纯间距排版（禁用中点）。
  */
 fun formatCollectionMediaParts(videoCount: Int, imageCount: Int): List<String> = buildList {

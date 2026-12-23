@@ -314,9 +314,95 @@ class LibraryProjectionTest {
         assertEquals(listOf("https://t/1.jpg", "https://t/2.jpg", "https://t/3.jpg", "https://t/4.jpg"), card.collageThumbnails)
         assertEquals("v1", card.primaryFileId)
         assertEquals("folder-99", card.primaryParentId)
+        assertEquals(1, card.versionCount)
         assertEquals(1, projection.categoryCounts[LibraryCategory.COLLECTION])
         assertEquals(1, projection.filterByCategory(LibraryCategory.COLLECTION).size)
         assertFalse(projection.works.isEmpty())
+    }
+
+    @Test
+    fun `auxiliary subfolders and pure-image folders in non-COLLECTION sections are excluded while COLLECTION keeps photo folders`() {
+        assertTrue(isAuxiliaryMediaFolder("Scans"))
+        assertTrue(isAuxiliaryMediaFolder("Booklet"))
+        assertTrue(isAuxiliaryMediaFolder("CDs (FLAC)"))
+        assertTrue(isAuxiliaryMediaFolder("[VCB-Studio] Fonts"))
+        assertTrue(isAuxiliaryMediaFolder("SPs & Extras"))
+        assertTrue(isAuxiliaryMediaFolder("扫图"))
+        assertTrue(isAuxiliaryMediaFolder("特典"))
+        assertTrue(isAuxiliaryMediaFolder("字体"))
+        assertTrue(isAuxiliaryMediaFolder("字幕"))
+        assertTrue(isAuxiliaryMediaFolder("音乐"))
+        assertTrue(isAuxiliaryMediaFolder("原声"))
+        assertFalse(isAuxiliaryMediaFolder("葬送的芙莉莲"))
+        assertFalse(isAuxiliaryMediaFolder("Dune Part Two (2024)"))
+        assertFalse(isAuxiliaryMediaFolder("CD 1"))
+        assertFalse(isAuxiliaryMediaFolder("旅行摄影"))
+
+        val files = buildList {
+            // ANIME section with main work folder + auxiliary BD subfolders + pure-image subfolder
+            add(LibraryFileInput("anime-root", "", "Anime", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("frieren", "anime-root", "Frieren", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("ep1", "frieren", "Frieren - 01.mkv", isVideo = true, sizeBytes = 900_000_000L, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("ep2", "frieren", "Frieren - 02.mkv", isVideo = true, sizeBytes = 900_000_000L, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            add(LibraryFileInput("scans", "frieren", "Scans", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("scan-img", "scans", "page01.jpg", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("scans-sub", "scans", "Vol1", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("scan-sub-img", "scans-sub", "page02.jpg", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            add(LibraryFileInput("booklet", "frieren", "Booklet", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("bk-img", "booklet", "bk01.png", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            add(LibraryFileInput("cds", "frieren", "CDs", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("cd-cover", "cds", "cover.jpg", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            add(LibraryFileInput("sps", "frieren", "SPs", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("sp-vid", "sps", "NCOP.mkv", isVideo = true, sizeBytes = 100_000_000L, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            add(LibraryFileInput("zh-scans", "frieren", "扫图", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("zh-img", "zh-scans", "01.jpg", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+
+            // Pure-image non-auxiliary folder inside ANIME/MOVIE_TV/AUTO must NOT become a poster card
+            add(LibraryFileInput("pure-img-anime", "anime-root", "Wallpapers", isFolder = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("wp1", "pure-img-anime", "wall1.jpg", isImage = true, sectionId = "sec-anime", sectionKind = LibrarySectionKind.ANIME))
+            add(LibraryFileInput("pure-img-movie", "", "MovieStills", isFolder = true, sectionId = "sec-movie", sectionKind = LibrarySectionKind.MOVIE_TV))
+            add(LibraryFileInput("still1", "pure-img-movie", "still1.jpg", isImage = true, sectionId = "sec-movie", sectionKind = LibrarySectionKind.MOVIE_TV))
+            add(LibraryFileInput("pure-img-auto", "", "RandomPics", isFolder = true, sectionId = "sec-auto", sectionKind = LibrarySectionKind.AUTO))
+            add(LibraryFileInput("pic1", "pure-img-auto", "pic1.jpg", isImage = true, sectionId = "sec-auto", sectionKind = LibrarySectionKind.AUTO))
+
+            // COLLECTION section: photo-only folder IS projected with versionCount == 1, while auxiliary subfolders are still excluded
+            add(LibraryFileInput("col-root", "", "Collections", isFolder = true, sectionId = "sec-col", sectionKind = LibrarySectionKind.COLLECTION))
+            add(LibraryFileInput("trip-photos", "col-root", "旅行摄影", isFolder = true, sectionId = "sec-col", sectionKind = LibrarySectionKind.COLLECTION))
+            for (i in 1..22) {
+                add(
+                    LibraryFileInput(
+                        fileId = "trip-$i",
+                        parentId = "trip-photos",
+                        name = "IMG_$i.jpg",
+                        isImage = true,
+                        sectionId = "sec-col",
+                        sectionKind = LibrarySectionKind.COLLECTION,
+                    ),
+                )
+            }
+            add(LibraryFileInput("col-scans", "col-root", "Scans", isFolder = true, sectionId = "sec-col", sectionKind = LibrarySectionKind.COLLECTION))
+            add(LibraryFileInput("col-scan-img", "col-scans", "s1.jpg", isImage = true, sectionId = "sec-col", sectionKind = LibrarySectionKind.COLLECTION))
+        }
+
+        val projection = projectLibrary(files = files, metadataByKey = emptyMap(), bindings = emptyList())
+        val keys = projection.works.map { it.canonicalKey }.toSet()
+        assertEquals(setOf("folder:frieren", "folder:trip-photos"), keys)
+
+        val frierenCard = projection.works.first { it.canonicalKey == "folder:frieren" }
+        assertTrue(frierenCard.isUnscrapedCollection)
+        assertEquals(2, frierenCard.videoCount)
+        assertEquals(1, frierenCard.versionCount)
+
+        val tripCard = projection.works.first { it.canonicalKey == "folder:trip-photos" }
+        assertTrue(tripCard.isUnscrapedCollection)
+        assertEquals(0, tripCard.videoCount)
+        assertEquals(22, tripCard.imageCount)
+        assertEquals(1, tripCard.versionCount)
     }
 
     @Test

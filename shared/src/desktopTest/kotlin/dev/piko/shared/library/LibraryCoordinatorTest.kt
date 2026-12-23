@@ -20,7 +20,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,11 +46,12 @@ class LibraryCoordinatorTest {
         private val onSearch: suspend (MetadataQuery) -> Result<List<MetadataCandidate>> = { Result.success(emptyList()) },
         private val onFetchDetail: suspend (String, WorkKind?) -> Result<MetadataFetchResult?> = { _, _ -> Result.success(null) },
     ) : MetadataProvider {
-        var searchCalls: Int = 0
-            private set
+        private val _searchCalls = AtomicInteger(0)
+        val searchCalls: Int
+            get() = _searchCalls.get()
 
         override suspend fun search(query: MetadataQuery): Result<List<MetadataCandidate>> {
-            searchCalls++
+            _searchCalls.incrementAndGet()
             return onSearch(query)
         }
 
@@ -512,6 +516,134 @@ class LibraryCoordinatorTest {
             assertEquals(1, tmdb.searchCalls)
             assertEquals(1, coordinator.lastScanSummary.value?.scannedWorks)
             assertEquals(1, coordinator.lastScanSummary.value?.matchedWorks)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `scanAndScrape runs concurrently, skips auxiliary subfolders, and caches negative queries`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = listOf(
+                LibraryFileInput(fileId = "movies", parentId = "", name = "Movies", isFolder = true),
+                LibraryFileInput(fileId = "m1", parentId = "movies", name = "Alpha.2021.1080p.mkv", gcid = "G_ALPHA", sizeBytes = 2_000_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "m2", parentId = "movies", name = "Beta.2022.1080p.mkv", gcid = "G_BETA", sizeBytes = 2_000_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "m3", parentId = "movies", name = "Gamma.2023.1080p.mkv", gcid = "G_GAMMA", sizeBytes = 2_000_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "m4", parentId = "movies", name = "UnknownTitle.2024.1080p.mkv", gcid = "G_UNKNOWN", sizeBytes = 2_000_000_000L, isVideo = true),
+                LibraryFileInput(fileId = "sps", parentId = "movies", name = "SPs", isFolder = true),
+                LibraryFileInput(fileId = "sp1", parentId = "sps", name = "NCOP.1080p.mkv", gcid = "G_NCOP", sizeBytes = 200_000_000L, isVideo = true),
+            )
+            val concurrencyLock = Mutex()
+            var inFlight = 0
+            var maxInFlight = 0
+            val bothEntered = CompletableDeferred<Unit>()
+            val queriedTitles = mutableListOf<String>()
+
+            val tmdb = FakeMetadataProvider(
+                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                onSearch = { query ->
+                    val reachedParallel = concurrencyLock.withLock {
+                        queriedTitles.add(query.title)
+                        inFlight++
+                        if (inFlight > maxInFlight) maxInFlight = inFlight
+                        inFlight >= 2
+                    }
+                    if (reachedParallel) {
+                        bothEntered.complete(Unit)
+                    } else {
+                        // Wait briefly for a peer coroutine to enter concurrently.
+                        runCatching { withTimeout(500) { bothEntered.await() } }
+                    }
+                    try {
+                        if (query.title.contains("UnknownTitle", ignoreCase = true)) {
+                            Result.success(emptyList())
+                        } else {
+                            val key = "tmdb:movie:${query.title.lowercase()}"
+                            Result.success(
+                                listOf(
+                                    MetadataCandidate(
+                                        canonicalKey = key,
+                                        providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                        externalId = "movie:${query.title}",
+                                        title = query.title,
+                                        kind = WorkKind.MOVIE,
+                                        score = 90f,
+                                    ),
+                                ),
+                            )
+                        }
+                    } finally {
+                        concurrencyLock.withLock { inFlight-- }
+                    }
+                },
+                onFetchDetail = { externalId, _ ->
+                    val title = externalId.removePrefix("movie:")
+                    Result.success(
+                        MetadataFetchResult(
+                            metadata = WorkMetadata(
+                                canonicalKey = "tmdb:movie:${title.lowercase()}",
+                                title = title,
+                                kind = WorkKind.MOVIE,
+                                providerId = TmdbMetadataProvider.PROVIDER_ID,
+                                updatedAt = 1_000L,
+                            ),
+                        ),
+                    )
+                },
+            )
+
+            val coordinator = LibraryCoordinator(
+                fileSource = FakeFileSource(initialFiles = files),
+                store = LibraryStore(cacheStore = MemoryCacheStore(), scope = scope, initialAccount = "test@example.com", saveDelayMillis = 10L),
+                preferences = MemoryPreferences(),
+                scope = scope,
+                providerResolver = { ConfiguredMetadataProviders(tmdb = tmdb) },
+                requestDelayMillis = 0L,
+            )
+            coordinator.addSection("movies", "Movies", LibrarySectionKind.MOVIE_TV)
+
+            coordinator.scanAndScrape(limit = 10).join()
+            assertTrue(maxInFlight >= 2, "Expected concurrent scraping (maxInFlight=$maxInFlight)")
+            assertEquals(4, tmdb.searchCalls)
+            assertTrue(queriedTitles.none { it.contains("NCOP", ignoreCase = true) })
+            assertEquals(4, coordinator.lastScanSummary.value?.scannedWorks)
+            assertEquals(3, coordinator.lastScanSummary.value?.matchedWorks)
+
+            // Second scan in the same session MUST hit the negative cache for UnknownTitle.
+            coordinator.scanAndScrape(limit = 10).join()
+            assertEquals(4, tmdb.searchCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `DriveTreeLibraryFileSource skips descending into auxiliary subfolders for non-COLLECTION sections`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val server = FakePikPakServer()
+            val anime = server.addFolder("Anime")
+            val frieren = server.addFolder("Frieren", anime.id)
+            val ep1 = server.addFile("Frieren - 01.mkv", frieren.id, hash = "GCID_EP1")
+            val scans = server.addFolder("Scans", frieren.id)
+            val scanImg = server.addFile("page01.jpg", scans.id, hash = "GCID_SCAN1")
+            val fonts = server.addFolder("Fonts", frieren.id)
+            val fontFile = server.addFile("main.ttf", fonts.id, hash = "GCID_FONT1")
+
+            val drive = PikoDriveRepository(server.provider(), MemoryPreferences())
+            val fileSource = DriveTreeLibraryFileSource(
+                driveRepository = drive,
+                scope = scope,
+                debounceMillis = 10_000L,
+            )
+            val section = LibrarySection(id = "sec-anime", folderId = anime.id, folderName = "Anime", kind = LibrarySectionKind.ANIME)
+            fileSource.ensureSectionsIndexed(listOf(section))
+
+            val indexedIds = fileSource.files.value.map { it.fileId }.toSet()
+            assertTrue(ep1.id in indexedIds)
+            assertFalse(scanImg.id in indexedIds, "Auxiliary Scans subfolder should not be walked")
+            assertFalse(fontFile.id in indexedIds, "Auxiliary Fonts subfolder should not be walked")
         } finally {
             scope.cancel()
         }
