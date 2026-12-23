@@ -1,0 +1,341 @@
+package dev.piko.ui.screens.settings
+
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import dev.piko.shared.i18n.tr
+import dev.piko.ui.components.PikoTextField
+
+/**
+ * 媒体元数据来源的界面配置槽位：在保留现有 MetaTube 配置的基础上，
+ * 为 TMDB、Bangumi 与本地 .nfo 开关提供统一的设置入口。
+ */
+@Immutable
+data class MetadataSourcesUiConfig(
+    val tmdbApiKey: String = "",
+    val tmdbBaseUrl: String = "",
+    val bangumiToken: String = "",
+    val bangumiBaseUrl: String = "",
+    val nfoEnabled: Boolean = true,
+)
+
+/**
+ * 校验元数据来源自定义镜像地址：允许留空（使用官方默认地址），非空时必须以 http:// 或 https:// 开头。
+ */
+internal fun isValidMetadataBaseUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    return trimmed.isEmpty() || trimmed.startsWith("http://") || trimmed.startsWith("https://")
+}
+
+internal fun tmdbSummary(config: MetadataSourcesUiConfig): String {
+    val hasKey = config.tmdbApiKey.isNotBlank()
+    val customUrl = config.tmdbBaseUrl.trim()
+    return when {
+        !hasKey -> tr(
+            "未配置，用于刮削影视与剧集海报及简介",
+            "Not configured; scrapes movie and TV posters and overviews",
+            "未設定（映画やドラマのポスターとあらすじを取得）",
+            "미설정 (영화 및 TV 포스터와 줄거리 수집)",
+            "未設定，用於刮削影視與劇集海報及簡介",
+        )
+        customUrl.isNotEmpty() -> tr(
+            "已配置密钥，自定义镜像 $customUrl",
+            "API key configured, custom mirror $customUrl",
+            "APIキー設定済み、カスタムミラー $customUrl",
+            "API 키 설정됨, 사용자 지정 미러 $customUrl",
+            "已設定金鑰，自訂鏡像 $customUrl",
+        )
+        else -> tr(
+            "已配置密钥，使用默认接口",
+            "API key configured, using default endpoint",
+            "APIキー設定済み、既定エンドポイントを使用",
+            "API 키 설정됨, 기본 엔드포인트 사용",
+            "已設定金鑰，使用預設介面",
+        )
+    }
+}
+
+internal fun bangumiSummary(config: MetadataSourcesUiConfig): String {
+    val hasToken = config.bangumiToken.isNotBlank()
+    val customUrl = config.bangumiBaseUrl.trim()
+    return when {
+        hasToken && customUrl.isNotEmpty() -> tr(
+            "已配置令牌，自定义镜像 $customUrl",
+            "Access token configured, custom mirror $customUrl",
+            "トークン設定済み、カスタムミラー $customUrl",
+            "토큰 설정됨, 사용자 지정 미러 $customUrl",
+            "已設定權杖，自訂鏡像 $customUrl",
+        )
+        hasToken -> tr(
+            "已配置令牌，使用默认接口",
+            "Access token configured, using default endpoint",
+            "トークン設定済み、既定エンドポイントを使用",
+            "토큰 설정됨, 기본 엔드포인트 사용",
+            "已設定權杖，使用預設介面",
+        )
+        customUrl.isNotEmpty() -> tr(
+            "未设置令牌，自定义镜像 $customUrl",
+            "No token set, custom mirror $customUrl",
+            "トークン未設定、カスタムミラー $customUrl",
+            "토큰 미설정, 사용자 지정 미러 $customUrl",
+            "未設定權杖，自訂鏡像 $customUrl",
+        )
+        else -> tr(
+            "使用默认公开接口，可按需填写令牌或镜像地址",
+            "Uses default public endpoint; add a token or mirror if needed",
+            "既定の公開APIを使用（必要に応じてトークンやミラーを設定）",
+            "기본 공개 API 사용 (필요 시 토큰 또는 미러 입력)",
+            "使用預設公開介面，可依需求填寫權杖或鏡像位址",
+        )
+    }
+}
+
+internal fun matchesMetadataSourceQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "元数据来源",
+    "元数据",
+    "刮削",
+    "MetaTube",
+    "TMDB",
+    "Bangumi",
+    "bgm",
+    "nfo",
+    ".nfo",
+    "Kodi",
+    "Emby",
+    "Jellyfin",
+    "番号",
+    "影视",
+    "动漫",
+    "Metadata",
+    "scrape",
+    "catalog",
+    "メタデータ",
+    "메타데이터",
+    "中繼資料",
+)
+
+@Composable
+internal fun MetadataSourcesSettingsGroup(
+    searchQuery: String,
+    metaTubeAvailable: Boolean,
+    metaTubeUrl: String,
+    onOpenMetaTube: () -> Unit,
+    config: MetadataSourcesUiConfig,
+    onConfigChange: (MetadataSourcesUiConfig) -> Unit,
+) {
+    var showTmdbDialog by remember { mutableStateOf(false) }
+    var showBangumiDialog by remember { mutableStateOf(false) }
+
+    if (showTmdbDialog) {
+        TmdbSettingsDialog(
+            currentApiKey = config.tmdbApiKey,
+            currentBaseUrl = config.tmdbBaseUrl,
+            onSave = { apiKey, baseUrl ->
+                showTmdbDialog = false
+                onConfigChange(config.copy(tmdbApiKey = apiKey, tmdbBaseUrl = baseUrl))
+            },
+            onDismiss = { showTmdbDialog = false },
+        )
+    }
+    if (showBangumiDialog) {
+        BangumiSettingsDialog(
+            currentToken = config.bangumiToken,
+            currentBaseUrl = config.bangumiBaseUrl,
+            onSave = { token, baseUrl ->
+                showBangumiDialog = false
+                onConfigChange(config.copy(bangumiToken = token, bangumiBaseUrl = baseUrl))
+            },
+            onDismiss = { showBangumiDialog = false },
+        )
+    }
+
+    fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
+
+    val matchMetaTube = metaTubeAvailable && match("MetaTube", "番号", "catalog", "刮削", "元数据", "作品番号", "품번")
+    val matchTmdb = match("TMDB", "影视", "电影", "剧集", "刮削", "元数据", "movie", "tv", "metadata")
+    val matchBangumi = match("Bangumi", "bgm", "动漫", "番剧", "刮削", "元数据", "anime", "metadata")
+    val matchNfo = match("nfo", ".nfo", "本地", "Kodi", "Emby", "Jellyfin", "元数据", "metadata")
+
+    if (!matchMetaTube && !matchTmdb && !matchBangumi && !matchNfo) return
+
+    SettingsGroup(tr("元数据来源", "Metadata sources", "メタデータソース", "메타데이터 소스", "中繼資料來源")) {
+        if (matchMetaTube) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.TravelExplore,
+                title = "MetaTube",
+                supporting = metaTubeUrl.ifBlank {
+                    tr(
+                        "未配置，按番号命名与刮削时不包含片名与海报",
+                        "Not configured; catalog titles and posters omitted",
+                        "未設定（作品番号のタイトルとポスターを取得しません）",
+                        "미설정 (품번 제목과 포스터 제외)",
+                        "未設定，依番號命名與刮削時不包含片名與海報",
+                    )
+                },
+                onClick = onOpenMetaTube,
+                trailingIcon = null,
+            )
+        }
+        if (matchTmdb) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.Movie,
+                title = "TMDB",
+                supporting = tmdbSummary(config),
+                onClick = { showTmdbDialog = true },
+                trailingIcon = null,
+            )
+        }
+        if (matchBangumi) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.LiveTv,
+                title = "Bangumi",
+                supporting = bangumiSummary(config),
+                onClick = { showBangumiDialog = true },
+                trailingIcon = null,
+            )
+        }
+        if (matchNfo) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.Description,
+                title = tr("读取本地 .nfo 元数据", "Read local .nfo metadata", "ローカル .nfo メタデータを読み込む", "로컬 .nfo 메타데이터 읽기", "讀取本機 .nfo 中繼資料"),
+                supporting = tr(
+                    "优先解析目录中现有的 Kodi、Emby 与 Jellyfin 风格 .nfo 文件",
+                    "Prefer existing Kodi, Emby and Jellyfin .nfo sidecar files in folders",
+                    "フォルダー内の Kodi、Emby、Jellyfin 形式の .nfo ファイルを優先して解析",
+                    "폴더 내 기존 Kodi, Emby 및 Jellyfin 형식의 .nfo 파일을 우선 분석",
+                    "優先解析目錄中現有的 Kodi、Emby 與 Jellyfin 風格 .nfo 檔案",
+                ),
+                checked = config.nfoEnabled,
+                onCheckedChange = { enabled -> onConfigChange(config.copy(nfoEnabled = enabled)) },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TmdbSettingsDialog(
+    currentApiKey: String,
+    currentBaseUrl: String,
+    onSave: (apiKey: String, baseUrl: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var apiKey by remember { mutableStateOf(currentApiKey) }
+    var baseUrl by remember { mutableStateOf(currentBaseUrl) }
+    val trimmedBaseUrl = baseUrl.trim()
+    val urlInvalid = !isValidMetadataBaseUrl(trimmedBaseUrl)
+
+    SettingsInputDialog(
+        icon = Icons.Outlined.Movie,
+        title = "TMDB",
+        description = tr(
+            "填写自备的 TMDB API 密钥用于获取影视作品海报、剧集与简介；密钥留空即不启用。",
+            "Enter your TMDB API key to fetch movie and TV posters, episodes and overviews. Leave empty to disable.",
+            "映画やドラマのポスター、話数、あらすじを取得するための TMDB API キーを入力します。空欄にすると無効になります。",
+            "영화 및 TV 포스터, 회차, 줄거리를 가져올 TMDB API 키를 입력합니다. 비워 두면 사용하지 않습니다.",
+            "填寫自備的 TMDB API 金鑰以取得影視作品海報、劇集與簡介；金鑰留空即不啟用。",
+        ),
+        onSave = { onSave(apiKey.trim(), trimmedBaseUrl) },
+        saveEnabled = !urlInvalid,
+        onDismiss = onDismiss,
+    ) {
+        PikoTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = tr("API 密钥", "API key", "API キー", "API 키", "API 金鑰"),
+            supportingText = tr(
+                "支持 TMDB API Key 或 Bearer Read Access Token",
+                "Supports TMDB API Key or Bearer Read Access Token",
+                "TMDB API キーまたは Bearer トークンに対応",
+                "TMDB API 키 또는 Bearer 토큰 지원",
+                "支援 TMDB API Key 或 Bearer Read Access Token",
+            ),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        )
+        PikoTextField(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = tr("自定义镜像地址（可选）", "Custom mirror URL (optional)", "カスタムミラー URL（任意）", "사용자 지정 미러 주소 (선택)", "自訂鏡像位址（選填）"),
+            placeholder = "https://api.themoviedb.org/3",
+            isError = urlInvalid,
+            supportingText = tr(
+                "留空使用官方接口；填写时需以 http:// 或 https:// 开头",
+                "Leave empty for official endpoint; must start with http:// or https://",
+                "空欄で公式 API を使用。入力時は http:// または https:// で始めてください",
+                "비워 두면 공식 API 사용, 입력 시 http:// 또는 https://로 시작",
+                "留空使用官方介面；填寫時須以 http:// 或 https:// 開頭",
+            ),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+    }
+}
+
+@Composable
+internal fun BangumiSettingsDialog(
+    currentToken: String,
+    currentBaseUrl: String,
+    onSave: (token: String, baseUrl: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var token by remember { mutableStateOf(currentToken) }
+    var baseUrl by remember { mutableStateOf(currentBaseUrl) }
+    val trimmedBaseUrl = baseUrl.trim()
+    val urlInvalid = !isValidMetadataBaseUrl(trimmedBaseUrl)
+
+    SettingsInputDialog(
+        icon = Icons.Outlined.LiveTv,
+        title = "Bangumi",
+        description = tr(
+            "用于刮削动漫作品的中文标题、分集与演职信息。公开接口无需令牌，填写访问令牌可读取更多条目。",
+            "Scrapes anime titles, episodes and cast info. Public API works without a token; add an access token for broader access.",
+            "アニメのタイトル、エピソード、キャスト情報を取得します。公開 API はトークン不要ですが、入力すると取得範囲が広がります。",
+            "애니메이션 제목, 회차 및 출연진 정보를 수집합니다. 공개 API는 토큰 없이 동작하며, 토큰을 입력하면 더 많은 항목에 접근할 수 있습니다.",
+            "用於刮削動漫作品的中文標題、分集與演職資訊。公開介面無須權杖，填寫存取權杖可讀取更多條目。",
+        ),
+        onSave = { onSave(token.trim(), trimmedBaseUrl) },
+        saveEnabled = !urlInvalid,
+        onDismiss = onDismiss,
+    ) {
+        PikoTextField(
+            value = token,
+            onValueChange = { token = it },
+            label = tr("访问令牌（可选）", "Access token (optional)", "アクセストークン（任意）", "액세스 토큰 (선택)", "存取權杖（選填）"),
+            supportingText = tr(
+                "留空时仅使用公开接口",
+                "Uses public endpoint only when left empty",
+                "空欄時は公開 API のみを使用",
+                "비워 두면 공개 API만 사용",
+                "留空時僅使用公開介面",
+            ),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        )
+        PikoTextField(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = tr("自定义镜像地址（可选）", "Custom mirror URL (optional)", "カスタムミラー URL（任意）", "사용자 지정 미러 주소 (선택)", "自訂鏡像位址（選填）"),
+            placeholder = "https://api.bgm.tv",
+            isError = urlInvalid,
+            supportingText = tr(
+                "留空使用官方接口；填写时需以 http:// 或 https:// 开头",
+                "Leave empty for official endpoint; must start with http:// or https://",
+                "空欄で公式 API を使用。入力時は http:// または https:// で始めてください",
+                "비워 두면 공식 API 사용, 입력 시 http:// 또는 https://로 시작",
+                "留空使用官方介面；填寫時須以 http:// 或 https:// 開頭",
+            ),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+    }
+}
