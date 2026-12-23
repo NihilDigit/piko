@@ -348,7 +348,6 @@ fun MediaLibraryPosterWall(
                         modifier = Modifier.captionExclusion(),
                     )
                 }
-                Spacer(Modifier.weight(1f))
             }
         } else {
             null
@@ -978,7 +977,9 @@ private fun FeaturedCarouselItemCard(
 ) {
     val isEInk = LocalAppearance.current.isEInk
     val artworkSpec = remember(item) { item.resolveArtworkSpec() }
-    val imageModel = item.backdropUrl ?: artworkSpec.primaryUrl ?: item.posterUrl
+    val imageModel = item.backdropUrl.nonBlankArtwork()
+        ?: artworkSpec.primaryUrl
+        ?: item.posterUrl.nonBlankArtwork()
     val metaParts = remember(item) { formatWorkCardMetaParts(item) }
 
     Box(

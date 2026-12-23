@@ -262,7 +262,7 @@ private fun WorkHeroSection(
 
     Box(modifier = Modifier.fillMaxWidth()) {
         LibraryBackdropArtwork(
-            backdropUrl = detail.backdropUrl ?: detail.posterUrl,
+            backdropUrl = detail.backdropUrl.nonBlankArtwork() ?: detail.posterUrl.nonBlankArtwork(),
             isSpoilerBlurred = isSpoilerBlurred,
             fadeToColor = surfaceFade,
             stableId = "${detail.workKey}:backdrop",

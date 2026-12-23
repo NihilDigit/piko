@@ -162,7 +162,7 @@ private val FC2_PPV_REGEX = Regex("""(?i)\bfc2[-_\s]?ppv(?:[-_\s]?[0-9]+)?\b""")
 private val FC2_AV_KEY_REGEX = Regex("""(?i)^av:fc2(?:[-_\s0-9]|$)""")
 private val PORTRAIT_PROVIDERS = setOf("tmdb", "bgm", "bangumi", "tvmaze", "nfo")
 
-private fun Any?.nonBlankArtwork(): Any? = if (this is String && this.isBlank()) null else this
+internal fun Any?.nonBlankArtwork(): Any? = if (this is String && this.isBlank()) null else this
 
 /**
  * 判断作品是否为 FC2 编号作品（忽略大小写匹配 `FC2-PPV` 或 `av:FC2`）。
