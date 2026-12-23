@@ -257,9 +257,10 @@ fun PikoMainScaffold(
         val tabs by driveWorkspace.tabsFlow.collectAsStateWithLifecycle()
         val ids = remember(tabs) { tabs.mapTo(HashSet()) { it.id } }
         SideEffect { addLink.rebindTabIfMissing(ids, activeFileTab) }
-        LaunchedEffect(tabs.map { it.id }) {
-            addLink.rebindTabIfMissing(ids, driveWorkspace.activeTabId.value)
-            workspaceModel.tabs.retainTabs(ids)
+        LaunchedEffect(tabs.map { it.id }, activeFileTab) {
+            val active = driveWorkspace.activeTabId.value
+            addLink.rebindTabIfMissing(ids, active)
+            workspaceModel.tabs.retainTabs(ids + active)
         }
         ids
     }

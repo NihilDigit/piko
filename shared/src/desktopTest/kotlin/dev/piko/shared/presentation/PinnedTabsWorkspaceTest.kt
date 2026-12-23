@@ -1,5 +1,6 @@
 package dev.piko.shared.presentation
 
+import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.ImportPreviewLocation
 import dev.piko.shared.data.PikoDriveRepository
@@ -14,8 +15,11 @@ import dev.piko.shared.smoke.awaitUntil
 import dev.piko.shared.smoke.smoke
 import dev.piko.shared.sync.PinnedTabSync
 import dev.piko.shared.sync.RemoteSettingsStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -260,5 +264,50 @@ class PinnedTabsWorkspaceTest {
         assertEquals("", restored.tabsFlow.value.first { it.id == plainTab }.note)
         restored.close()
         peer.close()
+    }
+
+    @Test
+    fun `restoreLocation waits for pinned tabs before switching active tab and contexts`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val provider = server.provider()
+        val repository = PikoDriveRepository(provider, MemoryPreferences())
+        val backing = MemoryCacheStore()
+        val initial = DriveWorkspace(repository, backing, scope)
+        val savedTabId = initial.openTab(listOf(root, PikoPathBreadcrumb("folder-1", "Folder 1")))
+        initial.closeTab(initial.tabsFlow.value.first { it.id != savedTabId }.id)
+        initial.flushPersistence()
+        initial.close()
+
+        val pinnedReadEntered = CompletableDeferred<Unit>()
+        val allowPinnedRead = CompletableDeferred<Unit>()
+        val gatedCache = object : PikoCacheStore by backing {
+            override suspend fun read(key: String): String? {
+                if (key.startsWith("pinned-tabs-")) {
+                    pinnedReadEntered.complete(Unit)
+                    allowPinnedRead.await()
+                }
+                return backing.read(key)
+            }
+        }
+
+        val restored = DriveWorkspace(repository, gatedCache, scope)
+        val placeholderId = restored.activeTabId.value
+        assertNotEquals(savedTabId, placeholderId)
+        val restoreJob = scope.async { restored.restoreLocation() }
+        pinnedReadEntered.await()
+        repeat(5) { yield() }
+
+        // While waiting for pinned tabs, activeTabId/contexts/tabsFlow must remain on the placeholder tab
+        // so the hosting DriveScreen is not disposed mid-restore.
+        assertEquals(placeholderId, restored.activeTabId.value)
+        assertEquals(listOf(placeholderId), restored.contextsFlow.value.map { it.id })
+        assertEquals(listOf(placeholderId), restored.tabsFlow.value.map { it.id })
+
+        allowPinnedRead.complete(Unit)
+        assertTrue(restoreJob.await())
+        assertEquals(savedTabId, restored.activeTabId.value)
+        assertEquals(listOf(savedTabId), restored.contextsFlow.value.map { it.id })
+        assertEquals(listOf(savedTabId), restored.tabsFlow.value.map { it.id })
+        restored.close()
     }
 }

@@ -424,8 +424,17 @@ class DriveWorkspace(
         val saved = runSuspendCatching { tabsJson.decodeFromString(SavedTabs.serializer(), raw) }
             .logFailure(TAG, "Failed to decode saved tabs snapshot; resetting to root")
             .getOrNull() ?: return false
+        // A remote tombstone is authoritative over an older local tab snapshot.
+        // Wait for pinned tabs before mutating activeTabId/contexts, otherwise switching contexts
+        // disposes the caller's DriveScreen and cancels this suspend call before publishTabs() runs.
+        val records = pinnedTabs.awaitAccountReady(account) ?: return false
         // 读取缓存期间可能已经导航或换号，旧的恢复结果不能覆盖用户刚打开的位置。
-        if (!canRestoreSavedTabs || highlightRequests.value != initialHighlightRevision || repository.currentAccount != account) return false
+        if (
+            !canRestoreSavedTabs ||
+            highlightRequests.value != initialHighlightRevision ||
+            navigationAccount.value != account ||
+            repository.currentAccount != account
+        ) return false
         // Older releases saved duplicate report positions as tabs. Their task state was never saved,
         // so only actual file positions can be restored into this workspace.
         repository.localMounts.all()
@@ -452,9 +461,6 @@ class DriveWorkspace(
         canRestoreSavedTabs = false
         contexts.restoreFilesPreservingAux(_tabs.value.map { it.id }, active.id)
         forgetFoldersOutsideStack()
-        // A remote tombstone is authoritative over an older local tab snapshot.
-        val records = pinnedTabs.awaitAccountReady(account) ?: return false
-        if (navigationAccount.value != account || repository.currentAccount != account) return false
         reconciledPinRecords = emptyMap()
         reconcilePinnedTabs(records)
         _tabs.value.forEachIndexed { index, tab ->
