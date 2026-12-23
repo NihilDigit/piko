@@ -406,6 +406,113 @@ class LibraryProjectionTest {
     }
 
     @Test
+    fun `deduplicates identical fileId and identical gcid copies within a unit while keeping distinct versions`() {
+        val files = listOf(
+            LibraryFileInput("root", "", "Dramas", isFolder = true),
+            LibraryFileInput("dir-orig", "root", "[DBD-Raws][命运石之门][MKV]", isFolder = true),
+            LibraryFileInput("dir-copy", "root", "[DBD-Raws][命运石之门][MKV](1)", isFolder = true),
+            LibraryFileInput(
+                fileId = "ep1-copy",
+                parentId = "dir-copy",
+                name = "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                gcid = "cf4df44ea3c6e05f4f7dda89b64e03156e95e9f0",
+                sizeBytes = 583_534_467L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "ep1-orig",
+                parentId = "dir-orig",
+                name = "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                gcid = "CF4DF44EA3C6E05F4F7DDA89B64E03156E95E9F0",
+                sizeBytes = 583_534_467L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "ep23-normal",
+                parentId = "dir-orig",
+                name = "[DBD-Raws][Steins;Gate][23][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                gcid = "51E5F42B3B2D0271D21E248564F4E30AF695F221",
+                sizeBytes = 719_738_729L,
+                isVideo = true,
+            ),
+            LibraryFileInput(
+                fileId = "ep23-beta",
+                parentId = "dir-orig",
+                name = "[DBD-Raws][Steins;Gate][23][Beta.Ver][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                gcid = "69C1B3DAF8E72AAC4F5C5C1424833B0CD8A04DFA",
+                sizeBytes = 503_513_033L,
+                isVideo = true,
+            ),
+        )
+
+        val metadata = mapOf(
+            "bgm:10380" to WorkMetadata(
+                canonicalKey = "bgm:10380",
+                title = "命运石之门",
+                kind = WorkKind.ANIME,
+                providerId = "bangumi",
+                updatedAt = 300L,
+            ),
+        )
+
+        val bindings = listOf(
+            // Duplicate binding for the same fileId with different partIndex/confidence + identical gcid across two folders
+            WorkBinding(
+                gcid = "CF4DF44EA3C6E05F4F7DDA89B64E03156E95E9F0",
+                fallbackFileId = "ep1-orig",
+                workKey = "bgm:10380",
+                unitKey = "E01",
+                role = BindingRole.MAIN,
+                versionAttrs = setOf("1080p", "HEVC", "10bit", "BDRip"),
+                source = BindingSource.AUTO,
+                confidence = 0.85f,
+            ),
+            WorkBinding(
+                gcid = null,
+                fallbackFileId = "ep1-orig",
+                workKey = "bgm:10380",
+                unitKey = "E01",
+                partIndex = 1,
+                role = BindingRole.MAIN,
+                versionAttrs = setOf("1080p"),
+                source = BindingSource.AUTO,
+                confidence = 0.5f,
+            ),
+            WorkBinding(
+                gcid = "51E5F42B3B2D0271D21E248564F4E30AF695F221",
+                fallbackFileId = "ep23-normal",
+                workKey = "bgm:10380",
+                unitKey = "E23",
+                role = BindingRole.MAIN,
+                versionAttrs = setOf("1080p"),
+            ),
+            WorkBinding(
+                gcid = "69C1B3DAF8E72AAC4F5C5C1424833B0CD8A04DFA",
+                fallbackFileId = "ep23-beta",
+                workKey = "bgm:10380",
+                unitKey = "E23",
+                role = BindingRole.MAIN,
+                versionAttrs = setOf("1080p"),
+            ),
+        )
+
+        val projection = projectLibrary(files = files, metadataByKey = metadata, bindings = bindings)
+
+        // Duplicate folder copy must NOT spawn an unscraped collection card.
+        assertEquals(1, projection.works.size)
+        val detail = assertNotNull(projection.detailFor("bgm:10380"))
+        val ep01 = detail.units.first { it.unitKey == "E01" }
+        assertEquals(1, ep01.versions.versionCount)
+        // Shorter-path original folder copy wins over the "(1)" duplicate folder copy.
+        assertEquals("ep1-orig", ep01.versions.versions.single().fileId)
+
+        // Distinct gcid versions for Episode 23 (normal + Beta.Ver) remain intact.
+        val ep23 = detail.units.first { it.unitKey == "E23" }
+        assertEquals(2, ep23.versions.versionCount)
+        assertEquals(setOf("ep23-normal", "ep23-beta"), ep23.versions.versions.map { it.fileId }.toSet())
+    }
+
+    @Test
     fun `MultiVersionGroup enforces read-only invariant`() {
         assertFailsWith<IllegalArgumentException> {
             MultiVersionGroup(workKey = "tmdb:movie:1", versions = emptyList(), isReadOnly = false)

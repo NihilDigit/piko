@@ -2,6 +2,8 @@ package dev.piko.shared.library
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -269,5 +271,103 @@ class LibraryClueExtractorTest {
         assertNotNull(ep01.scrapeGroupKey)
         assertEquals(ep01.scrapeGroupKey, iv01.scrapeGroupKey)
         assertEquals(ep01.scrapeGroupKey, cm.scrapeGroupKey)
+    }
+
+    @Test
+    fun `golden regression - Steins Gate main episode and Cognitive Computing spin-off never collide and no false Chinese subtitle badge`() {
+        val packFolder = "[DBD-Raws][命运石之门][01-24TV全集+SP+剧场版+特典映像][1080P][BDRip][HEVC-10bit][简繁日双语外挂][FLAC][MKV]"
+
+        val mainEp01 = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "sg_ep01",
+                parentId = "sg_dir",
+                name = "[DBD-Raws][Steins;Gate][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                isVideo = true,
+            ),
+            parentFolderName = packFolder,
+        )
+        val spinoffEp01 = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "sg_cc_01",
+                parentId = "sg_dir",
+                name = "[DBD-Raws][Steins;Gate][Soumei Eichi no Cognitive Computing][01][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                isVideo = true,
+            ),
+            parentFolderName = packFolder,
+        )
+        val ep23Beta = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "sg_ep23_beta",
+                parentId = "sg_dir",
+                name = "[DBD-Raws][Steins;Gate][23][Beta.Ver][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+                isVideo = true,
+            ),
+            parentFolderName = packFolder,
+        )
+
+        assertEquals("Steins;Gate", mainEp01.title)
+        assertEquals(BindingRole.MAIN, mainEp01.role)
+        assertEquals(1, mainEp01.episodeNumber)
+        assertEquals("E01", mainEp01.unitKey)
+        assertFalse("中字" in mainEp01.versionAttrs, "Parent folder subtitle tag must not leak into raw MKV")
+
+        assertEquals("Steins;Gate Soumei Eichi no Cognitive Computing", spinoffEp01.title)
+        assertNotEquals(mainEp01.scrapeGroupKey, spinoffEp01.scrapeGroupKey)
+        assertFalse(
+            spinoffEp01.alternateTitles.any { it == "命运石之门" },
+            "Spin-off must not inherit parent pack folder title as alternate fallback",
+        )
+        assertFalse("中字" in spinoffEp01.versionAttrs, "'Eichi' and parent folder must not trigger false 中字")
+
+        // Post-episode version tag [Beta.Ver] stays in main Steins;Gate work on E23.
+        assertEquals("Steins;Gate", ep23Beta.title)
+        assertEquals(mainEp01.scrapeGroupKey, ep23Beta.scrapeGroupKey)
+        assertEquals(23, ep23Beta.episodeNumber)
+        assertEquals("E23", ep23Beta.unitKey)
+        assertFalse("中字" in ep23Beta.versionAttrs)
+
+        // Explicit subtitle markers in the filename itself still attach 中字.
+        val withExplicitSub = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "sub_ep",
+                parentId = "anime",
+                name = "[smzase&Y-Raws] Saijo no Osewa - S01E08 - [CHI_JPN][WebRip H265 10bit 1080P].mkv",
+                isVideo = true,
+            ),
+        )
+        assertTrue("中字" in withExplicitSub.versionAttrs)
+
+        // Files inside an OVA/Specials folder are classified as EXTRA and never claim main E01.
+        val ovaInFolder = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "ova_01",
+                parentId = "ova_dir",
+                name = "[DBD-Raws][Steins;Gate][01][1080P][BDRip].mkv",
+                isVideo = true,
+            ),
+            parentFolderName = "OVA",
+            grandParentFolderName = packFolder,
+        )
+        assertEquals(BindingRole.EXTRA, ovaInFolder.role)
+        assertNull(ovaInFolder.unitKey)
+    }
+
+    @Test
+    fun `golden regression - Roger Waters The Wall 2014 BluRay movie extraction`() {
+        val clue = LibraryClueExtractor.extract(
+            file = LibraryFileInput(
+                fileId = "rw_wall",
+                parentId = "rw_dir",
+                name = "Roger.Waters-The.Wall.2014.Bluray.1080p.TrueHD-7.1.Atm.x264-Grym.mkv",
+                isVideo = true,
+            ),
+            parentFolderName = "Roger.Waters-The.Wall.2014.Bluray.1080p.TrueHD-7.1.Atm.x264-Grym",
+        )
+        assertEquals("Roger Waters The Wall", clue.title)
+        assertEquals(2014, clue.year)
+        assertEquals(WorkKind.MOVIE, clue.kindHint)
+        assertEquals(BindingRole.MAIN, clue.role)
+        assertNull(clue.episodeNumber)
+        assertFalse("中字" in clue.versionAttrs)
     }
 }
