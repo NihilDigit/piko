@@ -4,6 +4,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +15,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,6 +65,7 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -102,27 +108,40 @@ import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.piko.data.auth.AppLanguage
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.net.ProxyMode
 import dev.piko.shared.net.ProxySetting
 import dev.piko.shared.state.BrowserAuthState
+import dev.piko.shared.state.DeviceAuthMode
 import dev.piko.shared.state.LoginAccountMode
 import dev.piko.shared.state.LoginState
 import dev.piko.shared.state.PhoneRegions
@@ -740,11 +759,11 @@ private fun LoginForm(
                 Spacer(Modifier.height(24.dp))
             }
 
-            if (browserAuth is BrowserAuthState.AwaitingConfirmation) {
+            if (browserAuth is BrowserAuthState.AwaitingConfirmation && browserAuth.mode == DeviceAuthMode.GOOGLE) {
                 GoogleConfirmationCard(
                     waiting = browserAuth,
                     errorMessage = errorMessage,
-                    onReopenBrowser = { state.reopenBrowser(platform::openUrl) },
+                    onOpenBrowser = { state.openBrowser(platform::openUrl) },
                     onCopyLink = {
                         platform.copyToClipboard(
                             label = "PikPak Google Sign-In",
@@ -754,7 +773,9 @@ private fun LoginForm(
                     onCancel = state::cancelGoogleLogin,
                 )
             } else {
-                val accountModes = remember { listOf(LoginAccountMode.EMAIL, LoginAccountMode.PHONE) }
+                val accountModes = remember {
+                    listOf(LoginAccountMode.EMAIL, LoginAccountMode.PHONE, LoginAccountMode.QR_CODE)
+                }
                 val toggleColors = ToggleButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
@@ -775,6 +796,7 @@ private fun LoginForm(
                                 text = when (mode) {
                                     LoginAccountMode.EMAIL -> tr("邮箱", "Email", "メール", "이메일", "信箱")
                                     LoginAccountMode.PHONE -> tr("手机号", "Phone", "電話番号", "전화번호", "手機號碼")
+                                    LoginAccountMode.QR_CODE -> tr("扫码", "QR code", "QRコード", "QR 코드", "掃碼")
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -785,6 +807,19 @@ private fun LoginForm(
                 Spacer(Modifier.height(12.dp))
 
                 when (state.accountMode) {
+                    LoginAccountMode.QR_CODE -> {
+                        QrLoginInlinePanel(
+                            browserAuth = browserAuth,
+                            errorMessage = errorMessage,
+                            onRefresh = state::refreshQrLogin,
+                            onCopyLink = { url ->
+                                platform.copyToClipboard(
+                                    label = "PikPak QR Sign-In",
+                                    text = url,
+                                )
+                            },
+                        )
+                    }
                     LoginAccountMode.EMAIL -> {
                         OutlinedTextField(
                             value = state.account,
@@ -879,51 +914,53 @@ private fun LoginForm(
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                OutlinedSecureTextField(
-                    state = passwordField,
-                    label = { Text(stringResource(Res.string.text_password)) },
-                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                contentDescription = if (passwordVisible) tr("隐藏密码", "Hide password", "パスワードを隠す", "비밀번호 숨기기", "隱藏密碼") else tr("显示密码", "Show password", "パスワードを表示", "비밀번호 표시", "顯示密碼"),
-                            )
+                if (state.accountMode != LoginAccountMode.QR_CODE) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedSecureTextField(
+                        state = passwordField,
+                        label = { Text(stringResource(Res.string.text_password)) },
+                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                    contentDescription = if (passwordVisible) tr("隐藏密码", "Hide password", "パスワードを隠す", "비밀번호 숨기기", "隱藏密碼") else tr("显示密码", "Show password", "パスワードを表示", "비밀번호 표시", "顯示密碼"),
+                                )
+                            }
+                        },
+                        textObfuscationMode = when {
+                            passwordVisible -> TextObfuscationMode.Visible
+                            platform.revealsLastTypedPassword -> TextObfuscationMode.RevealLastTyped
+                            else -> TextObfuscationMode.Hidden
+                        },
+                        enabled = !isBusy,
+                        isError = errorMessage != null,
+                        supportingText = errorMessage?.let { msg -> { Text(msg) } },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(passwordFocus)
+                            .semantics { contentType = ContentType.Password },
+                        shape = MaterialTheme.shapes.largeIncreased,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        onKeyboardAction = { state.login() },
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    Button(
+                        onClick = state::login,
+                        enabled = state.canSubmit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ButtonDefaults.MediumContainerHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        if (state.isLoggingIn) {
+                            InlineLoadingIndicator(color = LocalContentColor.current)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(Res.string.text_signing_in))
+                        } else {
+                            Text(stringResource(Res.string.text_sign_in))
                         }
-                    },
-                    textObfuscationMode = when {
-                        passwordVisible -> TextObfuscationMode.Visible
-                        platform.revealsLastTypedPassword -> TextObfuscationMode.RevealLastTyped
-                        else -> TextObfuscationMode.Hidden
-                    },
-                    enabled = !isBusy,
-                    isError = errorMessage != null,
-                    supportingText = errorMessage?.let { msg -> { Text(msg) } },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(passwordFocus)
-                        .semantics { contentType = ContentType.Password },
-                    shape = MaterialTheme.shapes.largeIncreased,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    onKeyboardAction = { state.login() },
-                )
-                Spacer(Modifier.height(20.dp))
-                Button(
-                    onClick = state::login,
-                    enabled = state.canSubmit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(ButtonDefaults.MediumContainerHeight),
-                    contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    if (state.isLoggingIn) {
-                        InlineLoadingIndicator(color = LocalContentColor.current)
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(Res.string.text_signing_in))
-                    } else {
-                        Text(stringResource(Res.string.text_sign_in))
                     }
                 }
 
@@ -943,9 +980,9 @@ private fun LoginForm(
                 }
                 Spacer(Modifier.height(16.dp))
 
-                val isStartingGoogle = browserAuth is BrowserAuthState.Starting
+                val startingGoogle = (browserAuth as? BrowserAuthState.Starting)?.mode == DeviceAuthMode.GOOGLE
                 OutlinedButton(
-                    onClick = { state.startGoogleLogin(platform::openUrl) },
+                    onClick = state::startGoogleLogin,
                     enabled = !isBusy,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -953,7 +990,7 @@ private fun LoginForm(
                     contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
                     shapes = ButtonDefaults.shapes(),
                 ) {
-                    if (isStartingGoogle) {
+                    if (startingGoogle) {
                         InlineLoadingIndicator(color = LocalContentColor.current)
                         Spacer(Modifier.width(10.dp))
                         Text(
@@ -1252,7 +1289,7 @@ private fun DialCodeOptionRow(
 private fun GoogleConfirmationCard(
     waiting: BrowserAuthState.AwaitingConfirmation,
     errorMessage: String?,
-    onReopenBrowser: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onCopyLink: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -1311,13 +1348,23 @@ private fun GoogleConfirmationCard(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = tr(
-                    "已在默认浏览器打开 Google 选号页。完成 Google 登录后，在跳回的 PikPak 页面点击「确认登录」即可自动进入 Piko。",
-                    "Opened Google sign-in in your default browser. After choosing your Google account, click “Confirm” on the PikPak page to finish.",
-                    "既定のブラウザで Google ログインを開きました。Google アカウントを選択後、PikPak の画面で「ログインを確認」を押すと自動で完了します。",
-                    "기본 브라우저에서 Google 로그인을 열었습니다. Google 계정을 선택한 뒤 PikPak 페이지에서 '로그인 확인'을 누르면 자동으로 완료됩니다.",
-                    "已在預設瀏覽器開啟 Google 選號頁。完成 Google 登入後，在跳回的 PikPak 頁面點選「確認登入」即可自動進入 Piko。",
-                ),
+                text = if (waiting.browserOpened) {
+                    tr(
+                        "已在浏览器打开登录页，确认授权后将自动完成登录。",
+                        "Sign-in page opened in your browser. Piko will finish signing in once you confirm.",
+                        "ブラウザでログインページを開きました。承認すると自動でログインが完了します。",
+                        "브라우저에서 로그인 페이지를 열었습니다. 승인하면 자동으로 로그인이 완료됩니다.",
+                        "已在瀏覽器開啟登入頁，確認授權後將自動完成登入。",
+                    )
+                } else {
+                    tr(
+                        "打开浏览器登录 Google 账号，并在 PikPak 页面确认授权。",
+                        "Open your browser to sign in with Google, then confirm on the PikPak page.",
+                        "ブラウザで Google アカウントにログインし、PikPak の画面で承認してください。",
+                        "브라우저에서 Google 계정으로 로그인한 뒤 PikPak 페이지에서 승인해 주세요.",
+                        "開啟瀏覽器登入 Google 帳號，並在 PikPak 頁面確認授權。",
+                    )
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -1359,16 +1406,19 @@ private fun GoogleConfirmationCard(
                 CompactProgressIndicator(size = 18.dp)
                 Text(
                     text = tr(
-                        "等待确认中，有效剩余 $mins:$secs",
+                        "等待确认，剩余 $mins:$secs",
                         "Waiting for confirmation ($mins:$secs left)",
                         "確認待機中（残り $mins:$secs）",
-                        "확인 대기 중 (남은 시간 $mins:$secs)",
-                        "等待確認中，有效剩餘 $mins:$secs",
+                        "확인 대기 중 ($mins:$secs 남음)",
+                        "等待確認，剩餘 $mins:$secs",
                     ),
                     style = MaterialTheme.typography.labelMedium.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            Spacer(Modifier.height(14.dp))
+            QrLoginBlankButtonHint()
 
             if (errorMessage != null) {
                 Spacer(Modifier.height(12.dp))
@@ -1382,7 +1432,7 @@ private fun GoogleConfirmationCard(
 
             Spacer(Modifier.height(18.dp))
             Button(
-                onClick = onReopenBrowser,
+                onClick = onOpenBrowser,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(ButtonDefaults.MediumContainerHeight),
@@ -1391,7 +1441,13 @@ private fun GoogleConfirmationCard(
             ) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(tr("重新打开浏览器", "Open browser again", "ブラウザをもう一度開く", "브라우저 다시 열기", "重新開啟瀏覽器"))
+                Text(
+                    if (waiting.browserOpened) {
+                        tr("重新打开浏览器", "Open browser again", "ブラウザをもう一度開く", "브라우저 다시 열기", "重新開啟瀏覽器")
+                    } else {
+                        tr("打开浏览器登录", "Open browser to sign in", "ブラウザでログインを開く", "브라우저에서 로그인 열기", "開啟瀏覽器登入")
+                    },
+                )
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
@@ -1421,8 +1477,537 @@ private fun GoogleConfirmationCard(
             }
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) {
-                Text(tr("取消等待并返回", "Cancel", "キャンセル", "취소", "取消等待並返回"))
+                Text(tr("取消", "Cancel", "キャンセル", "취소", "取消"))
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun QrLoginInlinePanel(
+    browserAuth: BrowserAuthState,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onCopyLink: (String) -> Unit,
+) {
+    val waiting = (browserAuth as? BrowserAuthState.AwaitingConfirmation)
+        ?.takeIf { it.mode == DeviceAuthMode.QR_CODE }
+    val isStarting = (browserAuth as? BrowserAuthState.Starting)?.mode == DeviceAuthMode.QR_CODE
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (waiting == null) {
+                if (isStarting) {
+                    Spacer(Modifier.height(24.dp))
+                    CompactProgressIndicator(size = 28.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = tr(
+                            "正在生成二维码…",
+                            "Generating QR code…",
+                            "QR コードを作成中…",
+                            "QR 코드 생성 중…",
+                            "正在產生二維碼…",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    FilledTonalButton(
+                        onClick = onRefresh,
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("重新生成二维码", "Regenerate QR code", "QR コードを再作成", "QR 코드 다시 생성", "重新產生二維碼"))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            } else {
+                var remainingSeconds by remember(waiting.txId) {
+                    mutableLongStateOf((waiting.expiresAtEpochSec - Clock.System.now().epochSeconds).coerceAtLeast(0L))
+                }
+                var linkCopied by remember(waiting.txId) { mutableStateOf(false) }
+                LaunchedEffect(waiting.txId) {
+                    while (true) {
+                        val left = (waiting.expiresAtEpochSec - Clock.System.now().epochSeconds).coerceAtLeast(0L)
+                        remainingSeconds = left
+                        if (left <= 0L) break
+                        delay(1_000L)
+                    }
+                }
+                LaunchedEffect(linkCopied) {
+                    if (linkCopied) {
+                        delay(2_000L)
+                        linkCopied = false
+                    }
+                }
+
+                val expired = remainingSeconds <= 0L
+                val mins = (remainingSeconds / 60L).toString().padStart(2, '0')
+                val secs = (remainingSeconds % 60L).toString().padStart(2, '0')
+                val qrMatrix = remember(waiting.qrLoginUrl) {
+                    runCatching { QrCodeMatrix.encode(waiting.qrLoginUrl) }.getOrNull()
+                }
+
+                Text(
+                    text = tr(
+                        "使用 PikPak 客户端或手机浏览器扫码，并在页面中确认授权。",
+                        "Scan with the PikPak app or your phone browser, then confirm on the page.",
+                        "PikPak アプリまたはスマートフォンのブラウザで読み取り、画面で承認してください。",
+                        "PikPak 앱이나 휴대폰 브라우저로 스캔한 뒤 페이지에서 승인해 주세요.",
+                        "使用 PikPak 用戶端或手機瀏覽器掃碼，並在頁面中確認授權。",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                if (qrMatrix != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        // Always keep a crisp white quiet zone so scanners read reliably in dark theme too.
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        ) {
+                            QrCodeCanvas(
+                                matrix = qrMatrix,
+                                modifier = Modifier
+                                    .padding(14.dp)
+                                    .size(168.dp),
+                            )
+                        }
+                        if (expired) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onRefresh,
+                                    shapes = ButtonDefaults.shapes(),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(tr("刷新二维码", "Refresh QR code", "QR コードを更新", "QR 코드 새로고침", "重新整理二維碼"))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!expired) {
+                        CompactProgressIndicator(size = 18.dp)
+                    }
+                    Text(
+                        text = if (expired) {
+                            tr("二维码已过期", "QR code expired", "QR コードの有効期限が切れました", "QR 코드가 만료되었습니다", "二維碼已過期")
+                        } else {
+                            tr(
+                                "等待确认，剩余 $mins:$secs",
+                                "Waiting for confirmation ($mins:$secs left)",
+                                "確認待機中（残り $mins:$secs）",
+                                "확인 대기 중 ($mins:$secs 남음)",
+                                "等待確認，剩餘 $mins:$secs",
+                            )
+                        },
+                        style = MaterialTheme.typography.labelMedium.tabular,
+                        color = if (expired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                QrLoginBlankButtonHint()
+
+                if (errorMessage != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                TextButton(
+                    onClick = {
+                        onCopyLink(waiting.qrLoginUrl)
+                        linkCopied = true
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(
+                        imageVector = if (linkCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (linkCopied) {
+                            tr("已复制登录链接", "Sign-in link copied", "リンクをコピーしました", "로그인 링크 복사됨", "已複製登入連結")
+                        } else {
+                            tr("复制登录链接", "Copy sign-in link", "ログインリンクをコピー", "로그인 링크 복사", "複製登入連結")
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrCodeCanvas(
+    matrix: QrCodeMatrix,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.clearAndSetSemantics {}) {
+        val n = matrix.size
+        val cell = minOf(size.width, size.height) / n
+        val offsetX = (size.width - cell * n) / 2f
+        val offsetY = (size.height - cell * n) / 2f
+        val moduleColor = Color(0xFF111318)
+        // Slight overlap (+0.5px) prevents hairline antialiasing seams between adjacent dark modules.
+        val drawCell = cell + 0.5f
+        for (y in 0 until n) {
+            for (x in 0 until n) {
+                if (matrix[x, y]) {
+                    drawRect(
+                        color = moduleColor,
+                        topLeft = Offset(offsetX + x * cell, offsetY + y * cell),
+                        size = Size(drawCell, drawCell),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * PikPak `/drive/qr-login` 按钮样式引用未定义的 `--primary-color` 导致白底白字隐身时的操作示意。
+ */
+@Composable
+private fun QrLoginBlankButtonHint(
+    modifier: Modifier = Modifier,
+) {
+    val switchAccountLabel = tr(
+        "切换账号",
+        "Switch account",
+        "アカウント切替",
+        "계정 전환",
+        "切換帳號",
+    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QrLoginBlankButtonSchematic(
+                switchAccountLabel = switchAccountLabel,
+                modifier = Modifier.size(width = 104.dp, height = 120.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = tr(
+                        "看不到确认按钮？",
+                        "Can’t see the confirm button?",
+                        "確認ボタンが見えない場合",
+                        "확인 버튼이 보이지 않나요?",
+                        "看不到確認按鈕？",
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = tr(
+                        "PikPak 网页目前存在显示问题，确认按钮可能不可见。点击「切换账号」上方的空白处即可确认登录。",
+                        "PikPak’s web page currently has a display issue that hides the confirm button. Tap the blank area above “Switch account” to confirm.",
+                        "現在 PikPak のウェブページに表示不具合があり、確認ボタンが見えないことがあります。「アカウント切替」の上の空白部分をタップして確認してください。",
+                        "현재 PikPak 웹페이지의 표시 오류로 확인 버튼이 보이지 않을 수 있습니다. ‘계정 전환’ 위쪽의 빈 영역을 눌러 로그인을 확인하세요.",
+                        "PikPak 網頁目前存在顯示問題，確認按鈕可能不可見。點選「切換帳號」上方的空白處即可確認登入。",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrLoginBlankButtonSchematic(
+    switchAccountLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val reducedMotion = LocalPikoMotion.current.reduced
+    val textMeasurer = rememberTextMeasurer()
+
+    val cycle = if (reducedMotion) {
+        0.42f
+    } else {
+        val transition = rememberInfiniteTransition(label = "qrBlankHintClick")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2_400, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "qrBlankHintPhase",
+        ).value
+    }
+
+    val pageFill = colorScheme.surface
+    val pageBorder = colorScheme.outlineVariant
+    val iconStroke = colorScheme.outline
+    val titleBar = colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+    val subtitleBar = colorScheme.onSurfaceVariant.copy(alpha = 0.24f)
+    val primary = colorScheme.primary
+    val targetFill = colorScheme.primaryContainer
+    val switchLabelColor = colorScheme.onSurfaceVariant
+    val switchLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        color = switchLabelColor,
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.Normal,
+    )
+    val cursorFill = colorScheme.onSurface
+    val cursorOutline = colorScheme.surface
+
+    Canvas(
+        modifier = modifier.clearAndSetSemantics {},
+    ) {
+        val w = size.width
+        val h = size.height
+        val pageRadius = 10.dp.toPx()
+
+        // Mini browser page card
+        drawRoundRect(
+            color = pageFill,
+            size = size,
+            cornerRadius = CornerRadius(pageRadius, pageRadius),
+        )
+        drawRoundRect(
+            color = pageBorder,
+            size = size,
+            cornerRadius = CornerRadius(pageRadius, pageRadius),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        // Subtle browser address bar line
+        val headerY = h * 0.125f
+        drawLine(
+            color = pageBorder.copy(alpha = 0.7f),
+            start = Offset(0f, headerY),
+            end = Offset(w, headerY),
+            strokeWidth = 0.75.dp.toPx(),
+        )
+        val urlPillW = w * 0.48f
+        val urlPillH = 3.dp.toPx()
+        drawRoundRect(
+            color = pageBorder.copy(alpha = 0.7f),
+            topLeft = Offset((w - urlPillW) / 2f, (headerY - urlPillH) / 2f),
+            size = Size(urlPillW, urlPillH),
+            cornerRadius = CornerRadius(urlPillH / 2f, urlPillH / 2f),
+        )
+
+        // Mini monitor + play triangle icon matching PikPak's qr-login page
+        val monitorW = w * 0.30f
+        val monitorH = monitorW * 0.66f
+        val monitorX = (w - monitorW) / 2f
+        val monitorY = h * 0.19f
+        val monitorStrokePx = 1.2.dp.toPx()
+        drawRoundRect(
+            color = iconStroke,
+            topLeft = Offset(monitorX, monitorY),
+            size = Size(monitorW, monitorH),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(width = monitorStrokePx),
+        )
+        val standW = monitorW * 0.44f
+        val standY = monitorY + monitorH + 2.5.dp.toPx()
+        drawLine(
+            color = iconStroke,
+            start = Offset((w - standW) / 2f, standY),
+            end = Offset((w + standW) / 2f, standY),
+            strokeWidth = monitorStrokePx,
+            cap = StrokeCap.Round,
+        )
+        val playCx = w / 2f + 0.5.dp.toPx()
+        val playCy = monitorY + monitorH / 2f
+        val playR = monitorH * 0.24f
+        val playPath = Path().apply {
+            moveTo(playCx - playR * 0.75f, playCy - playR)
+            lineTo(playCx + playR, playCy)
+            lineTo(playCx - playR * 0.75f, playCy + playR)
+            close()
+        }
+        drawPath(path = playPath, color = iconStroke.copy(alpha = 0.7f))
+
+        // Skeleton lines for account request title & subtitle
+        val line1W = w * 0.62f
+        val line1H = 3.dp.toPx()
+        val line1Y = standY + 6.dp.toPx()
+        drawRoundRect(
+            color = titleBar,
+            topLeft = Offset((w - line1W) / 2f, line1Y),
+            size = Size(line1W, line1H),
+            cornerRadius = CornerRadius(line1H / 2f, line1H / 2f),
+        )
+        val line2W = w * 0.40f
+        val line2H = 2.5.dp.toPx()
+        val line2Y = line1Y + line1H + 4.dp.toPx()
+        drawRoundRect(
+            color = subtitleBar,
+            topLeft = Offset((w - line2W) / 2f, line2Y),
+            size = Size(line2W, line2H),
+            cornerRadius = CornerRadius(line2H / 2f, line2H / 2f),
+        )
+
+        // Click timeline:
+        // 0.00..0.10 fade in at start, 0.06..0.34 move in, 0.34..0.52 press + release,
+        // 0.40..0.76 ripple, 0.76..0.88 fade out in place, 0.88..1.00 pause before teleport reset
+        fun smoothStep(edge0: Float, edge1: Float, x: Float): Float {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+        val approach = if (reducedMotion) 1f else smoothStep(0.06f, 0.34f, cycle)
+        val cursorAlpha = if (reducedMotion) {
+            1f
+        } else {
+            smoothStep(0.00f, 0.10f, cycle) * (1f - smoothStep(0.76f, 0.88f, cycle))
+        }
+        val pressDown = if (reducedMotion) {
+            0f
+        } else {
+            smoothStep(0.34f, 0.41f, cycle) * (1f - smoothStep(0.45f, 0.54f, cycle))
+        }
+        val rippleProgress = if (reducedMotion) 0.45f else ((cycle - 0.40f) / 0.36f).coerceIn(0f, 1f)
+        val showRipple = reducedMotion || cycle in 0.40f..0.76f
+
+        // Dashed highlight where the invisible Confirm button sits
+        val btnW = w * 0.76f
+        val btnH = 18.dp.toPx()
+        val btnX = (w - btnW) / 2f
+        val btnY = h * 0.59f
+        val btnRadius = 5.dp.toPx()
+        val fillAlpha = 0.42f + pressDown * 0.45f
+        drawRoundRect(
+            color = targetFill.copy(alpha = fillAlpha),
+            topLeft = Offset(btnX, btnY),
+            size = Size(btnW, btnH),
+            cornerRadius = CornerRadius(btnRadius, btnRadius),
+        )
+        drawRoundRect(
+            color = primary,
+            topLeft = Offset(btnX, btnY),
+            size = Size(btnW, btnH),
+            cornerRadius = CornerRadius(btnRadius, btnRadius),
+            style = Stroke(
+                width = 1.25.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(
+                    intervals = floatArrayOf(4.dp.toPx(), 3.dp.toPx()),
+                    phase = 0f,
+                ),
+            ),
+        )
+
+        // "Switch account" anchor label below the blank button (drawn before pointer so pointer sits on top)
+        val maxLabelWidth = (w - 10.dp.toPx()).toInt().coerceAtLeast(1)
+        val measured = textMeasurer.measure(
+            text = switchAccountLabel,
+            style = switchLabelStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            constraints = Constraints(maxWidth = maxLabelWidth),
+        )
+        val labelX = kotlin.math.round((w - measured.size.width) / 2f)
+        val labelY = kotlin.math.round(btnY + btnH + 7.dp.toPx())
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(labelX, labelY),
+        )
+
+        // Click ripple expanding from the pointer tip inside the blank button area
+        val targetTip = Offset(w * 0.54f, btnY + btnH * 0.54f)
+        if (showRipple) {
+            val rippleRadius = 2.dp.toPx() + rippleProgress * 9.dp.toPx()
+            val rippleAlpha = if (reducedMotion) 0.35f else (1f - rippleProgress) * 0.65f
+            drawCircle(
+                color = primary.copy(alpha = rippleAlpha),
+                radius = rippleRadius,
+                center = targetTip,
+                style = Stroke(width = 1.3.dp.toPx()),
+            )
+        }
+
+        // Pointer arrow performing the click gesture
+        val restTip = Offset(w * 0.76f, btnY + btnH + 11.dp.toPx())
+        val tipX = restTip.x + (targetTip.x - restTip.x) * approach
+        val tipY = restTip.y + (targetTip.y - restTip.y) * approach
+        val scale = (1f - pressDown * 0.14f) * 1.dp.toPx()
+        val pointerPath = Path().apply {
+            moveTo(tipX, tipY)
+            lineTo(tipX, tipY + 13.5f * scale)
+            lineTo(tipX + 3.4f * scale, tipY + 10.4f * scale)
+            lineTo(tipX + 6.0f * scale, tipY + 15.2f * scale)
+            lineTo(tipX + 8.0f * scale, tipY + 14.1f * scale)
+            lineTo(tipX + 5.5f * scale, tipY + 9.4f * scale)
+            lineTo(tipX + 9.8f * scale, tipY + 9.4f * scale)
+            close()
+        }
+        if (cursorAlpha > 0.01f) {
+            drawPath(
+                path = pointerPath,
+                color = cursorOutline.copy(alpha = cursorAlpha),
+                style = Stroke(
+                    width = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                ),
+            )
+            drawPath(
+                path = pointerPath,
+                color = cursorFill.copy(alpha = cursorAlpha),
+            )
         }
     }
 }

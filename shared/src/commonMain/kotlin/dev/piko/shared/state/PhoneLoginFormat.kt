@@ -4,10 +4,11 @@ import dev.piko.data.auth.AppLanguage
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.i18n.tr
 
-/** 密码登录方式的账号类型。 */
+/** 登录表单顶部切换的登录方式。 */
 enum class LoginAccountMode {
     EMAIL,
     PHONE,
+    QR_CODE,
 }
 
 /** 手机号登录时可选的常用国家/地区国际电话区号。 */

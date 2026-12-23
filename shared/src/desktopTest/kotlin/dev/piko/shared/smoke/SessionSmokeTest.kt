@@ -157,7 +157,10 @@ class SessionSmokeTest {
 
         val openedUrls = mutableListOf<String>()
         val login = LoginState(manager, scope)
-        login.startGoogleLogin { openedUrls += it }
+        login.startGoogleLogin()
+        awaitUntil("google auth awaiting confirmation") { login.browserAuth is dev.piko.shared.state.BrowserAuthState.AwaitingConfirmation }
+        assertTrue(openedUrls.isEmpty())
+        login.openBrowser { openedUrls += it }
         awaitUntil("google login succeeded", timeoutMs = 15_000) { manager.currentClient.value != null }
 
         assertEquals(1, openedUrls.size)
@@ -232,7 +235,7 @@ class SessionSmokeTest {
 
         val login = LoginState(manager, scope, manager.expiredPrefill)
         assertEquals("", login.account, "内部键 pikpak:<sub> 绝不能填入用户名输入框")
-        login.startGoogleLogin {}
+        login.startGoogleLogin()
         awaitUntil("mismatch rejected", timeoutMs = 15_000) {
             login.browserAuth is dev.piko.shared.state.BrowserAuthState.Idle && login.errorMessage != null
         }

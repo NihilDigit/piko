@@ -20,16 +20,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.io.IOException
 
-/** 系统默认浏览器 Google 设备授权流的界面阶段。 */
+/** 浏览器 / 扫码设备授权流的入口模式。 */
+enum class DeviceAuthMode {
+    GOOGLE,
+    QR_CODE,
+}
+
+/** 系统默认浏览器 Google 设备授权流与扫码登录的界面阶段。 */
 sealed interface BrowserAuthState {
     data object Idle : BrowserAuthState
-    data object Starting : BrowserAuthState
+    data class Starting(val mode: DeviceAuthMode = DeviceAuthMode.GOOGLE) : BrowserAuthState
     data class AwaitingConfirmation(
         val txId: String,
         val userCode: String,
         val googleAuthUrl: String,
         val qrLoginUrl: String,
         val expiresAtEpochSec: Long,
+        val mode: DeviceAuthMode = DeviceAuthMode.GOOGLE,
+        val browserOpened: Boolean = false,
     ) : BrowserAuthState
 }
 
@@ -99,8 +107,16 @@ class LoginState(
     val needsPasswordOnly: Boolean =
         initialContext != null && initialContext.authMethod == AccountAuthMethod.Password && initialContext.loginAccount.isNotBlank()
 
+    val isGoogleAuthActive: Boolean by derivedStateOf {
+        when (val auth = browserAuth) {
+            is BrowserAuthState.Starting -> auth.mode == DeviceAuthMode.GOOGLE
+            is BrowserAuthState.AwaitingConfirmation -> auth.mode == DeviceAuthMode.GOOGLE
+            BrowserAuthState.Idle -> false
+        }
+    }
+
     val isBusy: Boolean by derivedStateOf {
-        isLoggingIn || browserAuth !is BrowserAuthState.Idle
+        isLoggingIn || isGoogleAuthActive
     }
 
     val effectiveAccount: String by derivedStateOf {
@@ -113,15 +129,20 @@ class LoginState(
                     PhoneLoginFormat.formatE164(dialCode, phoneNumber)
                 }
             }
+            LoginAccountMode.QR_CODE -> ""
         }
     }
 
     val canSubmit: Boolean by derivedStateOf {
-        !isBusy && effectiveAccount.isNotBlank() && password.isNotEmpty()
+        !isBusy && accountMode != LoginAccountMode.QR_CODE && effectiveAccount.isNotBlank() && password.isNotEmpty()
     }
 
     fun selectAccountMode(mode: LoginAccountMode) {
         if (mode == accountMode) return
+        if (isBusy) return
+        if (accountMode == LoginAccountMode.QR_CODE && mode != LoginAccountMode.QR_CODE) {
+            cancelDeviceLoginIfMode(DeviceAuthMode.QR_CODE)
+        }
         if (mode == LoginAccountMode.PHONE && phoneNumber.isBlank() && account.isNotBlank()) {
             val parsed = PhoneLoginFormat.splitInternationalPhone(account)
             when {
@@ -139,6 +160,9 @@ class LoginState(
         accountMode = mode
         clearNonReauthError()
         syncReauthTarget()
+        if (mode == LoginAccountMode.QR_CODE) {
+            startDeviceLogin(DeviceAuthMode.QR_CODE)
+        }
     }
 
     fun updateDialCode(code: String) {
@@ -235,12 +259,47 @@ class LoginState(
         }
     }
 
-    /** 申请设备授权码并在系统默认浏览器中打开官方 Google 登录页，随后在后台轮询确认结果。 */
-    fun startGoogleLogin(openUrl: (String) -> Unit) {
+    /** 申请设备授权码并在后台开始轮询；不自动抢占焦点弹浏览器，待用户看完确认指引后再点按钮跳转。 */
+    fun startGoogleLogin() {
+        if (isBusy) return
+        cancelDeviceLoginIfMode(DeviceAuthMode.QR_CODE)
+        startDeviceLogin(DeviceAuthMode.GOOGLE)
+    }
+
+    /** 申请设备授权码并展示二维码，供 PikPak 客户端或手机浏览器扫码确认登录。 */
+    fun startQrLogin() {
+        if (isBusy) return
+        accountMode = LoginAccountMode.QR_CODE
+        startDeviceLogin(DeviceAuthMode.QR_CODE)
+    }
+
+    /** 重新申请二维码与设备授权码（用于二维码过期或请求失败后重试）。 */
+    fun refreshQrLogin() {
+        if (isBusy) return
+        cancelDeviceLoginIfMode(DeviceAuthMode.QR_CODE)
+        accountMode = LoginAccountMode.QR_CODE
+        startDeviceLogin(DeviceAuthMode.QR_CODE)
+    }
+
+    private fun cancelDeviceLoginIfMode(mode: DeviceAuthMode) {
+        val matches = when (val auth = browserAuth) {
+            is BrowserAuthState.Starting -> auth.mode == mode
+            is BrowserAuthState.AwaitingConfirmation -> auth.mode == mode
+            BrowserAuthState.Idle -> false
+        }
+        if (!matches) return
+        val waiting = browserAuth as? BrowserAuthState.AwaitingConfirmation
+        googleAuthJob?.cancel()
+        googleAuthJob = null
+        clientManager.cancelGoogleDeviceLogin(waiting?.txId)
+        browserAuth = BrowserAuthState.Idle
+    }
+
+    private fun startDeviceLogin(mode: DeviceAuthMode) {
         if (isBusy) return
         isReauthNotice = false
         errorMessage = null
-        browserAuth = BrowserAuthState.Starting
+        browserAuth = BrowserAuthState.Starting(mode)
         val expectedAccount = reauthContext?.storageKey
         googleAuthJob?.cancel()
         googleAuthJob = scope.launch {
@@ -259,17 +318,9 @@ class LoginState(
                 googleAuthUrl = tx.googleAuthUrl,
                 qrLoginUrl = tx.qrLoginUrl,
                 expiresAtEpochSec = nowSec + tx.authorization.expiresInSeconds,
+                mode = mode,
+                browserOpened = false,
             )
-            runCatching { openUrl(tx.googleAuthUrl) }.onFailure {
-                isReauthNotice = false
-                errorMessage = tr(
-                    "未能自动打开浏览器，请点击「复制登录链接」到系统浏览器中打开",
-                    "Could not open the browser automatically. Copy the sign-in link and open it in your browser.",
-                    "ブラウザを自動で開けませんでした。「ログインリンクをコピー」してブラウザで開いてください",
-                    "브라우저를 자동으로 열지 못했습니다. '로그인 링크 복사'를 눌러 브라우저에서 열어 주세요",
-                    "未能自動開啟瀏覽器，請點選「複製登入連結」至系統瀏覽器中開啟",
-                )
-            }
             clientManager.awaitGoogleDeviceLogin(tx)
                 .onSuccess {
                     browserAuth = BrowserAuthState.Idle
@@ -284,9 +335,27 @@ class LoginState(
         }
     }
 
-    fun reopenBrowser(openUrl: (String) -> Unit) {
+    fun openBrowser(openUrl: (String) -> Unit) {
         val waiting = browserAuth as? BrowserAuthState.AwaitingConfirmation ?: return
+        isReauthNotice = false
+        errorMessage = null
         runCatching { openUrl(waiting.googleAuthUrl) }
+            .onSuccess {
+                val current = browserAuth as? BrowserAuthState.AwaitingConfirmation
+                if (current != null && current.txId == waiting.txId && !current.browserOpened) {
+                    browserAuth = current.copy(browserOpened = true)
+                }
+            }
+            .onFailure {
+                isReauthNotice = false
+                errorMessage = tr(
+                    "未能自动打开浏览器，请点击「复制登录链接」到系统浏览器中打开",
+                    "Could not open the browser automatically. Copy the sign-in link and open it in your browser.",
+                    "ブラウザを自動で開けませんでした。「ログインリンクをコピー」してブラウザで開いてください",
+                    "브라우저를 자동으로 열지 못했습니다. '로그인 링크 복사'를 눌러 브라우저에서 열어 주세요",
+                    "未能自動開啟瀏覽器，請點選「複製登入連結」至系統瀏覽器中開啟",
+                )
+            }
     }
 
     fun cancelGoogleLogin() {
@@ -404,7 +473,7 @@ class LoginState(
         )
 
         fun expiredGoogleMessage(name: String) = tr(
-            "「$name」登录已过期，请点击下方「使用 Google 继续」重新授权",
+            "「$name」登录已过期，请使用 Google 重新授权",
             "Session for “$name” expired. Select “Continue with Google” below to sign in again.",
             "「$name」のセッションが切れました。下の「Google で続行」から再認証してください",
             "“$name” 세션이 만료되었습니다. 아래 'Google로 계속하기'를 눌러 다시 인증해 주세요",
