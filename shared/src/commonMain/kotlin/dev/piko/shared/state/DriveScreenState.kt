@@ -13,6 +13,7 @@ import dev.piko.data.auth.PikoUserPreferences
 import dev.piko.data.repository.FileCategory
 import dev.piko.shared.data.ArchiveEntryId
 import dev.piko.shared.data.ArchiveLocation
+import dev.piko.shared.data.DriveChange
 import dev.piko.shared.data.DriveClipboard
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.DriveNames
@@ -30,6 +31,7 @@ import dev.piko.shared.data.isImportPreview
 import dev.piko.shared.data.isVaultContainerFolderId
 import dev.piko.shared.data.isVaulted
 import dev.piko.shared.data.library
+import dev.piko.shared.data.runSuspendCatching
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.logFailure
@@ -145,6 +147,7 @@ class DriveScreenState(
     val archiveView: ArchiveLocation? by derivedStateOf { ArchiveLocation.of(activeFolderId) }
     val importPreviewView: ImportPreviewLocation? by derivedStateOf { ImportPreviewLocation.of(activeFolderId) }
     val isLocalPlace: Boolean by derivedStateOf { LocalLocation.isLocal(activeFolderId) }
+    val isLocalWritable: Boolean get() = driveRepo.localMounts.supportsWrite
     val isVirtualPlace: Boolean by derivedStateOf { isLocalPlace || libraryView != null || archiveView != null || importPreviewView != null }
 
     private val ctx = DriveScreenContext(
@@ -372,7 +375,27 @@ class DriveScreenState(
     fun deletePermanently(ids: List<String>) { submitFileAction(FileWriteCommand.Delete(ids)) }
 
     fun createFolder(name: String) {
-        if (name.isBlank() || isVirtualPlace) return
+        if (!canAcceptAction || name.isBlank()) return
+        if (isLocalPlace) {
+            if (!driveRepo.localMounts.supportsWrite) return
+            val trimmed = name.trimStart().trimEnd { it.isWhitespace() || it == '.' }
+            if (trimmed.isEmpty() || DriveNames.clean(trimmed) != trimmed) {
+                _messages.tryEmit(tr("文件名含有无效字符或为空", "File name is empty or contains invalid characters", "ファイル名が空か、使用できない文字が含まれています", "파일 이름이 비어 있거나 잘못된 문자가 포함되어 있습니다", "檔案名稱含有無效字元或為空"))
+                return
+            }
+            val parentId = activeFolderId
+            scope.launch {
+                runSuspendCatching { driveRepo.localMounts.createFolder(parentId, trimmed) }
+                    .onSuccess {
+                        _messages.tryEmit(tr("已新建文件夹", "Folder created", "フォルダーを作成しました", "폴더를 만들었습니다", "已新增資料夾"))
+                    }
+                    .onFailure { err ->
+                        _messages.tryEmit(err.message ?: tr("新建文件夹失败", "Failed to create folder", "フォルダーの作成に失敗しました", "폴더를 만들지 못했습니다", "新增資料夾失敗"))
+                    }
+            }
+            return
+        }
+        if (isVirtualPlace) return
         submitFileAction(FileWriteCommand.CreateFolder(activeFolder, name), clearSelection = false)
     }
 
@@ -383,7 +406,7 @@ class DriveScreenState(
     }
 
     fun rename(fileId: String, newName: String) {
-        if (newName.isBlank() || refusedInArchive(listOf(fileId))) return
+        if (!canAcceptAction || newName.isBlank() || refusedInArchive(listOf(fileId))) return
         if (ImportPreviewEntryId.isEntry(fileId) || ImportPreviewLocation.of(fileId) != null) {
             _messages.tryEmit(tr("请在右侧面板中重命名待保存项目", "Rename unsaved items in the side panel", "保存前の項目はサイドパネルで名前を変更してください", "저장 전 항목은 측면 패널에서 이름을 변경해 주세요", "請在右側面板中重新命名待儲存項目"))
             return
@@ -391,6 +414,27 @@ class DriveScreenState(
         val trimmed = newName.trimStart().trimEnd { it.isWhitespace() || it == '.' }
         if (trimmed.isEmpty() || DriveNames.clean(trimmed) != trimmed) {
             _messages.tryEmit(tr("文件名含有无效字符或为空", "File name is empty or contains invalid characters", "ファイル名が空か、使用できない文字が含まれています", "파일 이름이 비어 있거나 잘못된 문자가 포함되어 있습니다", "檔案名稱含有無效字元或為空"))
+            return
+        }
+        if (LocalLocation.isLocal(fileId)) {
+            if (!driveRepo.localMounts.supportsWrite) return
+            val oldName = knownFile(fileId)?.name ?: LocalLocation.of(fileId)?.segments?.lastOrNull().orEmpty()
+            scope.launch {
+                runSuspendCatching { driveRepo.localMounts.rename(fileId, trimmed) }
+                    .onSuccess { renamed ->
+                        if (oldName.isNotEmpty() && oldName != trimmed) {
+                            driveRepo.changes.record(
+                                dev.piko.shared.data.DriveChangeJournal.Change.Rename(
+                                    listOf(dev.piko.shared.data.DriveChangeJournal.Renamed(renamed.id, oldName, trimmed)),
+                                    tr("已重命名", "Renamed", "名前を変更しました", "이름을 변경했습니다", "已重新命名"),
+                                ),
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _messages.tryEmit(err.message ?: tr("重命名失败", "Rename failed", "名前の変更に失敗しました", "이름 변경에 실패했습니다", "重新命名失敗"))
+                    }
+            }
             return
         }
         if (VaultEntry.isVaulted(fileId) || VirtualVaultLocation.isVirtualFolder(fileId)) {
@@ -460,7 +504,29 @@ class DriveScreenState(
         if (!canAcceptAction || refusedInArchive(ids)) return
         val distinct = ids.distinct().filter(selectionController::canSelect)
         val (importPreviewIds, nonPreviewIds) = distinct.partition { ImportPreviewEntryId.isEntry(it) || ImportPreviewLocation.of(it) != null }
-        val (vaulted, real) = nonPreviewIds.partition { VaultEntry.isVaulted(it) || VirtualVaultLocation.isVirtualFolder(it) }
+        val (localIds, cloudCandidateIds) = nonPreviewIds.partition(LocalLocation::isLocal)
+        val (vaulted, real) = cloudCandidateIds.partition { VaultEntry.isVaulted(it) || VirtualVaultLocation.isVirtualFolder(it) }
+        if (localIds.isNotEmpty() && driveRepo.localMounts.supportsWrite) {
+            scope.launch {
+                val trashedSoFar = mutableListOf<String>()
+                runSuspendCatching {
+                    driveRepo.localMounts.moveToTrash(localIds) { trashedId -> trashedSoFar += trashedId }
+                }
+                    .onSuccess {
+                        val effective = if (trashedSoFar.isNotEmpty()) trashedSoFar else localIds
+                        val parents = effective.mapNotNullTo(HashSet()) { LocalLocation.of(it)?.parent?.id }
+                        driveRepo.applyChange(DriveChange.Trashed(effective, parents))
+                        _messages.tryEmit(tr("已移入系统回收站", "Moved to system trash", "システムのゴミ箱へ移動しました", "시스템 휴지통으로 이동했습니다", "已移入系統資源回收筒"))
+                    }
+                    .onFailure { err ->
+                        if (trashedSoFar.isNotEmpty()) {
+                            val parents = trashedSoFar.mapNotNullTo(HashSet()) { LocalLocation.of(it)?.parent?.id }
+                            driveRepo.applyChange(DriveChange.Trashed(trashedSoFar, parents))
+                        }
+                        _messages.tryEmit(err.message ?: tr("移入系统回收站失败", "Failed to move to system trash", "ゴミ箱への移動に失敗しました", "시스템 휴지통으로 이동하지 못했습니다", "移入系統資源回收筒失敗"))
+                    }
+            }
+        }
         val availability = fileActions.filesAvailability(real)
         if (availability is ActionAvailability.Blocked) { _messages.tryEmit(availability.reason); return }
         val removal = vaultRemoval(vaulted)
@@ -476,6 +542,50 @@ class DriveScreenState(
 
     fun move(ids: List<String>, targetId: String, targetName: String, sources: Map<String, String> = emptyMap(), onSuccess: (() -> Unit)? = null): Boolean {
         if (!canAcceptAction) return false
+        val targetLocal = LocalLocation.of(targetId)
+        if (targetLocal != null) {
+            if (!driveRepo.localMounts.supportsWrite) return false
+            val localIds = ids.distinct().filter {
+                val loc = LocalLocation.of(it)
+                loc != null && loc.segments.isNotEmpty() && loc.mountId == targetLocal.mountId && it != targetId && loc.parent?.id != targetId
+            }
+            if (localIds.isEmpty()) return false
+            val oldParents = localIds.associateWith { id -> LocalLocation.of(id)?.parent?.id ?: sources[id] ?: activeFolderId }
+            scope.launch {
+                val movedRevertFrom = LinkedHashMap<String, String>()
+                runSuspendCatching {
+                    driveRepo.localMounts.move(localIds, targetId) { oldLoc, newLoc ->
+                        oldParents[oldLoc.id]?.let { oldParent -> movedRevertFrom[newLoc.id] = oldParent }
+                    }
+                }
+                    .onSuccess {
+                        if (movedRevertFrom.isNotEmpty()) {
+                            driveRepo.changes.record(
+                                dev.piko.shared.data.DriveChangeJournal.Change.Move(
+                                    from = movedRevertFrom,
+                                    targetId = targetId,
+                                    summary = tr("已移动到「$targetName」", "Moved to “$targetName”", "「$targetName」へ移動しました", "“$targetName”(으)로 이동했습니다", "已移動至「$targetName」"),
+                                ),
+                            )
+                        }
+                        exitSelection()
+                        onSuccess?.invoke()
+                    }
+                    .onFailure { err ->
+                        if (movedRevertFrom.isNotEmpty()) {
+                            driveRepo.changes.record(
+                                dev.piko.shared.data.DriveChangeJournal.Change.Move(
+                                    from = movedRevertFrom,
+                                    targetId = targetId,
+                                    summary = tr("部分项目已移动到「$targetName」", "Partially moved to “$targetName”", "一部の項目を「$targetName」へ移動しました", "일부 항목을 “$targetName”(으)로 이동했습니다", "部分項目已移動至「$targetName」"),
+                                ),
+                            )
+                        }
+                        _messages.tryEmit(err.message ?: tr("移动失败", "Move failed", "移動に失敗しました", "이동하지 못했습니다", "移動失敗"))
+                    }
+            }
+            return true
+        }
         val eligible = editableCloudIds(ids)
         if (eligible.isEmpty()) return false
         fun sourceOf(id: String) = knownFile(id)?.parentId ?: sources[id]
@@ -517,7 +627,13 @@ class DriveScreenState(
 
     fun putOnClipboard(requested: List<String>, cut: Boolean) {
         if (!canAcceptAction) return
-        val ids = if (cut) editableCloudIds(requested) else withoutVaulted(requested)
+        val ids = if (cut && requested.isNotEmpty() && requested.all { LocalLocation.of(it)?.segments?.isNotEmpty() == true } && driveRepo.localMounts.supportsWrite) {
+            requested.distinct()
+        } else if (cut) {
+            editableCloudIds(requested)
+        } else {
+            withoutVaulted(requested)
+        }
         if (ids.isEmpty()) return
         val origin = activeFolderStack.takeIf { isVaultContainerFolderId(activeFolderId) }.orEmpty()
         clipboard.put(DriveClipboard(ids.associateWith { knownFile(it)?.parentId ?: activeFolderId }, cut, origin.toList()))
@@ -532,8 +648,28 @@ class DriveScreenState(
     fun paste() {
         if (!canAcceptAction) return
         val clip = clipboard.contents.value ?: return
-        val target = navigation.folderStackFlow.value.lastOrNull()?.takeIf { isVaultContainerFolderId(it.id) } ?: return
+        val current = navigation.folderStackFlow.value.lastOrNull() ?: return
         val ids = clip.sources.keys.toList()
+        val hasLocalClip = ids.any(LocalLocation::isLocal)
+        if (LocalLocation.isLocal(current.id)) {
+            if (!isLocalWritable) return
+            if (!hasLocalClip || !clip.cut) {
+                _messages.tryEmit(tr("不支持在本地挂载目录与网盘之间直接移动或复制", "Direct move or copy between local mounts and cloud drive is not supported", "ローカルマウントとクラウドドライブ間の直接移動やコピーには対応していません", "로컬 마운트와 클라우드 드라이브 간의 직접 이동 또는 복사는 지원되지 않습니다", "不支援在本機掛載目錄與雲端硬碟之間直接移動或複製"))
+                return
+            }
+            val targetMount = LocalLocation.of(current.id)?.mountId
+            if (ids.any { LocalLocation.of(it)?.mountId != targetMount }) {
+                _messages.tryEmit(tr("仅支持在同一挂载目录内移动", "Files can only be moved within the same mounted folder", "同じマウントフォルダー内でのみ移動できます", "같은 마운트 폴더 내에서만 이동할 수 있습니다", "僅支援在同一掛載目錄內移動"))
+                return
+            }
+            if (move(ids, current.id, current.name, clip.sources)) clipboard.clear()
+            return
+        }
+        if (hasLocalClip) {
+            _messages.tryEmit(tr("不支持在本地挂载目录与网盘之间直接移动或复制", "Direct move or copy between local mounts and cloud drive is not supported", "ローカルマウントとクラウドドライブ間の直接移動やコピーには対応していません", "로컬 마운트와 클라우드 드라이브 간의 직접 이동 또는 복사는 지원되지 않습니다", "不支援在本機掛載目錄與雲端硬碟之間直接移動或複製"))
+            return
+        }
+        val target = current.takeIf { isVaultContainerFolderId(it.id) } ?: return
         val movingCount = if (clip.cut) editableCloudIds(ids).count { it != target.id && (knownFile(it)?.parentId ?: clip.sources[it]) != target.id } else ids.size
         val onSuccess = {
             if (clip.originStack.isNotEmpty() && clip.originStack.last().id != target.id) {

@@ -431,13 +431,22 @@ internal fun DriveScreenContent(
         derivedStateOf { displayedFiles.isNotEmpty() && displayedFiles.all { it.id in state.selectedIdSet } }
     }
     val currentPlace = commandPlaceOf(state, folderStack.size)
-    val targetCommands = itemCommands(currentPlace, commandTargets, snapshot.fullyVaultedFolders)
+    val clipboardCompatible = snapshot.clipboard?.let { clip ->
+        val clipIds = clip.sources.keys
+        if (currentPlace == CommandPlace.LOCAL) {
+            val activeMount = LocalLocation.of(activeFolderId)?.mountId
+            clip.cut && activeMount != null && clipIds.isNotEmpty() && clipIds.all { LocalLocation.of(it)?.mountId == activeMount }
+        } else {
+            clipIds.none(LocalLocation::isLocal)
+        }
+    } == true
+    val targetCommands = itemCommands(currentPlace, commandTargets, snapshot.fullyVaultedFolders, localWritable = state.isLocalWritable)
     val commands = driveCommands(
         CommandInputs(
             place = currentPlace,
             atRoot = folderStack.size == 1 && activeFolderId.isEmpty(),
             selecting = state.isSelectionMode,
-            clipboardFull = snapshot.clipboard != null,
+            clipboardFull = clipboardCompatible,
             itemCount = displayedFiles.size,
             allSelected = allSelected,
             typeCount = state.availableTypes.size,
@@ -446,6 +455,7 @@ internal fun DriveScreenContent(
             nameParsing = state.isNameParsing,
             selectedVideoCount = if (events.onOpenSelectedFeed != null) selectedFeedVideos.size else 0,
             selectedGalleryCount = selectedGalleryMedia.size,
+            localWritable = state.isLocalWritable,
         ),
     ).let { if (snapshot.isWorkspaceBrowser) it else it.copy(findDuplicates = false) }
         .let { if (snapshot.galleryActive) it.copy(sort = false, filter = false) else it }
@@ -732,7 +742,8 @@ internal fun DriveScreenContent(
                             placePrimaryAction = placePrimaryAction,
                             hasActiveInstantDraft = instantState != null,
                             hasCollapsedAddLinkWork = addLink.hasCollapsedWork,
-                            mountAction = snapshot.mountAction,
+                            mountAction = snapshot.mountAction.takeUnless { state.isLocalPlace },
+                            isLocalPlace = state.isLocalPlace,
                             onPaste = state::paste,
                             onOpenAddLink = events.onOpenAddLink,
                             onNewFolder = events.onRequestNewFolder,

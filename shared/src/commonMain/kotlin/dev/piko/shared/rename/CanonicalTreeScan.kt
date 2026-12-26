@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.piko.shared.data.DuplicateScanEvent
 import dev.piko.shared.data.DuplicateScanner
+import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.data.PikoClientProvider
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.PikoPathBreadcrumb
@@ -57,14 +58,26 @@ class CanonicalTreeScan(
         includeRoot: Boolean = true,
     ) : this(
         listFolder = { folderId ->
-            val client = clients.currentClient.value ?: error("Not logged in")
-            val real = driveRepo.scanRealChildren(folderId, client)
-            if (real.any(VaultStore::looksLikeManifest)) {
-                val entries = driveRepo.driveTreeIndex.vaultEntries(folderId)
-                    ?: driveRepo.vault.read(folderId, real).getOrDefault(emptyList())
-                real + entries.filter { it.isArchived }.map { it.toFileStat(folderId) }
+            val localRoot = LocalLocation.of(root.id)
+            if (localRoot != null) {
+                val loc = LocalLocation.of(folderId)
+                if (loc != null && loc.mountId == localRoot.mountId) {
+                    driveRepo.localMounts.listRaw(folderId)
+                } else {
+                    emptyList()
+                }
+            } else if (LocalLocation.isLocal(folderId)) {
+                emptyList()
             } else {
-                real
+                val client = clients.currentClient.value ?: error("Not logged in")
+                val real = driveRepo.scanRealChildren(folderId, client)
+                if (real.any(VaultStore::looksLikeManifest)) {
+                    val entries = driveRepo.driveTreeIndex.vaultEntries(folderId)
+                        ?: driveRepo.vault.read(folderId, real).getOrDefault(emptyList())
+                    real + entries.filter { it.isArchived }.map { it.toFileStat(folderId) }
+                } else {
+                    real
+                }
             }
         },
         driveRepo = driveRepo,
@@ -110,7 +123,7 @@ class CanonicalTreeScan(
             listFolder = { folderId ->
                 listFolder(folderId).also { entries -> listingsLock.withLock { listings[folderId] = entries } }
             },
-            isSubtreeClean = driveRepo::isSubtreeClean,
+            isSubtreeClean = { id -> !LocalLocation.isLocal(id) && driveRepo.isSubtreeClean(id) },
         ).also { scanner = it }
         phase = Phase.SCANNING
         scannedFolders = 0
@@ -187,9 +200,14 @@ class CanonicalTreeScan(
         scanner?.stop()
     }
 
-    // 网盘根目录没有自己的一项；优先读本地已知节点，查不到时再问详情接口
+    // 网盘根目录与本地挂载根目录没有自己可改名的一项；优先读本地已知节点，查不到时再问详情接口
     private suspend fun loadRoot(): FileStat? {
         if (root.id.isEmpty()) return null
+        val localLoc = LocalLocation.of(root.id)
+        if (localLoc != null) {
+            if (localLoc.segments.isEmpty()) return null
+            return driveRepo.localMounts.probe(root.id)
+        }
         driveRepo.knownFile(root.id)?.takeUnless { it.trashed }?.let { return it }
         val detail = driveRepo.getFileDetail(root.id)
             .logFailure(TAG, "Failed to load root detail for ${logFolder(root.id)}")

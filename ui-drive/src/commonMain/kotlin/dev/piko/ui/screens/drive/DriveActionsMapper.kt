@@ -376,7 +376,7 @@ internal fun buildDriveOperations(
         return listOf(DriveActions.revealInDrive { intents.onRevealFromGalleryOrLibrary(file) })
     }
     if (targets.any { it.isLocal }) return buildList {
-        if (targets.size == 1 && intents.galleryActive && file.parentId != intents.activeFolderId) {
+        if (targets.size == 1 && (library != null || (intents.galleryActive && file.parentId != intents.activeFolderId))) {
             add(
                 SheetAction(
                     Icons.Outlined.FolderOpen,
@@ -407,6 +407,22 @@ internal fun buildDriveOperations(
                         tr("以信息流浏览所选视频", "Browse selected videos in feed", "選択した動画をフィードで表示", "선택한 동영상을 피드에서 보기", "以資訊流瀏覽所選影片"),
                         { openFeed(videos) },
                         group = ActionGroup.Open,
+                    ),
+                )
+            }
+            if (state.isLocalWritable && targets.all { it.isLocal && !it.isLocalMountRoot }) {
+                val ids = targets.map { it.id }
+                add(DriveActions.batchRename { intents.onBatchRename(targets, false) })
+                if (targets.any { !it.isFolder && hasAvCode(it.name) }) {
+                    add(DriveActions.canonicalName { intents.onBatchRename(targets, true) })
+                }
+                add(DriveActions.cut { state.putOnClipboard(ids, cut = true) })
+                add(
+                    SheetAction(
+                        Icons.Outlined.Delete,
+                        tr("移入系统回收站", "Move to system trash", "システムのゴミ箱へ移動", "시스템 휴지통으로 이동", "移入系統資源回收筒"),
+                        { state.moveToTrash(ids) },
+                        destructive = true,
                     ),
                 )
             }
@@ -478,6 +494,14 @@ internal fun buildDriveOperations(
                         ),
                     )
                 }
+                if (state.isLocalWritable) {
+                    if (intents.isWorkspaceBrowser) {
+                        add(DriveActions.findDuplicates { intents.onFindDuplicates(PathBreadcrumb(file.id, file.name)) })
+                    }
+                    if (state.isNameParsing) {
+                        add(DriveActions.canonicalName { intents.onNameByCode(listOf(file)) })
+                    }
+                }
                 if (file.isLocalMountRoot) {
                     add(
                         DriveActions.pin(
@@ -510,11 +534,22 @@ internal fun buildDriveOperations(
                         destructive = true,
                     ),
                 )
+            } else if (state.isLocalWritable) {
+                add(DriveActions.rename { intents.onRename(file) })
+                add(DriveActions.cut { state.putOnClipboard(listOf(file.id), cut = true) })
+                add(
+                    SheetAction(
+                        Icons.Outlined.Delete,
+                        tr("移入系统回收站", "Move to system trash", "システムのゴミ箱へ移動", "시스템 휴지통으로 이동", "移入系統資源回收筒"),
+                        { state.moveToTrash(listOf(file.id)) },
+                        destructive = true,
+                    ),
+                )
             }
         }
     }
     if (targets.all { it.isImportPreview }) return buildImportPreviewActions(state, targets, intents)
-    val commands = itemCommands(commandPlaceOf(state, intents.folderStack.size), targets, intents.fullyVaultedFolders)
+    val commands = itemCommands(commandPlaceOf(state, intents.folderStack.size), targets, intents.fullyVaultedFolders, localWritable = state.isLocalWritable)
     if (commands.restoreOrDelete) {
         val ids = targets.map { it.id }
         return trashActions(
@@ -573,8 +608,9 @@ internal fun buildSelectionSheetActions(
     intents: DriveItemActionIntents,
     onShowProperties: () -> Unit,
 ): List<SheetAction> {
-    val commands = itemCommands(commandPlaceOf(state, intents.folderStack.size), files, intents.fullyVaultedFolders)
+    val commands = itemCommands(commandPlaceOf(state, intents.folderStack.size), files, intents.fullyVaultedFolders, localWritable = state.isLocalWritable)
     val base = when {
+        files.any { it.isLocal } -> buildDriveOperations(state, files.first(), files, intents)
         files.all { it.isImportPreview } -> buildImportPreviewActions(state, files, intents)
         commands.restoreOrDelete -> trashActions(
             onRestore = { state.restoreFromTrash(files.map { it.id }) },
@@ -652,7 +688,10 @@ internal fun buildDriveBackgroundActions(
         ),
     )
     add(SheetAction(Icons.Outlined.Refresh, tr("刷新", "Refresh", "更新", "새로고침", "重新整理"), onRefresh, group = ActionGroup.Refresh))
-    if (!state.isVirtualPlace) {
+    if (place == CommandPlace.LOCAL && state.isLocalWritable) {
+        if (hasClipboard) add(SheetAction(Icons.Outlined.ContentPaste, tr("粘贴", "Paste", "貼り付け", "붙여넣기", "貼上"), state::paste, group = ActionGroup.Refresh))
+        add(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder, group = ActionGroup.Create))
+    } else if (!state.isVirtualPlace) {
         if (hasClipboard) add(SheetAction(Icons.Outlined.ContentPaste, tr("粘贴", "Paste", "貼り付け", "붙여넣기", "貼上"), state::paste, group = ActionGroup.Refresh))
         if (place != CommandPlace.VIRTUAL_FOLDER) {
             add(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder, group = ActionGroup.Create))

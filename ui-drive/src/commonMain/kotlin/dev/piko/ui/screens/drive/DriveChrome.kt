@@ -266,12 +266,16 @@ internal fun DriveDesktopHeader(
         ExplorerCommandBar(
             shortcuts = shortcuts,
             commands = commands,
-            newActions = listOfNotNull(
-                SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder),
-                mountAction,
-                SheetAction(Icons.Outlined.UploadFile, tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), onPickFiles),
-                SheetAction(Icons.Outlined.DriveFolderUpload, tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), onPickFolder),
-            ),
+            newActions = if (state.isLocalPlace) {
+                listOf(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder))
+            } else {
+                listOfNotNull(
+                    SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder),
+                    mountAction,
+                    SheetAction(Icons.Outlined.UploadFile, tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), onPickFiles),
+                    SheetAction(Icons.Outlined.DriveFolderUpload, tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), onPickFolder),
+                )
+            },
             selectedCount = if (state.isSelectionMode) state.selectedFileIds.size else 0,
             selectedBytes = selectedBytes,
             onExitSelection = state::exitSelection,
@@ -692,6 +696,7 @@ internal fun DriveAddFabMenu(
     hasActiveInstantDraft: Boolean,
     hasCollapsedAddLinkWork: Boolean,
     mountAction: SheetAction?,
+    isLocalPlace: Boolean = false,
     onPaste: () -> Unit,
     onOpenAddLink: () -> Unit,
     onNewFolder: () -> Unit,
@@ -749,24 +754,26 @@ internal fun DriveAddFabMenu(
                     icon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
                     text = { Text(stringResource(Res.string.text_new_folder)) },
                 )
-                mountAction?.let { action ->
+                if (!isLocalPlace) {
+                    mountAction?.let { action ->
+                        FloatingActionButtonMenuItem(
+                            onClick = {
+                                expanded = false
+                                action.onClick()
+                            },
+                            icon = { Icon(action.icon, contentDescription = null) },
+                            text = { Text(action.label) },
+                        )
+                    }
                     FloatingActionButtonMenuItem(
                         onClick = {
                             expanded = false
-                            action.onClick()
+                            onPickFiles()
                         },
-                        icon = { Icon(action.icon, contentDescription = null) },
-                        text = { Text(action.label) },
+                        icon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
+                        text = { Text(stringResource(Res.string.text_upload_files)) },
                     )
                 }
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        expanded = false
-                        onPickFiles()
-                    },
-                    icon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
-                    text = { Text(stringResource(Res.string.text_upload_files)) },
-                )
             }
         }
     }

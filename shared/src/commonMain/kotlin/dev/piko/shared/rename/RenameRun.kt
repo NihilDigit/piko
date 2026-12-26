@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.piko.shared.data.DriveChangeJournal
+import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.data.runSuspendCatching
 import dev.piko.shared.data.DriveWriteAccess
 import dev.piko.shared.data.DriveChange
 import dev.piko.shared.data.VaultEdit
@@ -75,8 +77,11 @@ class RenameRun(private val driveRepo: PikoDriveRepository, private val tag: Str
     suspend fun execute(plan: RenamePlan) {
         val targets = plan.rows.associateBy { it.source.id }
         val vaultedRows = plan.rows.filter { it.isChanged && it.problem == null && isLedgerOrVaultId(it.source.id) }
+        val localWaves = plan.waves.mapNotNull { wave ->
+            wave.steps.filter { LocalLocation.isLocal(it.source.id) }.takeIf { it.isNotEmpty() }?.let(::RenameWave)
+        }
         val realWaves = plan.waves.mapNotNull { wave ->
-            wave.steps.filterNot { isLedgerOrVaultId(it.source.id) }.takeIf { it.isNotEmpty() }?.let(::RenameWave)
+            wave.steps.filterNot { isLedgerOrVaultId(it.source.id) || LocalLocation.isLocal(it.source.id) }.takeIf { it.isNotEmpty() }?.let(::RenameWave)
         }
         total = plan.changeCount
         processed = 0
@@ -180,6 +185,9 @@ class RenameRun(private val driveRepo: PikoDriveRepository, private val tag: Str
                         }
                     }
                 }
+            }
+            if (localWaves.isNotEmpty()) {
+                executeLocalWaves(localWaves, targets, failedIds, completedIds, occupied, currentNames)
             }
             if (vaultedRows.isNotEmpty()) {
                 val store = access?.vault ?: driveRepo.vault
@@ -331,6 +339,96 @@ class RenameRun(private val driveRepo: PikoDriveRepository, private val tag: Str
         val success: Boolean,
         val renamed: List<DriveChangeJournal.Renamed> = emptyList(),
     )
+
+    /**
+     * 本地挂载批量重命名按路径深度自底向上执行（先子项后父目录），保证改名时祖先路径始终有效，
+     * 且撤销按倒序（先父目录后子项）回放时每条记录的 [LocalLocation.id] 都精确有效。
+     */
+    private suspend fun executeLocalWaves(
+        localWaves: List<RenameWave>,
+        targets: Map<String, RenameRow>,
+        failedIds: MutableSet<String>,
+        completedIds: MutableSet<String>,
+        occupied: MutableSet<Pair<String, String>>,
+        currentNames: MutableMap<String, Pair<String, String>>,
+    ) {
+        val currentLocalId = HashMap<String, String>()
+        val touchedLocalFolders = HashSet<String>()
+        suspend fun rollbackSwapIfNeeded(step: RenameStep) {
+            if (step.from == step.source.name) return
+            val sourceId = step.source.id
+            val slotTaken = (step.source.parentId to step.source.name) in currentNames.values
+            if (slotTaken) return
+            val activeId = currentLocalId[sourceId] ?: sourceId
+            val rollback = runSuspendCatching { driveRepo.localMounts.rename(activeId, step.source.name, notifyChange = false) }
+            if (rollback.isSuccess) {
+                val rolledLoc = rollback.getOrThrow()
+                currentLocalId[sourceId] = rolledLoc.id
+                rolledBack++
+                occupied -= step.source.parentId to step.from
+                occupied += step.source.parentId to step.source.name
+                currentNames[sourceId] = step.source.parentId to step.source.name
+                renamed += DriveChangeJournal.Renamed(rolledLoc.id, step.from, step.source.name)
+                touchedLocalFolders += step.source.parentId
+            }
+        }
+        val allSteps = localWaves.flatMapIndexed { waveIdx, wave ->
+            wave.steps.map { step ->
+                val depth = LocalLocation.of(step.source.id)?.segments?.size ?: 0
+                Triple(depth, waveIdx, step)
+            }
+        }
+        val groupedByDepth = allSteps.groupBy { it.first }.entries.sortedByDescending { it.key }
+        try {
+            for ((_, depthItems) in groupedByDepth) {
+                val byWave = depthItems.groupBy { it.second }.entries.sortedBy { it.key }
+                for ((_, waveItems) in byWave) {
+                    for ((_, _, step) in waveItems) {
+                        val sourceId = step.source.id
+                        val row = targets.getValue(sourceId)
+                        val isSwap = step.to != row.newName
+                        if (sourceId in failedIds) continue
+                        if ((step.source.parentId to step.to) in occupied) {
+                            failedIds += sourceId
+                            occupied += step.source.parentId to step.from
+                            failures += row
+                            processed++
+                            rollbackSwapIfNeeded(step)
+                            continue
+                        }
+                        val activeId = currentLocalId[sourceId] ?: sourceId
+                        val result = runSuspendCatching { driveRepo.localMounts.rename(activeId, step.to, notifyChange = false) }
+                        if (result.isSuccess) {
+                            val nextLoc = result.getOrThrow()
+                            currentLocalId[sourceId] = nextLoc.id
+                            currentNames[sourceId] = step.source.parentId to step.to
+                            renamed += DriveChangeJournal.Renamed(nextLoc.id, step.from, step.to)
+                            touchedLocalFolders += step.source.parentId
+                            if (step.source.isFolder) {
+                                touchedLocalFolders += activeId
+                                touchedLocalFolders += nextLoc.id
+                            }
+                            if (isSwap) swapsExecuted++ else {
+                                processed++
+                                completedIds += sourceId
+                            }
+                        } else {
+                            val err = result.exceptionOrNull()
+                            if (err is kotlinx.coroutines.CancellationException) throw err
+                            PikoLog.w(tag, "Local rename failed for ${logEntry(sourceId, step.from, step.source.isFolder)}", err)
+                            failedIds += sourceId
+                            occupied += step.source.parentId to step.from
+                            failures += row
+                            processed++
+                            rollbackSwapIfNeeded(step)
+                        }
+                    }
+                }
+            }
+        } finally {
+            driveRepo.localMounts.notifyChanged(touchedLocalFolders)
+        }
+    }
 
     private suspend fun renameStep(step: RenameStep, phase: StepPhase): StepResult {
         val (source, from, to) = step

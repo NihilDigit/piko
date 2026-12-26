@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import dev.piko.shared.data.DriveChange
 import dev.piko.shared.data.DuplicateScanEvent
+import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.data.DuplicateScanner
@@ -17,15 +18,21 @@ import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.PikoPathBreadcrumb
 import dev.piko.shared.data.ScanStop
 import dev.piko.shared.data.ScannedFile
+import dev.piko.shared.data.runSuspendCatching
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * 查找重复：递归扫描 [root]，分出完全相同与同集不同版本两类。
@@ -103,6 +110,8 @@ class DuplicateFinderState(
 
     private var scanner: DuplicateScanner? = null
     private var scanJob: Job? = null
+    @kotlin.concurrent.Volatile
+    private var hashStopRequested = false
 
     private val rootName: String? get() = root.name.takeIf { root.id.isNotEmpty() }
 
@@ -126,7 +135,8 @@ class DuplicateFinderState(
 
     fun rescan() {
         scanJob?.cancel()
-        val scanner = DuplicateScanner(clients, driveRepo).also { scanner = it }
+        hashStopRequested = false
+        val scanner = DuplicateScanner.forRoot(clients, driveRepo, root.id).also { scanner = it }
         phase = Phase.SCANNING
         scannedFolders = 0
         scannedFiles = 0
@@ -154,7 +164,11 @@ class DuplicateFinderState(
                             failedFolders = event.failedFolders
                             phase = Phase.ANALYZING
                             val (builtReport, retainedStats) = withContext(Dispatchers.Default) {
-                                val enriched = enrichScannedFiles(event.files)
+                                val enriched = if (LocalLocation.isLocal(root.id)) {
+                                    enrichLocalHashes(event.files)
+                                } else {
+                                    enrichScannedFiles(event.files)
+                                }
                                 val computed = findDuplicates(enriched, rootName)
                                 val retainedIds = HashSet<String>((computed.identical.size + computed.versions.size) * 3)
                                 for (i in 0 until computed.identical.size) {
@@ -196,9 +210,85 @@ class DuplicateFinderState(
         }
     }
 
-    /** 提前结束扫描，已扫描的部分照常比对。 */
+    /** 提前结束扫描（含本地哈希计算阶段），已扫描的部分照常比对。 */
     fun stopScan() {
+        hashStopRequested = true
         scanner?.stop()
+    }
+
+    /**
+     * 本地挂载目录精确查重三级漏斗：
+     * 1. 按文件大小分桶（大小唯一直接淘汰，零磁盘 I/O）；
+     * 2. 同大小桶内计算本地 60 KB XunleiCid 快筛（不联网）；
+     * 3. 仅对同大小且同 CID 的候选计算本地完整 GCID 确认字节一致。
+     */
+    private suspend fun enrichLocalHashes(items: List<ScannedFile>): List<ScannedFile> {
+        if (items.size < 2) return items
+        val bySize = HashMap<Long, MutableList<Int>>()
+        for (i in 0 until items.size) {
+            val file = items[i].file
+            if (!file.isFolder && file.sizeBytes > 0L) {
+                bySize.getOrPut(file.sizeBytes) { ArrayList(2) }.add(i)
+            }
+        }
+        val sizeCandidates = ArrayList<Int>()
+        for (indices in bySize.values) {
+            if (indices.size >= 2) sizeCandidates.addAll(indices)
+        }
+        if (sizeCandidates.isEmpty()) return items
+
+        val cidSem = Semaphore(4)
+        val cidResults = coroutineScope {
+            sizeCandidates.map { idx ->
+                async {
+                    if (hashStopRequested) return@async idx to null
+                    cidSem.withPermit {
+                        if (hashStopRequested) return@withPermit idx to null
+                        val file = items[idx].file
+                        idx to runSuspendCatching { driveRepo.localMounts.computeCid(file.id, file.sizeBytes) }.getOrNull()
+                    }
+                }
+            }.awaitAll()
+        }
+        if (hashStopRequested) return items
+        val bySizeAndCid = HashMap<Pair<Long, String>, MutableList<Int>>()
+        for ((idx, cid) in cidResults) {
+            if (!cid.isNullOrBlank()) {
+                bySizeAndCid.getOrPut(items[idx].file.sizeBytes to cid) { ArrayList(2) }.add(idx)
+            }
+        }
+        val gcidCandidates = ArrayList<Int>()
+        for (indices in bySizeAndCid.values) {
+            if (indices.size >= 2) gcidCandidates.addAll(indices)
+        }
+        if (gcidCandidates.isEmpty()) return items
+
+        val gcidSem = Semaphore(2)
+        val gcidByIndex = coroutineScope {
+            gcidCandidates.map { idx ->
+                async {
+                    if (hashStopRequested) return@async idx to null
+                    gcidSem.withPermit {
+                        if (hashStopRequested) return@withPermit idx to null
+                        val file = items[idx].file
+                        idx to runSuspendCatching { driveRepo.localMounts.computeGcid(file.id, file.sizeBytes) }.getOrNull()
+                    }
+                }
+            }.awaitAll()
+        }.toMap()
+
+        if (gcidByIndex.values.all { it.isNullOrBlank() }) return items
+        val enriched = ArrayList<ScannedFile>(items.size)
+        for (i in 0 until items.size) {
+            val gcid = gcidByIndex[i]
+            if (!gcid.isNullOrBlank()) {
+                val item = items[i]
+                enriched.add(item.copy(file = item.file.copy(hash = gcid)))
+            } else {
+                enriched.add(items[i])
+            }
+        }
+        return enriched
     }
 
     private fun enrichScannedFiles(items: List<ScannedFile>): List<ScannedFile> {

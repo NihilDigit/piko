@@ -49,6 +49,7 @@ import dev.piko.shared.data.isDriveFolderId
 import dev.piko.shared.data.isExtractableArchive
 import dev.piko.shared.data.isImportPreview
 import dev.piko.shared.data.isLocal
+import dev.piko.shared.data.isLocalMountRoot
 import dev.piko.shared.data.isVaulted
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
@@ -273,8 +274,11 @@ internal fun DrivePaletteContribution(
 ) {
     ContributePaletteItems("drive") {
         val label = shortcuts::label
+        val writableLocalPlace = state.isLocalPlace && state.isLocalWritable
         buildList {
-            if (!state.isVirtualPlace && isWorkspaceBrowser) {
+            if (writableLocalPlace && isWorkspaceBrowser) {
+                add(PaletteItem(tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), Icons.Outlined.CreateNewFolder, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "new folder mkdir", run = onNewFolder))
+            } else if (!state.isVirtualPlace && isWorkspaceBrowser) {
                 add(PaletteItem(tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), Icons.Outlined.CreateNewFolder, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "new folder mkdir", run = onNewFolder))
                 mountAction?.let { action ->
                     add(PaletteItem(action.label, action.icon, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "mount local folder 挂载 本地 文件夹", run = action.onClick))
@@ -326,9 +330,9 @@ internal fun DrivePaletteContribution(
                     }
                 }
             }
-            if (!state.isVirtualPlace) {
+            if (!state.isVirtualPlace || writableLocalPlace) {
                 add(PaletteItem(tr("在当前文件夹查找重复", "Find duplicates in current folder", "現在のフォルダーの重複を検索", "현재 폴더에서 중복 찾기", "在目前資料夾尋找重複檔案"), Icons.Outlined.FileCopy, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "duplicate dedupe", run = onFindDuplicates))
-                if (onOpenSpaceMap != null && isDriveFolderId(activeFolder.id)) {
+                if (!state.isVirtualPlace && onOpenSpaceMap != null && isDriveFolderId(activeFolder.id)) {
                     add(
                         PaletteItem(tr("查看当前文件夹空间分布", "View space usage of current folder", "現在のフォルダーのストレージ内訳を表示", "현재 폴더의 공간 분포 보기", "檢視目前資料夾空間分佈"), Icons.Outlined.PieChart, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "space usage storage treemap 空间 容量") {
                             onOpenSpaceMap(activeFolder.id, activeFolder.localizedName)
@@ -341,7 +345,7 @@ internal fun DrivePaletteContribution(
                 nameTargets.isNotEmpty() -> if (targetCommands.rename && nameTargets.any { it.isFolder || hasAvCode(it.name) }) {
                     add(PaletteItem(tr("按番号规范命名", "Normalize names by catalog code", "作品番号で名前を整理", "품번으로 이름 정리", "依番號規範命名"), Icons.Outlined.DriveFileRenameOutline, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "rename av code 番号 重命名") { onNameTargetsByCode(nameTargets) })
                 }
-                !state.isVirtualPlace -> add(
+                !state.isVirtualPlace || writableLocalPlace -> add(
                     PaletteItem(tr("按番号规范命名当前文件夹", "Normalize this folder by catalog code", "現在のフォルダーを作品番号で命名", "현재 폴더를 품번으로 이름 정리", "依番號規範命名目前資料夾"), Icons.Outlined.DriveFileRenameOutline, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "rename av code 番号 重命名 整理", run = onCanonicalCurrentFolder),
                 )
             }
@@ -411,13 +415,14 @@ internal fun handleDriveKeyShortcut(
     fun delete(ids: List<String>) {
         if (inTrash) onLibraryConfirm(LibraryConfirm.DeleteForever(ids, emptying = false)) else state.moveToTrash(ids)
     }
+    val canMutateFocusedLocal = focusedFile != null && focusedFile.isLocal && !focusedFile.isLocalMountRoot && state.isLocalWritable
     if (focusedFile != null && !state.isSelectionMode) {
         when {
-            (event.key == Key.Delete || (primary && event.key == Key.Backspace)) && !focusedFile.isLocal -> {
+            (event.key == Key.Delete || (primary && event.key == Key.Backspace)) && (!focusedFile.isLocal || canMutateFocusedLocal) -> {
                 delete(listOf(focusedFile.id))
                 return true
             }
-            event.key == Key.F2 && !focusedFile.isLocal && !focusedFile.isUploading && !focusedFile.isImportPreview && !inTrash -> {
+            event.key == Key.F2 && (!focusedFile.isLocal || canMutateFocusedLocal) && !focusedFile.isUploading && !focusedFile.isImportPreview && !inTrash -> {
                 onStartRename(focusedFile)
                 return true
             }
@@ -431,15 +436,16 @@ internal fun handleDriveKeyShortcut(
     val addressKey = (primary && event.key == Key.L) || (!isMac && event.isAltPressed && event.key == Key.D) ||
         (!isMac && event.key == Key.F4 && !event.isAltPressed)
     val place = commandPlaceOf(state, folderStackSize)
+    val activeItemCommands = itemCommands(place, commandTargets, localWritable = state.isLocalWritable)
     when {
         addressKey -> onEditAddress()
         primary && event.isShiftPressed && event.key == Key.E -> onToggleFolderMap()
         primary && event.key == Key.F -> if (pathInTopBar) onFocusDesktopSearch() else state.openSearch()
-        primary && event.key == Key.X && itemCommands(place, commandTargets).cut ->
+        primary && event.key == Key.X && activeItemCommands.cut ->
             state.putOnClipboard(commandTargets.map { it.id }, cut = true)
-        primary && event.key == Key.C && itemCommands(place, commandTargets).cutCopy ->
+        primary && event.key == Key.C && activeItemCommands.cutCopy ->
             state.putOnClipboard(commandTargets.map { it.id }, cut = false)
-        primary && event.key == Key.V && hasClipboard && !state.isVirtualPlace -> state.paste()
+        primary && event.key == Key.V && hasClipboard && (!state.isVirtualPlace || (state.isLocalPlace && state.isLocalWritable)) -> state.paste()
         tabsAvailable && primary && event.key == Key.T -> onNewRootTab()
         tabsAvailable && primary && event.key == Key.W && canCloseActiveTab -> onCloseActiveTab()
         tabsAvailable && event.isCtrlPressed && event.key == Key.Tab -> onCycleTab(if (event.isShiftPressed) -1 else 1)
@@ -452,10 +458,19 @@ internal fun handleDriveKeyShortcut(
         event.key == Key.F5 || (primary && event.key == Key.R) -> onRefresh()
         primary && event.key == Key.A -> onSelectAll()
         primary && event.key == Key.Z && !event.isShiftPressed -> if (!onUndoLast()) return false
-        trashKey && state.isSelectionMode && state.selectedFileIds.any { !LocalLocation.isLocal(it) } ->
-            delete(state.selectedFileIds.filterNot(LocalLocation::isLocal))
+        trashKey && state.isSelectionMode && state.selectedFileIds.any { id ->
+            !LocalLocation.isLocal(id) || (state.isLocalWritable && LocalLocation.of(id)?.segments?.isNotEmpty() == true)
+        } -> delete(
+            state.selectedFileIds.filter { id ->
+                !LocalLocation.isLocal(id) || (state.isLocalWritable && LocalLocation.of(id)?.segments?.isNotEmpty() == true)
+            },
+        )
         event.key == Key.F2 && state.isSelectionMode && state.selectedFileIds.isNotEmpty() && !inTrash -> {
-            val targets = displayedFiles.filter { it.id in state.selectedFileIds && !it.isLocal && !it.isUploading && !it.isImportPreview }
+            val targets = displayedFiles.filter {
+                it.id in state.selectedFileIds &&
+                    (!it.isLocal || (state.isLocalWritable && !it.isLocalMountRoot)) &&
+                    !it.isUploading && !it.isImportPreview
+            }
             when {
                 targets.size == 1 -> onStartRename(targets.single())
                 targets.size > 1 -> onBatchRename(targets)

@@ -315,4 +315,162 @@ class LocalMountsTest {
         assertEquals(setOf(localVideo.id, localImage.id), gallery.files.map { it.id }.toSet())
         gallery.dispose()
     }
+
+    @Test fun duplicateScanHardIsolatesCloudAndLocalAndUsesThreeStageHashFunnel() = smoke { scope ->
+        val server = FakePikPakServer()
+        val host = server.addFolder("cloud-host")
+        val cloudFile = server.addFile("cloud-copy.mkv", parentId = host.id, content = ByteArray(1000), hash = "GCID_SAME")
+        val clients = server.provider()
+        val repo = PikoDriveRepository(clients, preferences())
+        val mount = repo.localMounts.mount(host.id, "/local-dedupe", "LocalDedupe")
+
+        val dup1 = FileStat(kind = io.github.nihildigit.pikpak.FileKind.FILE, id = mount.location.child("dup1.mkv", false).id, name = "dup1.mkv", parentId = mount.location.id, size = "1000")
+        val dup2 = FileStat(kind = io.github.nihildigit.pikpak.FileKind.FILE, id = mount.location.child("dup2.mkv", false).id, name = "dup2.mkv", parentId = mount.location.id, size = "1000")
+        val sameSizeDiffCid = FileStat(kind = io.github.nihildigit.pikpak.FileKind.FILE, id = mount.location.child("diff.mkv", false).id, name = "diff.mkv", parentId = mount.location.id, size = "1000")
+        val uniqueSize = FileStat(kind = io.github.nihildigit.pikpak.FileKind.FILE, id = mount.location.child("unique.mkv", false).id, name = "unique.mkv", parentId = mount.location.id, size = "2000")
+
+        val cidCalls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val gcidCalls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        repo.localMounts.access = object : LocalFileAccess {
+            override val supportsWrite: Boolean get() = true
+            override suspend fun list(mount: LocalMount, location: LocalLocation): List<FileStat> =
+                if (location.segments.isEmpty()) listOf(dup1, dup2, sameSizeDiffCid, uniqueSize) else emptyList()
+            override suspend fun playbackPath(mount: LocalMount, location: LocalLocation) = "/local-dedupe/${location.segments.last()}"
+            override suspend fun probe(mount: LocalMount, location: LocalLocation) = null
+            override suspend fun computeCid(mount: LocalMount, location: LocalLocation, size: Long): String {
+                cidCalls += location.id
+                return if (location.id == sameSizeDiffCid.id) "CID_DIFF" else "CID_MATCH"
+            }
+            override suspend fun computeGcid(mount: LocalMount, location: LocalLocation, size: Long): String {
+                gcidCalls += location.id
+                return "GCID_SAME"
+            }
+        }
+
+        // 1. Cloud scan starting at host MUST NOT include any local files (hard isolation).
+        val cloudFinder = dev.piko.shared.state.DuplicateFinderState(
+            clients,
+            repo,
+            scope,
+            PikoPathBreadcrumb(host.id, host.name),
+        )
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (cloudFinder.phase == dev.piko.shared.state.DuplicateFinderState.Phase.SCANNING ||
+                cloudFinder.phase == dev.piko.shared.state.DuplicateFinderState.Phase.ANALYZING) {
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        assertEquals(dev.piko.shared.state.DuplicateFinderState.Phase.DONE, cloudFinder.phase, "cloud scan failed: ${cloudFinder.errorMessage}")
+        assertEquals(0, cloudFinder.report.identical.size)
+        assertTrue(cidCalls.isEmpty())
+        assertTrue(gcidCalls.isEmpty())
+
+        // 2. Local scan starting at mount root ONLY scans local files, uses 3-stage funnel, and never mixes cloudFile.
+        val localFinder = dev.piko.shared.state.DuplicateFinderState(
+            clients,
+            repo,
+            scope,
+            PikoPathBreadcrumb(mount.location.id, mount.fallbackName),
+        )
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (localFinder.phase == dev.piko.shared.state.DuplicateFinderState.Phase.SCANNING ||
+                localFinder.phase == dev.piko.shared.state.DuplicateFinderState.Phase.ANALYZING) {
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        assertEquals(dev.piko.shared.state.DuplicateFinderState.Phase.DONE, localFinder.phase, "local scan failed: ${localFinder.errorMessage}")
+        // Unique-size file never touched CID; diff-CID file never touched GCID!
+        assertEquals(setOf(dup1.id, dup2.id, sameSizeDiffCid.id), cidCalls.toSet())
+        assertEquals(setOf(dup1.id, dup2.id), gcidCalls.toSet())
+        assertEquals(1, localFinder.report.identical.size)
+        val groupIds = localFinder.report.identical.single().rows.map { it.file.id }.toSet()
+        assertEquals(setOf(dup1.id, dup2.id), groupIds)
+        assertFalse(cloudFile.id in groupIds)
+    }
+
+    @Test fun readOnlyAccessBlocksWritesAndMountRootCannotBeMutated() = smoke {
+        val server = FakePikPakServer()
+        val host = server.addFolder("rw-host")
+        val repo = PikoDriveRepository(server.provider(), preferences())
+        val mount = repo.localMounts.mount(host.id, "/local-rw", "LocalRW")
+        val childFile = mount.location.child("a.mkv", false)
+
+        repo.localMounts.access = object : LocalFileAccess {
+            override suspend fun list(mount: LocalMount, location: LocalLocation) = emptyList<FileStat>()
+            override suspend fun playbackPath(mount: LocalMount, location: LocalLocation) = ""
+            override suspend fun probe(mount: LocalMount, location: LocalLocation) = null
+        }
+        assertFalse(repo.localMounts.supportsWrite)
+        assertFailsWith<LocalWriteException> { repo.localMounts.createFolder(mount.location.id, "sub") }
+        assertFailsWith<LocalWriteException> { repo.localMounts.rename(childFile.id, "b.mkv") }
+        assertFailsWith<LocalWriteException> { repo.localMounts.moveToTrash(listOf(childFile.id)) }
+
+        // Even with writable access, mount roots themselves cannot be renamed, moved, or trashed.
+        repo.localMounts.access = object : LocalFileAccess {
+            override val supportsWrite: Boolean get() = true
+            override suspend fun list(mount: LocalMount, location: LocalLocation) = emptyList<FileStat>()
+            override suspend fun playbackPath(mount: LocalMount, location: LocalLocation) = ""
+            override suspend fun probe(mount: LocalMount, location: LocalLocation) = null
+        }
+        assertTrue(repo.localMounts.supportsWrite)
+        assertFailsWith<LocalWriteException> { repo.localMounts.rename(mount.location.id, "renamed-root") }
+        assertFailsWith<LocalWriteException> { repo.localMounts.moveToTrash(listOf(mount.location.id)) }
+    }
+
+    @Test fun restoredStackRewritesRenamedAndTruncatesTrashedLocalSubfolders() = smoke {
+        val server = FakePikPakServer()
+        val host = server.addFolder("stack-host")
+        val repo = PikoDriveRepository(server.provider(), preferences())
+        val mount = repo.localMounts.mount(host.id, "/local-stack", "LocalStack")
+        val subOld = mount.location.child("SubOld", directory = true)
+        val nested = subOld.child("Nested", directory = true)
+
+        repo.localMounts.access = object : LocalFileAccess {
+            override val supportsWrite: Boolean get() = true
+            override suspend fun list(mount: LocalMount, location: LocalLocation) = emptyList<FileStat>()
+            override suspend fun playbackPath(mount: LocalMount, location: LocalLocation) = ""
+            override suspend fun probe(mount: LocalMount, location: LocalLocation) = null
+            override suspend fun rename(mount: LocalMount, location: LocalLocation, newName: String): LocalLocation =
+                location.parent!!.child(newName, directory = location.directory)
+            override suspend fun moveToTrash(mount: LocalMount, locations: List<LocalLocation>, onTrashed: (LocalLocation) -> Unit) {
+                locations.forEach(onTrashed)
+            }
+        }
+
+        val initialStack = listOf(
+            PikoDriveRepository.ROOT_BREADCRUMB,
+            PikoPathBreadcrumb(host.id, host.name),
+            PikoPathBreadcrumb(mount.location.id, mount.fallbackName),
+            PikoPathBreadcrumb(subOld.id, "SubOld"),
+            PikoPathBreadcrumb(nested.id, "Nested"),
+        )
+
+        val subNew = repo.localMounts.rename(subOld.id, "SubNew")
+        val rewritten = repo.localMounts.restoredStack(initialStack)
+        assertEquals(5, rewritten.size)
+        assertEquals(subNew.id, rewritten[3].id)
+        assertEquals("SubNew", rewritten[3].name)
+        assertEquals(subNew.child("Nested", true).id, rewritten[4].id)
+
+        repo.localMounts.moveToTrash(listOf(subNew.id))
+        val truncated = repo.localMounts.restoredStack(rewritten)
+        assertEquals(3, truncated.size)
+        assertEquals(mount.location.id, truncated.last().id)
+
+        // Cantus High #2: rename A -> B, then rename C -> A; a tab inside the new A MUST NOT flip to B!
+        val dirA = mount.location.child("DirA", directory = true)
+        val dirC = mount.location.child("DirC", directory = true)
+        val dirB = repo.localMounts.rename(dirA.id, "DirB")
+        val newDirA = repo.localMounts.rename(dirC.id, "DirA")
+        assertEquals(dirA.id, newDirA.id)
+        val stackInNewA = listOf(
+            PikoDriveRepository.ROOT_BREADCRUMB,
+            PikoPathBreadcrumb(host.id, host.name),
+            PikoPathBreadcrumb(mount.location.id, mount.fallbackName),
+            PikoPathBreadcrumb(newDirA.id, "DirA"),
+        )
+        val afterSecondRename = repo.localMounts.restoredStack(stackInNewA)
+        assertEquals(newDirA.id, afterSecondRename.last().id)
+        assertNotEquals(dirB.id, afterSecondRename.last().id)
+    }
 }

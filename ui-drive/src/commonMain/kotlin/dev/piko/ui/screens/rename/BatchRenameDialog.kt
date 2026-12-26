@@ -124,7 +124,9 @@ fun BatchRenameDialog(
     val services = LocalPikoServices.current
     val (memory, textMode) = rememberRenameMemory() ?: return
     val scope = rememberCoroutineScope()
-    val scanRoot = currentFolder?.takeIf { isDriveFolderId(it.id) }
+    val scanRoot = currentFolder?.takeIf {
+        isDriveFolderId(it.id) || (dev.piko.shared.data.LocalLocation.isLocal(it.id) && services.driveRepository.localMounts.supportsWrite)
+    }
     var recursiveTree by remember(files, scanRoot?.id) { mutableStateOf(false) }
 
     val baseState = remember(files) {

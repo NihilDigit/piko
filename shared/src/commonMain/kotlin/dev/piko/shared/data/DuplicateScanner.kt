@@ -58,10 +58,6 @@ class DuplicateScanner(
     private val concurrency: Int = 12,
     private val isSubtreeClean: (rootId: String) -> Boolean = { false },
 ) {
-    private companion object {
-        const val TAG = "DuplicateScanner"
-    }
-
     constructor(clients: PikoClientProvider) : this(
         listFolder = { folderId ->
             val client = clients.currentClient.value ?: error("Not logged in")
@@ -82,6 +78,32 @@ class DuplicateScanner(
             !VirtualVaultLocation.isVirtualFolder(rootId) && !LocalLocation.isLocal(rootId) && driveRepo.isSubtreeClean(rootId)
         },
     )
+
+    companion object {
+        private const val TAG = "DuplicateScanner"
+
+        /**
+         * 硬隔离构造：起点是云端目录时绝不进入本地挂载目录；起点是本地挂载目录时仅枚举该挂载内子目录，绝不触碰云端。
+         */
+        fun forRoot(clients: PikoClientProvider, driveRepo: PikoDriveRepository, rootId: String): DuplicateScanner {
+            val localRoot = LocalLocation.of(rootId)
+            return if (localRoot != null) {
+                DuplicateScanner(
+                    listFolder = { folderId ->
+                        val loc = LocalLocation.of(folderId)
+                        if (loc != null && loc.mountId == localRoot.mountId) {
+                            driveRepo.localMounts.listRaw(folderId)
+                        } else {
+                            emptyList()
+                        }
+                    },
+                    isSubtreeClean = { false },
+                )
+            } else {
+                DuplicateScanner(clients, driveRepo)
+            }
+        }
+    }
 
     // 停止不取消协程：取消会连同已经列出的结果一起丢掉，而用户按停止多半是想看已有的部分
     @Volatile

@@ -224,4 +224,51 @@ class DriveCommandsTest {
         assertFalse(cmds.unwrapOrFlatten)
         assertFalse(cmds.mergeFolders)
     }
+
+    @Test
+    fun `writable local mount enables local governance commands while protecting mount root`() {
+        val root = FileStat(id = LocalLocation("mount-1").id, kind = FileKind.FOLDER, name = "Local")
+        val subFolder = FileStat(id = LocalLocation("mount-1", listOf("Sub"), true).id, kind = FileKind.FOLDER, name = "Sub")
+        val video = FileStat(id = LocalLocation("mount-1", listOf("movie.mkv"), false).id, name = "movie.mkv")
+
+        val placeCmds = driveCommands(
+            CommandInputs(
+                place = CommandPlace.LOCAL,
+                atRoot = false,
+                selecting = false,
+                clipboardFull = true,
+                itemCount = 5,
+                allSelected = false,
+                typeCount = 2,
+                filtering = false,
+                feedSupported = true,
+                nameParsing = true,
+                localWritable = true,
+            ),
+        )
+        assertTrue(placeCmds.create)
+        assertTrue(placeCmds.paste)
+        assertTrue(placeCmds.findDuplicates)
+        assertTrue(placeCmds.canonicalNaming)
+        assertFalse(placeCmds.addLink)
+
+        // Non-root local items can be renamed, cut, and moved to system trash, but never shared/downloaded/vaulted.
+        for (targets in listOf(listOf(video), listOf(subFolder), listOf(video, subFolder))) {
+            val cmds = itemCommands(CommandPlace.LOCAL, targets, localWritable = true)
+            assertTrue(cmds.rename)
+            assertTrue(cmds.cut)
+            assertTrue(cmds.moveToTrash)
+            assertFalse(cmds.share)
+            assertFalse(cmds.download)
+            assertFalse(cmds.vault)
+            assertFalse(cmds.cutCopy)
+            assertFalse(cmds.viewSpaceMap)
+        }
+
+        // Mount root itself must remain protected even when localWritable = true.
+        val rootCmds = itemCommands(CommandPlace.FOLDER, listOf(root), localWritable = true)
+        assertFalse(rootCmds.rename)
+        assertFalse(rootCmds.cut)
+        assertFalse(rootCmds.moveToTrash)
+    }
 }

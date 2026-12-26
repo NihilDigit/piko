@@ -74,13 +74,38 @@ private fun decodePercentUtf8(encoded: String): String {
     }
     return out.decodeToString(0, writeIdx)
 }
-/** 平台文件访问只提供读取，不暴露任何磁盘写操作。媒体缓存写入由实现封装在应用缓存目录中。 */
+/** 本地挂载写操作的可展示异常（不含本机绝对路径，可直接透传给界面提示）。 */
+class LocalWriteException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
+/** 平台文件访问：默认仅提供读取与元数据探测；桌面端通过 [supportsWrite] 显式开放受控的本地目录写入与系统回收站。 */
 interface LocalFileAccess {
+    val supportsWrite: Boolean get() = false
     suspend fun list(mount: LocalMount, location: LocalLocation): List<FileStat>
+    /** 供递归扫描（查重、按番号规范命名）使用的轻量目录枚举，跳过后台媒体探测与封面生成。 */
+    suspend fun listRaw(mount: LocalMount, location: LocalLocation): List<FileStat> = list(mount, location)
     suspend fun playbackPath(mount: LocalMount, location: LocalLocation): String
     suspend fun subtitlePath(mount: LocalMount, location: LocalLocation): String = playbackPath(mount, location)
     suspend fun probe(mount: LocalMount, location: LocalLocation): FileStat?
     suspend fun readBytes(mount: LocalMount, location: LocalLocation, maxBytes: Int): Pair<ByteArray, Long>? = null
+    suspend fun computeCid(mount: LocalMount, location: LocalLocation, size: Long): String? = null
+    suspend fun computeGcid(mount: LocalMount, location: LocalLocation, size: Long): String? = null
+    suspend fun createFolder(mount: LocalMount, parent: LocalLocation, name: String): LocalLocation {
+        throw LocalWriteException(dev.piko.shared.i18n.tr("当前平台本地挂载为只读", "Local mounts are read-only on this platform", "このプラットフォームのローカルマウントは読み取り専用です", "이 플랫폼에서는 로컬 마운트가 읽기 전용입니다", "目前平台的本機掛載為唯讀"))
+    }
+    suspend fun rename(mount: LocalMount, location: LocalLocation, newName: String): LocalLocation {
+        throw LocalWriteException(dev.piko.shared.i18n.tr("当前平台本地挂载为只读", "Local mounts are read-only on this platform", "このプラットフォームのローカルマウントは読み取り専用です", "이 플랫폼에서는 로컬 마운트가 읽기 전용입니다", "目前平台的本機掛載為唯讀"))
+    }
+    suspend fun move(
+        mount: LocalMount,
+        locations: List<LocalLocation>,
+        targetParent: LocalLocation,
+        onMoved: (LocalLocation, LocalLocation) -> Unit = { _, _ -> },
+    ): List<LocalLocation> {
+        throw LocalWriteException(dev.piko.shared.i18n.tr("当前平台本地挂载为只读", "Local mounts are read-only on this platform", "このプラットフォームのローカルマウントは読み取り専用です", "이 플랫폼에서는 로컬 마운트가 읽기 전용입니다", "目前平台的本機掛載為唯讀"))
+    }
+    suspend fun moveToTrash(mount: LocalMount, locations: List<LocalLocation>, onTrashed: (LocalLocation) -> Unit = {}) {
+        throw LocalWriteException(dev.piko.shared.i18n.tr("当前平台本地挂载为只读", "Local mounts are read-only on this platform", "このプラットフォームのローカルマウントは読み取り専用です", "이 플랫폼에서는 로컬 마운트가 읽기 전용입니다", "目前平台的本機掛載為唯讀"))
+    }
     fun folderCover(mount: LocalMount, location: LocalLocation = mount.location): String = ""
     fun cancelPending() {}
 }
@@ -94,7 +119,12 @@ class LocalMounts(
 ) {
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
+    /** 进程期本地子目录路径重写与失效记录（受 pathHistoryLock 同步；落到新路径时自动清除同 from 旧规则避免重放翻转）。 */
+    private val pathHistoryLock = Any()
+    private val dirRewrites = mutableListOf<Pair<LocalLocation, LocalLocation>>()
+    private val removedDirs = mutableSetOf<LocalLocation>()
     var access: LocalFileAccess? = null
+    val supportsWrite: Boolean get() = access?.supportsWrite == true
     private val state = kotlinx.coroutines.flow.MutableStateFlow<List<LocalMount>>(emptyList())
     val flow: kotlinx.coroutines.flow.StateFlow<List<LocalMount>> = state
     private var cached: List<LocalMount>
@@ -183,8 +213,69 @@ class LocalMounts(
         cached = entries
     }
     fun restoredStack(stack: List<PikoPathBreadcrumb>): List<PikoPathBreadcrumb> {
-        val invalid = stack.indexOfFirst { !isMountedCached(it.id) }
-        return if (invalid < 0) stack else stack.take(invalid)
+        val out = ArrayList<PikoPathBreadcrumb>(stack.size)
+        for (crumb in stack) {
+            if (!LocalLocation.isLocal(crumb.id)) {
+                out.add(crumb)
+                continue
+            }
+            if (!isMountedCached(crumb.id)) break
+            val loc = LocalLocation.of(crumb.id) ?: break
+            val rewritten = rewriteLocalLocation(loc)
+            if (isRemovedDir(rewritten)) break
+            val nextName = rewritten.segments.lastOrNull() ?: crumb.name
+            out.add(if (rewritten.id == crumb.id && nextName == crumb.name) crumb else PikoPathBreadcrumb(rewritten.id, nextName))
+        }
+        return out
+    }
+    private fun rewriteLocalLocation(loc: LocalLocation): LocalLocation {
+        val snapshot = synchronized(pathHistoryLock) { dirRewrites.toList() }
+        var current = loc
+        for ((from, to) in snapshot) {
+            if (current.mountId == from.mountId && current.segments.size >= from.segments.size &&
+                from.segments.indices.all { current.segments[it] == from.segments[it] }
+            ) {
+                current = current.copy(segments = to.segments + current.segments.drop(from.segments.size))
+            }
+        }
+        return current
+    }
+    private fun isRemovedDir(loc: LocalLocation): Boolean = synchronized(pathHistoryLock) {
+        removedDirs.any { removed ->
+            loc.mountId == removed.mountId && loc.segments.size >= removed.segments.size &&
+                removed.segments.indices.all { loc.segments[it] == removed.segments[it] }
+        }
+    }
+    private fun clearStaleRulesFor(target: LocalLocation) {
+        synchronized(pathHistoryLock) {
+            removedDirs.removeAll { it.mountId == target.mountId && it.segments == target.segments }
+            // 新目录占据 target 路径后，清除以 target 为起点的旧重写规则，防止后续刷新将新目录误重定向或来回翻转。
+            dirRewrites.removeAll { (from, _) ->
+                from.mountId == target.mountId && from.segments.size >= target.segments.size &&
+                    target.segments.indices.all { from.segments[it] == target.segments[it] }
+            }
+        }
+    }
+    private fun recordDirRewrite(from: LocalLocation, to: LocalLocation) {
+        if (!from.directory || from == to) return
+        synchronized(pathHistoryLock) {
+            removedDirs.removeAll { it.mountId == to.mountId && it.segments == to.segments }
+            dirRewrites.removeAll { (oldFrom, _) ->
+                oldFrom.mountId == to.mountId && oldFrom.segments == to.segments
+            }
+            dirRewrites.add(from to to)
+            if (dirRewrites.size > 512) dirRewrites.removeAt(0)
+        }
+    }
+    private fun recordDirRemoved(loc: LocalLocation) {
+        if (!loc.directory) return
+        synchronized(pathHistoryLock) {
+            removedDirs.add(loc)
+            if (removedDirs.size > 512) removedDirs.remove(removedDirs.first())
+        }
+    }
+    fun notifyChanged(folders: Set<String>) {
+        if (folders.isNotEmpty()) changed(folders)
     }
     suspend fun unmount(id: String) = lock.withLock {
         val entry = find(id) ?: return@withLock
@@ -194,6 +285,10 @@ class LocalMounts(
             .onFailure { err -> PikoLog.w(TAG, "Failed to persist unmount for ${entry.mountId} (error=${err::class.simpleName})") }
             .getOrThrow()
         cached = entries
+        synchronized(pathHistoryLock) {
+            dirRewrites.removeAll { it.first.mountId == entry.mountId }
+            removedDirs.removeAll { it.mountId == entry.mountId }
+        }
         changed(setOf(entry.parentFolderId, entry.location.id))
         PikoLog.i(TAG, "Unmounted local folder (mount=${entry.mountId}, parent=${logFolder(entry.parentFolderId)}, acct=${logAccountSlot(entry.account)})")
     }
@@ -201,6 +296,11 @@ class LocalMounts(
         val location = requireNotNull(LocalLocation.of(id))
         val mount = find(id) ?: error("本地文件夹已取消挂载")
         return safeRead("list", mount.mountId) { requireNotNull(access).list(mount, location) }
+    }
+    suspend fun listRaw(id: String): List<FileStat> {
+        val location = requireNotNull(LocalLocation.of(id))
+        val mount = findCached(id) ?: find(id) ?: error("本地文件夹已取消挂载")
+        return safeRead("list-raw", mount.mountId) { requireNotNull(access).listRaw(mount, location) }
     }
     suspend fun resolve(id: String, subtitle: Boolean = false): String? {
         val location = LocalLocation.of(id) ?: return null
@@ -219,6 +319,135 @@ class LocalMounts(
         val mount = find(id) ?: error("本地文件夹已取消挂载")
         val reader = requireNotNull(access) { "本机文件夹不可访问" }
         return safeRead("read-bytes", mount.mountId) { reader.readBytes(mount, location, maxBytes) }
+    }
+    suspend fun computeCid(id: String, size: Long): String? {
+        if (size <= 0L) return null
+        val location = LocalLocation.of(id)?.takeUnless { it.directory } ?: return null
+        val mount = findCached(id) ?: find(id) ?: return null
+        val reader = access ?: return null
+        return safeRead("compute-cid", mount.mountId) { reader.computeCid(mount, location, size) }
+    }
+    suspend fun computeGcid(id: String, size: Long): String? {
+        if (size <= 0L) return null
+        val location = LocalLocation.of(id)?.takeUnless { it.directory } ?: return null
+        val mount = findCached(id) ?: find(id) ?: return null
+        val reader = access ?: return null
+        return safeRead("compute-gcid", mount.mountId) { reader.computeGcid(mount, location, size) }
+    }
+    suspend fun createFolder(parentId: String, name: String): LocalLocation {
+        val parent = LocalLocation.of(parentId)?.takeIf { it.directory }
+            ?: throw LocalWriteException(dev.piko.shared.i18n.tr("目标本地目录无效", "Invalid local folder", "無効なローカルフォルダーです", "유효하지 않은 로컬 폴더입니다", "目標本機目錄無效"))
+        val mount = findCached(parentId) ?: find(parentId) ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地文件夹已取消挂载", "Local folder is no longer mounted", "ローカルフォルダーのマウントが解除されました", "로컬 폴더 마운트가 해제되었습니다", "本機資料夾已取消掛載"))
+        val writer = requireWritableAccess()
+        val created = safeWrite("create-folder", mount.mountId) { writer.createFolder(mount, parent, name) }
+        clearStaleRulesFor(created)
+        changed(setOf(parent.id))
+        return created
+    }
+    suspend fun rename(id: String, newName: String, notifyChange: Boolean = true): LocalLocation {
+        val location = LocalLocation.of(id)
+            ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地路径无效", "Invalid local path", "無効なローカルパスです", "유효하지 않은 로컬 경로입니다", "本機路徑無效"))
+        if (location.segments.isEmpty()) {
+            throw LocalWriteException(dev.piko.shared.i18n.tr("不能重命名本地挂载根目录", "Cannot rename a mounted local root folder", "マウントされたローカルルートフォルダーは名前変更できません", "마운트된 로컬 루트 폴더는 이름을 변경할 수 없습니다", "無法重新命名本機掛載根目錄"))
+        }
+        val mount = findCached(id) ?: find(id) ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地文件夹已取消挂载", "Local folder is no longer mounted", "ローカルフォルダーのマウントが解除されました", "로컬 폴더 마운트가 해제되었습니다", "本機資料夾已取消掛載"))
+        val writer = requireWritableAccess()
+        val renamed = safeWrite("rename", mount.mountId) { writer.rename(mount, location, newName) }
+        recordDirRewrite(location, renamed)
+        if (notifyChange) {
+            val affected = buildSet {
+                location.parent?.id?.let(::add)
+                add(location.id)
+                add(renamed.id)
+            }
+            changed(affected)
+        }
+        return renamed
+    }
+    suspend fun move(
+        ids: List<String>,
+        targetParentId: String,
+        onMoved: (LocalLocation, LocalLocation) -> Unit = { _, _ -> },
+    ): List<LocalLocation> {
+        if (ids.isEmpty()) return emptyList()
+        val targetParent = LocalLocation.of(targetParentId)?.takeIf { it.directory }
+            ?: throw LocalWriteException(dev.piko.shared.i18n.tr("目标本地目录无效", "Invalid destination local folder", "移動先のローカルフォルダーが無効です", "대상 로컬 폴더가 유효하지 않습니다", "目標本機目錄無效"))
+        val locations = ids.distinct().map { id ->
+            val loc = LocalLocation.of(id)
+                ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地路径无效", "Invalid local path", "無効なローカルパスです", "유효하지 않은 로컬 경로입니다", "本機路徑無效"))
+            if (loc.segments.isEmpty()) {
+                throw LocalWriteException(dev.piko.shared.i18n.tr("不能移动本地挂载根目录", "Cannot move a mounted local root folder", "マウントされたローカルルートフォルダーは移動できません", "마운트된 로컬 루트 폴더는 이동할 수 없습니다", "無法移動本機掛載根目錄"))
+            }
+            if (loc.mountId != targetParent.mountId) {
+                throw LocalWriteException(dev.piko.shared.i18n.tr("仅支持在同一挂载目录内移动", "Files can only be moved within the same mounted folder", "同じマウントフォルダー内でのみ移動できます", "같은 마운트 폴더 내에서만 이동할 수 있습니다", "僅支援在同一掛載目錄內移動"))
+            }
+            loc
+        }
+        val mount = findCached(targetParentId) ?: find(targetParentId) ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地文件夹已取消挂载", "Local folder is no longer mounted", "ローカルフォルダーのマウントが解除されました", "로컬 폴더 마운트가 해제되었습니다", "本機資料夾已取消掛載"))
+        val writer = requireWritableAccess()
+        val affected = mutableSetOf(targetParent.id)
+        locations.forEach { loc ->
+            loc.parent?.id?.let(affected::add)
+            affected.add(loc.id)
+        }
+        return try {
+            safeWrite("move", mount.mountId) {
+                writer.move(mount, locations, targetParent) { oldLoc, newLoc ->
+                    recordDirRewrite(oldLoc, newLoc)
+                    affected.add(newLoc.id)
+                    onMoved(oldLoc, newLoc)
+                }
+            }
+        } finally {
+            changed(affected)
+        }
+    }
+    suspend fun moveToTrash(ids: List<String>, onTrashedId: (String) -> Unit = {}) {
+        if (ids.isEmpty()) return
+        val locations = ids.distinct().map { id ->
+            val loc = LocalLocation.of(id)
+                ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地路径无效", "Invalid local path", "無効なローカルパスです", "유효하지 않은 로컬 경로입니다", "本機路徑無效"))
+            if (loc.segments.isEmpty()) {
+                throw LocalWriteException(dev.piko.shared.i18n.tr("不能删除本地挂载根目录，请使用取消挂载", "Cannot delete a mounted root folder. Unmount it instead", "マウントされたルートフォルダーは削除できません。マウント解除を使用してください", "마운트된 루트 폴더는 삭제할 수 없습니다. 마운트 해제를 사용해 주세요", "無法刪除本機掛載根目錄，請使用取消掛載"))
+            }
+            loc
+        }
+        val writer = requireWritableAccess()
+        val byMount = locations.groupBy { it.mountId }
+        val affected = mutableSetOf<String>()
+        try {
+            for ((mountId, group) in byMount) {
+                val mount = findCached(group.first().id) ?: find(group.first().id) ?: throw LocalWriteException(dev.piko.shared.i18n.tr("本地文件夹已取消挂载", "Local folder is no longer mounted", "ローカルフォルダーのマウントが解除されました", "로컬 폴더 마운트가 해제되었습니다", "本機資料夾已取消掛載"))
+                safeWrite("trash", mountId) {
+                    writer.moveToTrash(mount, group) { trashedLoc ->
+                        recordDirRemoved(trashedLoc)
+                        trashedLoc.parent?.id?.let(affected::add)
+                        affected.add(trashedLoc.id)
+                        onTrashedId(trashedLoc.id)
+                    }
+                }
+            }
+        } finally {
+            if (affected.isNotEmpty()) changed(affected)
+        }
+    }
+    private fun requireWritableAccess(): LocalFileAccess {
+        val current = access
+        if (current == null || !current.supportsWrite) {
+            throw LocalWriteException(dev.piko.shared.i18n.tr("当前平台本地挂载为只读", "Local mounts are read-only on this platform", "このプラットフォームのローカルマウントは読み取り専用です", "이 플랫폼에서는 로컬 마운트가 읽기 전용입니다", "目前平台的本機掛載為唯讀"))
+        }
+        return current
+    }
+    private suspend fun <T> safeWrite(op: String, mountId: String, write: suspend () -> T): T = try {
+        write()
+    } catch (cancel: kotlinx.coroutines.CancellationException) {
+        throw cancel
+    } catch (known: LocalWriteException) {
+        PikoLog.w(TAG, "Local mount $op rejected (mount=$mountId, reason=${known.message})")
+        throw known
+    } catch (err: Exception) {
+        PikoLog.w(TAG, "Local mount $op failed (mount=$mountId, error=${err::class.simpleName})")
+        throw LocalWriteException(dev.piko.shared.i18n.tr("操作本地文件失败，请检查文件权限或是否被占用", "Failed to modify local file. Check permissions or whether it is in use", "ローカルファイルの操作に失敗しました。権限や使用中かどうかを確認してください", "로컬 파일 작업에 실패했습니다. 권한 또는 사용 중인지 확인해 주세요", "操作本機檔案失敗，請檢查檔案權限或是否被佔用"))
     }
     /** 文件系统异常包含本机路径，跨出访问边界时只传递不含路径的可展示错误，诊断日志仅记录挂载槽位与异常类型。 */
     private suspend fun <T> safeRead(op: String, mountId: String, read: suspend () -> T): T = try {

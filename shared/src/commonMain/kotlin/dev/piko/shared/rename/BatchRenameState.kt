@@ -533,6 +533,16 @@ class BatchRenameState(
             val names = tree?.siblingNames.orEmpty().toMutableMap()
             val ledger = driveRepo.vaultLedger
             for (parentId in sources.map { it.parentId }.distinct().filter { it !in names }) {
+                if (dev.piko.shared.data.LocalLocation.isLocal(parentId)) {
+                    val localChildren = runSuspendCatching { driveRepo.localMounts.list(parentId) }
+                        .logFailure(TAG, "Failed to list local sibling names in ${logFolder(parentId)}")
+                        .getOrElse {
+                            siblingsFailed = true
+                            return@launch
+                        }
+                    names[parentId] = localChildren.filter { it.id !in selectedIds }.mapTo(HashSet()) { it.name }
+                    continue
+                }
                 if (dev.piko.shared.data.VirtualVaultLocation.isVirtualFolder(parentId)) {
                     val vChildren = driveRepo.cachedBrowsable(parentId, dev.piko.shared.data.PikoFileSortOrder.TIME_DESC).orEmpty()
                     names[parentId] = vChildren.filter { it.id !in selectedIds }.mapTo(HashSet()) { it.name }

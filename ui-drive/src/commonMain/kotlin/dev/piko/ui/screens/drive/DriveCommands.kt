@@ -72,6 +72,8 @@ internal class CommandInputs(
     val nameParsing: Boolean,
     val selectedVideoCount: Int = 0,
     val selectedGalleryCount: Int = selectedVideoCount,
+    /** 当前平台本地挂载是否允许写入（桌面端为 true，Android 端为 false）。 */
+    val localWritable: Boolean = false,
 )
 
 /**
@@ -127,13 +129,20 @@ internal class ItemCommands(
     val mergeFolders: Boolean = false,
 )
 
-internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVaultedFolders: Set<String> = emptySet()): ItemCommands {
+internal fun itemCommands(
+    place: CommandPlace,
+    targets: List<FileStat>,
+    fullyVaultedFolders: Set<String> = emptySet(),
+    localWritable: Boolean = false,
+): ItemCommands {
     val inTrash = place == CommandPlace.TRASH
     val inArchive = place == CommandPlace.ARCHIVE
     val eventLog = place == CommandPlace.RECENT || place == CommandPlace.HISTORY
     val hasTargets = targets.isNotEmpty()
-    // 上传中、压缩包内、导入预览和本地只读条目不能写入；归档条目与普通文件同等支持重命名、移动、剪切、星标与移除
+    // 上传中、压缩包内、导入预览和只读本地条目不能写入；桌面端可写本地条目（不含挂载根目录）开放重命名、剪切与移入系统回收站
     val local = place == CommandPlace.LOCAL || targets.any { dev.piko.shared.data.LocalLocation.isLocal(it.id) }
+    val localEditable = local && localWritable && hasTargets && !inTrash && !inArchive &&
+        targets.all { dev.piko.shared.data.LocalLocation.of(it.id)?.segments?.isNotEmpty() == true }
     val editable = hasTargets && !local && !inArchive && targets.none { it.isUploading || it.isImportPreview }
     val settled = editable && targets.none { it.isVaulted || VirtualVaultLocation.isVirtualFolder(it.id) }
     val inRealFolder = place == CommandPlace.ROOT || place == CommandPlace.FOLDER
@@ -143,13 +152,13 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
     val allEligibleFolders = inRealFolder && settled && targets.all(FolderStructureOps::isEligibleCloudFolder)
     return ItemCommands(
         cutCopy = settled && !inTrash,
-        rename = editable && !inTrash,
+        rename = (editable || localEditable) && !inTrash,
         share = settled && !inTrash,
-        moveToTrash = hasTargets && !local && !inTrash && !inArchive,
+        moveToTrash = (hasTargets && !local && !inTrash && !inArchive) || localEditable,
         restoreOrDelete = hasTargets && !local && inTrash,
         moveCopyTo = settled && !inTrash,
         moveTo = editable && !inTrash,
-        cut = editable && !inTrash,
+        cut = (editable || localEditable) && !inTrash,
         // 文件夹整个下载，见 PikoDownloadCoordinator.enqueueFolders；压缩包里的文件夹不在网盘里，列不出内容，只下文件
         download = hasTargets && !local && !inTrash && targets.any { !it.isUploading && !(inArchive && it.isFolder) && (!it.isImportPreview || it.isFolder || it.hash.isNotBlank()) },
         downloadAtQuality = hasTargets && !local && !inTrash && !inArchive && targets.any {
@@ -179,20 +188,21 @@ internal fun driveCommands(input: CommandInputs): DriveCommands = with(input) {
     val virtualFolder = place == CommandPlace.VIRTUAL_FOLDER
     val browsableFolder = realFolder || virtualFolder
     val local = place == CommandPlace.LOCAL
+    val writableLocal = local && localWritable
     val inTrash = place == CommandPlace.TRASH
     DriveCommands(
         home = importPreview || !atRoot,
         // 多选时左端换成「已选 N 项」；搜索结果与虚拟目录不支持直接新建实体目录或上传本地文件
-        create = realFolder && !selecting,
-        paste = clipboardFull && browsableFolder,
+        create = (realFolder || writableLocal) && !selecting,
+        paste = clipboardFull && (browsableFolder || writableLocal),
         // 清空只在有东西可清时。与 libraryPageActions 对应：只有回收站与播放历史有清空
         emptyPlace = (inTrash || place == CommandPlace.HISTORY) && itemCount > 0,
         // 只在多选里：没进多选时它是一个随时摆着、用不上的按钮；平时全选靠主修饰键+A 与空白处右键
         selectAll = selecting && itemCount > 0 && !allSelected,
-        // 查重的范围是眼前这个真实云端目录，搜索结果、库与引用虚拟目录不走实体查重
-        findDuplicates = realFolder && itemCount > 0,
-        // 范围含真实目录与引用虚拟目录；关了文件名解析就认不出番号，扫出来必然是空的
-        canonicalNaming = browsableFolder && itemCount > 0 && nameParsing,
+        // 查重的范围是当前真实云端目录或可写本地挂载目录（硬隔离，互不跨界）
+        findDuplicates = (realFolder || writableLocal) && itemCount > 0,
+        // 范围含真实目录、引用虚拟目录与可写本地挂载目录；关了文件名解析就认不出番号，扫出来必然是空的
+        canonicalNaming = (browsableFolder || writableLocal) && itemCount > 0 && nameParsing,
         // 库里按各自的先后（添加、播放的时间）排；一项以下没得排
         sort = (importPreview || local || browsableFolder || place == CommandPlace.SEARCH) && itemCount >= 2,
         // 只有一类时筛了等于没筛；筛着的时候要留着，才撤得掉

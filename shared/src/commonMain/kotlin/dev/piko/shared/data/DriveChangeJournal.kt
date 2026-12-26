@@ -275,10 +275,16 @@ class DriveChangeJournal internal constructor(
     private suspend fun revert(change: Change, access: DriveWriteAccess, generation: Long): Result<Unit> {
         val result = when (change) {
             is Change.Move -> runSuspendCatching {
-                // 按原目录分组移回去，每组一次请求
-                change.from.entries.groupBy({ it.value }, { it.key }).forEach { (parentId, ids) ->
-                    access.move(ids, parentId).getOrThrow()
-                    access.publish(DriveChange.Moved(ids, setOf(change.targetId), parentId))
+                if (LocalLocation.isLocal(change.targetId)) {
+                    change.from.entries.groupBy({ it.value }, { it.key }).forEach { (parentId, ids) ->
+                        driveRepo.localMounts.move(ids, parentId)
+                    }
+                } else {
+                    // 按原目录分组移回去，每组一次请求
+                    change.from.entries.groupBy({ it.value }, { it.key }).forEach { (parentId, ids) ->
+                        access.move(ids, parentId).getOrThrow()
+                        access.publish(DriveChange.Moved(ids, setOf(change.targetId), parentId))
+                    }
                 }
             }
             is Change.Trash -> runSuspendCatching {
@@ -310,14 +316,26 @@ class DriveChangeJournal internal constructor(
             is Change.Rename -> runSuspendCatching {
                 val completed = state.value.undo[change.id]?.completedRenameSteps ?: 0
                 val affectedParents = HashSet<String>()
+                val affectedLocalFolders = HashSet<String>()
                 try {
                     change.renames.asReversed().drop(completed).forEachIndexed { offset, step ->
-                        val current = access.detail(step.id).getOrThrow()
-                        check(!current.trashed && (current.name == step.newName || current.name == step.oldName)) { tr("文件名称已变更", "File name has changed again", "ファイル名がさらに変更されています", "파일 이름이 다른 작업으로 변경되었습니다", "檔案名稱已發生其他變更") }
-                        if (current.name != step.oldName) {
-                            val written = access.rename(step.id, step.oldName)
-                            if (written.isFailure && access.detail(step.id).getOrNull()?.name != step.oldName) written.getOrThrow()
-                            affectedParents += current.parentId
+                        if (LocalLocation.isLocal(step.id)) {
+                            val current = driveRepo.localMounts.probe(step.id)
+                            check(current != null && current.name == step.newName) { tr("文件名称已变更或不存在", "File has changed or no longer exists", "ファイル名が変更されたか存在しません", "파일 이름이 변경되었거나 더 이상 존재하지 않습니다", "檔案名稱已變更或不存在") }
+                            val restored = driveRepo.localMounts.rename(step.id, step.oldName, notifyChange = false)
+                            restored.parent?.id?.let(affectedLocalFolders::add)
+                            if (restored.directory) {
+                                affectedLocalFolders += step.id
+                                affectedLocalFolders += restored.id
+                            }
+                        } else {
+                            val current = access.detail(step.id).getOrThrow()
+                            check(!current.trashed && (current.name == step.newName || current.name == step.oldName)) { tr("文件名称已变更", "File name has changed again", "ファイル名がさらに変更されています", "파일 이름이 다른 작업으로 변경되었습니다", "檔案名稱已發生其他變更") }
+                            if (current.name != step.oldName) {
+                                val written = access.rename(step.id, step.oldName)
+                                if (written.isFailure && access.detail(step.id).getOrNull()?.name != step.oldName) written.getOrThrow()
+                                affectedParents += current.parentId
+                            }
                         }
                         // 临时名互换会多次修改同一 ID；重试从已确认的反向步骤之后继续。
                         _state.update { state ->
@@ -329,6 +347,7 @@ class DriveChangeJournal internal constructor(
                 } finally {
                     // 半途失败也重列已完成的目录，整批撤销只广播一次，避免列表逐项重排。
                     if (affectedParents.isNotEmpty()) access.publish(DriveChange.ContentsChanged(affectedParents))
+                    if (affectedLocalFolders.isNotEmpty()) driveRepo.localMounts.notifyChanged(affectedLocalFolders)
                 }
                 if (change.vaultReverts.isNotEmpty()) {
                     coroutineScope {
