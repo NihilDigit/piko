@@ -775,4 +775,116 @@ class LibraryProjectionTest {
             projection.filterBySection("sec-anime").map { it.canonicalKey }.toSet(),
         )
     }
+
+    @Test
+    fun `rule B collapses leaf actress folder and CD01-03 split folder while preserving unrelated movie category folder`() {
+        val codedSection = LibrarySection(
+            id = "sec-coded",
+            name = "合集",
+            folders = listOf(LibrarySectionFolder("coded-root", "FC2(女优)")),
+            kind = LibrarySectionKind.CODED,
+        )
+        val dramaSection = LibrarySection(
+            id = "sec-dramas",
+            name = "Dramas",
+            folders = listOf(LibrarySectionFolder("dramas-root", "Dramas")),
+            kind = LibrarySectionKind.MOVIE_TV,
+        )
+
+        val files = listOf(
+            // 1. Leaf actress folder with 2 FC2 works wrapped in single-work subfolders -> still collapses into 1 card titled "某女优"
+            LibraryFileInput("coded-root", "", "FC2(女优)", isFolder = true),
+            LibraryFileInput("actress-dir", "coded-root", "某女优", isFolder = true),
+            LibraryFileInput("fc2-wrap-1", "actress-dir", "FC2-PPV-1111111", isFolder = true),
+            LibraryFileInput("fc2-wrap-2", "actress-dir", "FC2-PPV-2222222", isFolder = true),
+            LibraryFileInput("fc2-1", "fc2-wrap-1", "FC2-PPV-1111111.mp4", gcid = "GCID_FC2_1", sizeBytes = 1_500_000_000L, isVideo = true),
+            LibraryFileInput("fc2-2", "fc2-wrap-2", "FC2-PPV-2222222.mp4", gcid = "GCID_FC2_2", sizeBytes = 1_600_000_000L, isVideo = true),
+
+            // 2. Folder containing CD01~03 internal subfolder + loose single video -> should collapse into 1 card
+            LibraryFileInput("pack-dir", "coded-root", "特别收录合集", isFolder = true),
+            LibraryFileInput("cd-sub", "pack-dir", "CD01~03", isFolder = true),
+            LibraryFileInput("cd-v1", "cd-sub", "SSIS-001.mp4", gcid = "GCID_CD_1", sizeBytes = 2_000_000_000L, isVideo = true),
+            LibraryFileInput("loose-v1", "pack-dir", "bonus_clip.mp4", gcid = "GCID_LOOSE_1", sizeBytes = 500_000_000L, isVideo = true),
+
+            // 3. Clean category leaf folder with 2 unrelated TMDB movies -> stays uncollapsed + becomes category subfolder
+            LibraryFileInput("dramas-root", "", "Dramas", isFolder = true),
+            LibraryFileInput("thriller-dir", "dramas-root", "悬疑电影", isFolder = true),
+            LibraryFileInput("m1", "thriller-dir", "Se7en.1995.mkv", gcid = "GCID_M1", sizeBytes = 4_000_000_000L, isVideo = true),
+            LibraryFileInput("m2", "thriller-dir", "Memento.2000.mkv", gcid = "GCID_M2", sizeBytes = 3_800_000_000L, isVideo = true),
+        )
+
+        val metadata = mapOf(
+            "av:FC2-PPV-1111111" to WorkMetadata(
+                canonicalKey = "av:FC2-PPV-1111111",
+                title = "FC2 作品一",
+                kind = WorkKind.AV,
+                providerId = "metatube",
+                backdropUrl = "https://img.example/fc2-1.jpg",
+            ),
+            "av:FC2-PPV-2222222" to WorkMetadata(
+                canonicalKey = "av:FC2-PPV-2222222",
+                title = "FC2 作品二",
+                kind = WorkKind.AV,
+                providerId = "metatube",
+                backdropUrl = "https://img.example/fc2-2.jpg",
+            ),
+            "av:SSIS-001" to WorkMetadata(
+                canonicalKey = "av:SSIS-001",
+                title = "SSIS 作品",
+                kind = WorkKind.AV,
+                providerId = "metatube",
+                posterUrl = "https://img.example/ssis.jpg",
+            ),
+            "tmdb:movie:807" to WorkMetadata(
+                canonicalKey = "tmdb:movie:807",
+                title = "七宗罪",
+                originalTitle = "Se7en",
+                releaseDate = "1995-09-22",
+                kind = WorkKind.MOVIE,
+                providerId = "tmdb",
+            ),
+            "tmdb:movie:77" to WorkMetadata(
+                canonicalKey = "tmdb:movie:77",
+                title = "记忆碎片",
+                originalTitle = "Memento",
+                releaseDate = "2000-10-11",
+                kind = WorkKind.MOVIE,
+                providerId = "tmdb",
+            ),
+        )
+
+        val bindings = listOf(
+            WorkBinding(gcid = "GCID_FC2_1", workKey = "av:FC2-PPV-1111111"),
+            WorkBinding(gcid = "GCID_FC2_2", workKey = "av:FC2-PPV-2222222"),
+            WorkBinding(gcid = "GCID_CD_1", workKey = "av:SSIS-001"),
+            WorkBinding(gcid = "GCID_M1", workKey = "tmdb:movie:807"),
+            WorkBinding(gcid = "GCID_M2", workKey = "tmdb:movie:77"),
+        )
+
+        val projection = projectLibrary(
+            files = files,
+            metadataByKey = metadata,
+            bindings = bindings,
+            sections = listOf(codedSection, dramaSection),
+        )
+
+        // 1. Actress leaf folder collapsed into 1 card titled "某女优" with 2 members
+        val codedWorks = projection.filterBySection("sec-coded")
+        assertEquals(2, codedWorks.size)
+        val actressCard = assertNotNull(codedWorks.firstOrNull { it.title == "某女优" })
+        assertEquals(2, actressCard.seriesMembers.size)
+        // 2. CD01~03 + loose bonus video collapsed into 1 card titled "特别收录合集"
+        val packCard = assertNotNull(codedWorks.firstOrNull { it.title == "特别收录合集" })
+        assertEquals(2, packCard.seriesMembers.size)
+        // Neither collapsed leaf folder becomes a category subfolder
+        assertTrue(projection.subfoldersBySection["sec-coded"].orEmpty().isEmpty())
+
+        // 3. Unrelated TMDB movies in "悬疑电影" remain separate and expose "悬疑电影" as a category subfolder
+        val dramaWorks = projection.filterBySection("sec-dramas")
+        assertEquals(2, dramaWorks.size)
+        val dramaSubfolders = projection.subfoldersBySection["sec-dramas"].orEmpty()
+        assertEquals(1, dramaSubfolders.size)
+        assertEquals("悬疑电影", dramaSubfolders.single().name)
+        assertEquals(2, dramaSubfolders.single().workCount)
+    }
 }

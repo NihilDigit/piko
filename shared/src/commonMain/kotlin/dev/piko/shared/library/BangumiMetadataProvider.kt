@@ -228,28 +228,10 @@ class BangumiMetadataProvider(
             ?: 1
 
         // Episodes endpoint is best-effort; if it fails we still return the subject metadata.
-        val units = get(
-            path = "/v0/episodes",
-            params = {
-                parameter("subject_id", subject.id)
-                parameter("type", 0)
-                parameter("limit", 100)
-            },
-        ) { body ->
-            val eps = json.decodeFromString(BgmEpisodesResponse.serializer(), body)
-            eps.data.map { ep ->
-                val epNum = ep.ep?.toInt() ?: ep.sort.toInt()
-                WorkUnit(
-                    unitKey = WorkUnit.canonicalUnitKey(seasonNumber = subjectSeasonNumber, episodeNumber = epNum),
-                    workKey = canonicalKey,
-                    seasonNumber = subjectSeasonNumber,
-                    episodeNumber = epNum,
-                    title = ep.nameCn.trim().ifEmpty { ep.name.trim() }.ifEmpty { null },
-                    overview = ep.desc.trim().ifEmpty { null },
-                    airDate = ep.airdate.trim().ifEmpty { null },
-                )
-            }
-        }.getOrDefault(emptyList())
+        val units = fetchSubjectUnits(
+            subjectId = subject.id.toString(),
+            seasonNumber = subjectSeasonNumber,
+        ).getOrDefault(emptyList())
 
         val studio = extractInfoboxValues(subject.infobox, setOf("动画制作", "制作", "制作会社", "Studio")).firstOrNull()
         val actors = extractInfoboxValues(subject.infobox, setOf("主演", "配音", "声优", "Cast"))
@@ -296,6 +278,38 @@ class BangumiMetadataProvider(
             is JsonArray -> element.forEach { collectJsonValues(it, out) }
             is JsonObject -> element["v"]?.let { collectJsonValues(it, out) }
             null -> Unit
+        }
+    }
+
+    /** Fetches main-story episodes for a Bangumi subject as [WorkUnit] entries (titles, descriptions, air dates). */
+    suspend fun fetchSubjectUnits(
+        subjectId: String,
+        seasonNumber: Int = 1,
+    ): Result<List<WorkUnit>> {
+        val cleanId = subjectId.trim().removePrefix("bgm:").removePrefix("bangumi:")
+        if (cleanId.isEmpty()) return Result.success(emptyList())
+        val canonicalKey = "bgm:$cleanId"
+        return get(
+            path = "/v0/episodes",
+            params = {
+                parameter("subject_id", cleanId)
+                parameter("type", 0)
+                parameter("limit", 100)
+            },
+        ) { body ->
+            val eps = json.decodeFromString(BgmEpisodesResponse.serializer(), body)
+            eps.data.map { ep ->
+                val epNum = ep.ep?.toInt() ?: ep.sort.toInt()
+                WorkUnit(
+                    unitKey = WorkUnit.canonicalUnitKey(seasonNumber = seasonNumber, episodeNumber = epNum),
+                    workKey = canonicalKey,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = epNum,
+                    title = ep.nameCn.trim().ifEmpty { ep.name.trim() }.ifEmpty { null },
+                    overview = ep.desc.trim().ifEmpty { null },
+                    airDate = ep.airdate.trim().ifEmpty { null },
+                )
+            }
         }
     }
 

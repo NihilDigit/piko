@@ -113,11 +113,23 @@ fun MediaLibraryRoute(
     )
     val storedActiveSectionId by services.preferences.mediaLibraryActiveSectionIdFlow.collectAsStateWithLifecycle()
     val showCarousel by services.preferences.mediaLibraryShowCarouselFlow.collectAsStateWithLifecycle()
+    val tmdbApiKey by services.preferences.tmdbApiKeyFlow.collectAsStateWithLifecycle(initialValue = "")
+    val metaTubeUrl by services.preferences.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
+    val nfoEnabled by services.preferences.nfoMetadataEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val providerStatus = remember(tmdbApiKey, metaTubeUrl, nfoEnabled) {
+        LibraryProviderStatus(
+            tmdbConfigured = tmdbApiKey.isNotBlank(),
+            metaTubeConfigured = metaTubeUrl.isNotBlank(),
+            bangumiAvailable = true,
+            nfoEnabled = nfoEnabled,
+        )
+    }
 
     var selectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
     var rematchTargetKey by remember { mutableStateOf<String?>(null) }
     var showManageSections by remember { mutableStateOf(false) }
     var manageSectionsCreateMode by remember { mutableStateOf(false) }
+    var editSectionId by remember { mutableStateOf<String?>(null) }
     var dismissedSummary by remember { mutableStateOf<LibraryScanSummary?>(null) }
 
     LaunchedEffect(coordinator) {
@@ -141,6 +153,22 @@ fun MediaLibraryRoute(
 
     val uiWorks by remember {
         derivedStateOf { projection.works.map { it.toUiWorkCard() } }
+    }
+    val uiSubfoldersBySection by remember {
+        derivedStateOf {
+            projection.subfoldersBySection.mapValues { (_, list) ->
+                list.map { sf ->
+                    LibrarySubfolderItem(
+                        folderId = sf.folderId,
+                        name = sf.name,
+                        sectionId = sf.sectionId,
+                        parentFolderId = sf.parentFolderId,
+                        workCount = sf.workCount,
+                        coverThumbnails = sf.coverThumbnails,
+                    )
+                }
+            }
+        }
     }
     val sectionIdsByWorkKey by remember {
         derivedStateOf { projection.works.associate { it.canonicalKey to it.sectionIds } }
@@ -188,21 +216,32 @@ fun MediaLibraryRoute(
         ManageLibrarySectionsSheet(
             sections = sections,
             startInCreateMode = manageSectionsCreateMode,
-            onCreateSection = { name, folders, kind ->
+            initialEditSectionId = editSectionId,
+            onCreateSection = { name, folders, kind, iconKey, accentTone ->
                 scope.launch {
-                    val created = coordinator.addSection(name = name, folders = folders, kind = kind)
+                    val created = coordinator.addSection(
+                        name = name,
+                        folders = folders,
+                        kind = kind,
+                        iconKey = iconKey,
+                        accentTone = accentTone,
+                    )
                     services.preferences.setMediaLibraryActiveSectionId(created.id)
                     coordinator.refreshFiles()
                     coordinator.scanAndScrape(sectionId = created.id)
                 }
             },
-            onUpdateSection = { sectionId, name, folders, kind ->
+            onUpdateSection = { sectionId, name, folders, kind, iconKey, accentTone ->
                 scope.launch {
                     coordinator.updateSection(
                         id = sectionId,
                         name = name,
                         folders = folders,
                         kind = kind,
+                        iconKey = iconKey,
+                        updateIconKey = true,
+                        accentTone = accentTone,
+                        updateAccentTone = true,
                     )
                     coordinator.refreshFiles()
                 }
@@ -219,21 +258,29 @@ fun MediaLibraryRoute(
             onDismiss = {
                 showManageSections = false
                 manageSectionsCreateMode = false
+                editSectionId = null
             },
         )
     }
 
     MediaLibraryScreen(
         works = uiWorks,
+        subfoldersBySection = uiSubfoldersBySection,
         detailFor = { key -> uiDetailsByKey[key] },
         isSpoilerBlurred = isSpoilerBlurred,
         sections = sections,
+        onEnsureSeasonUnits = { workKey, seasonNumber ->
+            scope.launch {
+                coordinator.ensureSeasonUnitsLoaded(workKey, seasonNumber)
+            }
+        },
         activeSectionId = storedActiveSectionId,
         onSelectSection = { sectionId ->
             scope.launch {
                 services.preferences.setMediaLibraryActiveSectionId(sectionId)
             }
         },
+        providerStatus = providerStatus,
         showCarousel = showCarousel,
         onToggleCarousel = { show ->
             scope.launch {
@@ -258,12 +305,28 @@ fun MediaLibraryRoute(
         },
         onCancelScan = { coordinator.cancelScan() },
         onManageSections = {
+            editSectionId = null
             manageSectionsCreateMode = false
             showManageSections = true
         },
         onAddSection = {
+            editSectionId = null
             manageSectionsCreateMode = true
             showManageSections = true
+        },
+        onEditSection = { section ->
+            editSectionId = section.id
+            manageSectionsCreateMode = false
+            showManageSections = true
+        },
+        onDeleteSection = { sectionId ->
+            scope.launch {
+                coordinator.removeSection(sectionId)
+                if (storedActiveSectionId == sectionId) {
+                    val nextId = coordinator.sections.value.firstOrNull()?.id
+                    services.preferences.setMediaLibraryActiveSectionId(nextId)
+                }
+            }
         },
         onPlayVersion = { detail, _, version ->
             val domainDetail = projection.detailFor(detail.workKey)
@@ -746,6 +809,16 @@ internal fun DomainLibraryWorkCard.toUiWorkCard(): LibraryWorkCardItem = Library
     stableId = canonicalKey,
     sectionIds = sectionIds,
     providerId = providerId,
+    categoryFolderIdBySection = categoryFolderIdBySection,
+    seriesMembers = seriesMembers.map { member ->
+        LibrarySeriesMemberItem(
+            workKey = member.workKey,
+            title = member.title,
+            year = member.releaseYear?.toString(),
+            episodeCount = member.unitCount,
+            thumbnailUrl = member.thumbnailUrl?.takeIf(String::isNotBlank),
+        )
+    },
 )
 
 internal fun DomainLibraryWorkDetail.toUiWorkDetail(
@@ -829,6 +902,9 @@ private fun DomainLibraryUnitDetail.toUiUnit(): LibraryWorkUnitItem {
         seasonNumber = seasonNumber,
         episodeNumber = episodeNumber,
         title = fallbackTitle,
+        overview = overview?.takeIf(String::isNotBlank),
+        airDate = airDate?.takeIf(String::isNotBlank),
+        thumbnailUrl = stillUrl?.takeIf(String::isNotBlank),
         versions = mappedVersions,
     )
 }

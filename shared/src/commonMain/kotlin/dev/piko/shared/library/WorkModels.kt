@@ -47,6 +47,8 @@ data class LibrarySection(
     val name: String = "",
     val folders: List<LibrarySectionFolder> = emptyList(),
     val kind: LibrarySectionKind = LibrarySectionKind.AUTO,
+    val iconKey: String? = null,
+    val accentTone: String? = null,
     val folderId: String = "",
     val folderName: String = "",
 ) {
@@ -101,6 +103,8 @@ data class LibrarySection(
             name = resolvedName,
             folders = resolved,
             kind = kind,
+            iconKey = iconKey?.trim()?.takeIf { it.isNotEmpty() },
+            accentTone = accentTone?.trim()?.takeIf { it.isNotEmpty() },
             folderId = "",
             folderName = "",
         )

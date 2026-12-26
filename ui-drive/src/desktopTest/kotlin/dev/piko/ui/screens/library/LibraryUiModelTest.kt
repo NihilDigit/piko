@@ -160,12 +160,28 @@ class LibraryUiModelTest {
             backdropUrl = "https://img.example/fc2-backdrop.jpg",
             isUnscrapedCollection = false,
         )
-        assertEquals(4f / 3f, fc2Spec.aspectRatio)
+        assertEquals(1f, fc2Spec.aspectRatio)
         assertTrue(fc2Spec.isLandscape)
+        assertTrue(fc2Spec.adaptToDecodedAspectRatio)
         assertEquals("https://img.example/fc2-backdrop.jpg", fc2Spec.primaryUrl)
         assertEquals("https://img.example/fc2-poster.jpg", fc2Spec.fallbackUrl)
 
-        // Standard MetaTube (non-FC2): 2:3 portrait, prefers poster then backdrop
+        // Landscape-native uncensored studios (Tokyo-Hot / Caribbeancom / 1Pondo / HEYZO): 16:9 backdrop, adaptive
+        val tokyoHotSpec = resolveLibraryArtworkSpec(
+            workKey = "av:N0512",
+            title = "鬼畜五十人",
+            originalTitle = null,
+            providerId = "metatube",
+            posterUrl = "http://107.174.92.187:8088/v1/images/primary/JavBus/N0512",
+            backdropUrl = "http://107.174.92.187:8088/v1/images/backdrop/JavBus/N0512",
+            isUnscrapedCollection = false,
+        )
+        assertEquals(16f / 9f, tokyoHotSpec.aspectRatio)
+        assertTrue(tokyoHotSpec.isLandscape)
+        assertTrue(tokyoHotSpec.adaptToDecodedAspectRatio)
+        assertEquals("http://107.174.92.187:8088/v1/images/backdrop/JavBus/N0512", tokyoHotSpec.primaryUrl)
+
+        // Standard MetaTube (DVD right-half portrait): 2:3 portrait, prefers poster then backdrop
         val javSpec = resolveLibraryArtworkSpec(
             workKey = "av:SSIS-001",
             title = "SSIS-001",
@@ -177,6 +193,7 @@ class LibraryUiModelTest {
         )
         assertEquals(2f / 3f, javSpec.aspectRatio)
         assertFalse(javSpec.isLandscape)
+        assertFalse(javSpec.adaptToDecodedAspectRatio)
         assertEquals("https://img.example/ssis-poster.jpg", javSpec.primaryUrl)
         assertEquals("https://img.example/ssis-backdrop.jpg", javSpec.fallbackUrl)
 
@@ -191,17 +208,33 @@ class LibraryUiModelTest {
         assertEquals(2f / 3f, bgmSpec.aspectRatio)
         assertEquals("https://img.example/frieren-poster.jpg", bgmSpec.primaryUrl)
 
-        // Unscraped collection without poster: 4:3 landscape thumbnail/collage
+        // Unscraped collection without poster: compact folder-proportioned collage (1.15f)
         val unscrapedNoPoster = sampleWorks[4].resolveArtworkSpec()
-        assertEquals(4f / 3f, unscrapedNoPoster.aspectRatio)
-        assertTrue(unscrapedNoPoster.isLandscape)
+        assertEquals(1.15f, unscrapedNoPoster.aspectRatio)
+        assertFalse(unscrapedNoPoster.isLandscape)
+        assertFalse(unscrapedNoPoster.adaptToDecodedAspectRatio)
         assertNull(unscrapedNoPoster.primaryUrl)
 
-        // Unscraped collection with poster: 2:3 portrait
+        // Unscraped collection with thumbnail: compact folder-proportioned card (1.15f)
         val unscrapedWithPoster = sampleWorks[4].copy(posterUrl = "https://img.example/col.jpg").resolveArtworkSpec()
-        assertEquals(2f / 3f, unscrapedWithPoster.aspectRatio)
+        assertEquals(1.15f, unscrapedWithPoster.aspectRatio)
         assertFalse(unscrapedWithPoster.isLandscape)
+        assertFalse(unscrapedWithPoster.adaptToDecodedAspectRatio)
         assertEquals("https://img.example/col.jpg", unscrapedWithPoster.primaryUrl)
+
+        // Digital amateur (SIRO / shirohame): uses uncropped original artwork adaptive
+        val siroSpec = resolveLibraryArtworkSpec(
+            workKey = "av:SIRO-4500",
+            title = "SIRO-4500",
+            originalTitle = null,
+            providerId = "metatube",
+            posterUrl = "http://107.174.92.187:8088/v1/images/primary/JAV321/siro-4500",
+            backdropUrl = "http://107.174.92.187:8088/v1/images/backdrop/JAV321/siro-4500",
+            isUnscrapedCollection = false,
+        )
+        assertTrue(siroSpec.isLandscape)
+        assertTrue(siroSpec.adaptToDecodedAspectRatio)
+        assertEquals("http://107.174.92.187:8088/v1/images/backdrop/JAV321/siro-4500", siroSpec.primaryUrl)
     }
 
     @Test

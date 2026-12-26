@@ -23,15 +23,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -81,6 +77,7 @@ import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,14 +85,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.library.LibrarySection
@@ -126,6 +127,7 @@ import dev.piko.ui.theme.LocalWindowVisible
 import dev.piko.ui.theme.isEInk
 import dev.piko.ui.theme.islandBorderColor
 import dev.piko.ui.theme.tabular
+import kotlinx.coroutines.delay
 
 /**
  * 沉浸式媒体资料库主入口：海报墙与作品详情页在同一沉浸空间内切换。
@@ -134,11 +136,13 @@ import dev.piko.ui.theme.tabular
 @Composable
 fun MediaLibraryScreen(
     works: List<LibraryWorkCardItem>,
+    subfoldersBySection: Map<String, List<LibrarySubfolderItem>> = emptyMap(),
     detailFor: (workKey: String) -> LibraryWorkDetail?,
     isSpoilerBlurred: Boolean,
     sections: List<LibrarySection> = emptyList(),
     activeSectionId: String? = null,
     onSelectSection: (String) -> Unit = {},
+    providerStatus: LibraryProviderStatus = LibraryProviderStatus(),
     showCarousel: Boolean = false,
     onToggleCarousel: (Boolean) -> Unit = {},
     scanFeedback: LibraryScanFeedback? = null,
@@ -154,16 +158,27 @@ fun MediaLibraryScreen(
     onCancelScan: (() -> Unit)? = null,
     onManageSections: (() -> Unit)? = null,
     onAddSection: (() -> Unit)? = null,
+    onEditSection: ((LibrarySection) -> Unit)? = null,
+    onDeleteSection: ((sectionId: String) -> Unit)? = null,
     onPlayVersion: (detail: LibraryWorkDetail, unitKey: String?, version: LibraryWorkVersionItem) -> Unit,
     onRematchMetadata: (detail: LibraryWorkDetail) -> Unit,
     onLocateInDrive: (fileId: String) -> Unit,
+    onEnsureSeasonUnits: ((workKey: String, seasonNumber: Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var hubSearchQuery by rememberSaveable { mutableStateOf("") }
     var searchAllSections by rememberSaveable { mutableStateOf(false) }
+    var openedSectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var internalSelectedWorkKey by rememberSaveable { mutableStateOf<String?>(null) }
     val activeWorkKey = if (onSelectedWorkKeyChange != null) selectedWorkKey else internalSelectedWorkKey
     val setActiveWorkKey: (String?) -> Unit = onSelectedWorkKeyChange ?: { internalSelectedWorkKey = it }
+
+    LaunchedEffect(sections, openedSectionId) {
+        if (openedSectionId != null && sections.none { it.id == openedSectionId }) {
+            openedSectionId = null
+        }
+    }
 
     LaunchedEffect(searchQuery) {
         if (searchQuery.isBlank() && searchAllSections) {
@@ -172,51 +187,116 @@ fun MediaLibraryScreen(
     }
 
     val activeDetail = activeWorkKey?.let(detailFor)
-    if (activeDetail != null) {
-        BackHandler { setActiveWorkKey(null) }
-        LibraryWorkDetailScreen(
-            detail = activeDetail,
-            isSpoilerBlurred = isSpoilerBlurred,
-            onBackClick = { setActiveWorkKey(null) },
-            onPlayVersion = { unitKey, version -> onPlayVersion(activeDetail, unitKey, version) },
-            onRematchMetadata = { onRematchMetadata(activeDetail) },
-            onLocateInDrive = {
-                val targetId = activeDetail.locateFileId
-                    ?: activeDetail.versions.firstOrNull()?.fileId
-                    ?: activeDetail.units.firstOrNull()?.versions?.firstOrNull()?.fileId
-                if (!targetId.isNullOrBlank()) {
-                    onLocateInDrive(targetId)
-                }
-            },
-            modifier = modifier,
-        )
-    } else {
-        MediaLibraryPosterWall(
-            works = works,
-            sections = sections,
-            activeSectionId = activeSectionId,
-            onSelectSection = onSelectSection,
-            searchQuery = searchQuery,
-            onSearchQueryChange = { searchQuery = it },
-            searchAllSections = searchAllSections,
-            onSearchAllSectionsChange = { searchAllSections = it },
-            showCarousel = showCarousel,
-            onToggleCarousel = onToggleCarousel,
-            isSpoilerBlurred = isSpoilerBlurred,
-            scanFeedback = scanFeedback,
-            onDismissScanFeedback = onDismissScanFeedback,
-            isLoading = isLoading,
-            isScanning = isScanning,
-            scanProgress = scanProgress,
-            onBackClick = onBackClick,
-            onScanActiveSection = onScanActiveSection,
-            onScanAllSections = onScanAllSections,
-            onCancelScan = onCancelScan,
-            onManageSections = onManageSections,
-            onAddSection = onAddSection,
-            onSelectWork = { setActiveWorkKey(it.workKey) },
-            modifier = modifier,
-        )
+    val openedSection = openedSectionId?.let { id -> sections.firstOrNull { it.id == id } }
+
+    when {
+        activeDetail != null -> {
+            BackHandler { setActiveWorkKey(null) }
+            val activeSeriesMembers = remember(works, activeDetail.workKey) {
+                works.firstOrNull { card ->
+                    card.workKey == activeDetail.workKey ||
+                        card.seriesMembers.any { it.workKey == activeDetail.workKey }
+                }?.seriesMembers.orEmpty()
+            }
+            LibraryWorkDetailScreen(
+                detail = activeDetail,
+                seriesMembers = activeSeriesMembers,
+                onSelectSeriesWork = { nextKey -> setActiveWorkKey(nextKey) },
+                onEnsureSeasonUnits = onEnsureSeasonUnits,
+                isSpoilerBlurred = isSpoilerBlurred,
+                onBackClick = { setActiveWorkKey(null) },
+                onPlayVersion = { unitKey, version -> onPlayVersion(activeDetail, unitKey, version) },
+                onRematchMetadata = { onRematchMetadata(activeDetail) },
+                onLocateInDrive = {
+                    val targetId = activeDetail.locateFileId
+                        ?: activeDetail.versions.firstOrNull()?.fileId
+                        ?: activeDetail.units.firstOrNull()?.versions?.firstOrNull()?.fileId
+                    if (!targetId.isNullOrBlank()) {
+                        onLocateInDrive(targetId)
+                    }
+                },
+                modifier = modifier,
+            )
+        }
+        openedSection != null -> {
+            BackHandler {
+                searchQuery = ""
+                openedSectionId = null
+            }
+            MediaLibraryPosterWall(
+                works = works,
+                subfolders = subfoldersBySection[openedSection.id].orEmpty(),
+                sections = sections,
+                activeSectionId = openedSection.id,
+                onSelectSection = { nextId ->
+                    openedSectionId = nextId
+                    onSelectSection(nextId)
+                },
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                searchAllSections = searchAllSections,
+                onSearchAllSectionsChange = { searchAllSections = it },
+                showCarousel = showCarousel,
+                onToggleCarousel = onToggleCarousel,
+                isSpoilerBlurred = isSpoilerBlurred,
+                scanFeedback = scanFeedback,
+                onDismissScanFeedback = onDismissScanFeedback,
+                isLoading = isLoading,
+                isScanning = isScanning,
+                scanProgress = scanProgress,
+                onBackClick = {
+                    searchQuery = ""
+                    openedSectionId = null
+                },
+                onScanActiveSection = onScanActiveSection,
+                onScanAllSections = onScanAllSections,
+                onCancelScan = onCancelScan,
+                onManageSections = onManageSections,
+                onAddSection = onAddSection,
+                onSelectWork = { setActiveWorkKey(it.workKey) },
+                modifier = modifier,
+            )
+        }
+        else -> {
+            MediaLibraryHubScreen(
+                works = works,
+                sections = sections,
+                providerStatus = providerStatus,
+                searchQuery = hubSearchQuery,
+                onSearchQueryChange = { hubSearchQuery = it },
+                showCarousel = showCarousel,
+                onToggleCarousel = onToggleCarousel,
+                isSpoilerBlurred = isSpoilerBlurred,
+                scanFeedback = scanFeedback,
+                onDismissScanFeedback = onDismissScanFeedback,
+                isScanning = isScanning,
+                scanProgress = scanProgress,
+                onBackClick = onBackClick,
+                onOpenSection = { section ->
+                    openedSectionId = section.id
+                    onSelectSection(section.id)
+                },
+                onEditSection = { section ->
+                    onEditSection?.invoke(section) ?: onManageSections?.invoke()
+                },
+                onDeleteSection = { sectionId ->
+                    onDeleteSection?.invoke(sectionId)
+                },
+                onScanSection = { sectionId ->
+                    onScanActiveSection?.invoke(sectionId)
+                },
+                onScanAllSections = onScanAllSections,
+                onCancelScan = onCancelScan,
+                onCreateSection = {
+                    onAddSection?.invoke() ?: onManageSections?.invoke()
+                },
+                onManageSections = {
+                    onManageSections?.invoke()
+                },
+                onSelectWork = { setActiveWorkKey(it.workKey) },
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -230,6 +310,7 @@ fun MediaLibraryScreen(
 @Composable
 fun MediaLibraryPosterWall(
     works: List<LibraryWorkCardItem>,
+    subfolders: List<LibrarySubfolderItem> = emptyList(),
     sections: List<LibrarySection>,
     activeSectionId: String?,
     onSelectSection: (String) -> Unit,
@@ -253,7 +334,7 @@ fun MediaLibraryPosterWall(
     onAddSection: (() -> Unit)? = null,
     onSelectWork: (LibraryWorkCardItem) -> Unit,
     modifier: Modifier = Modifier,
-    gridState: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val desktop = isDesktopLayout()
     val framed = LocalFramed.current
@@ -264,22 +345,60 @@ fun MediaLibraryPosterWall(
         resolveActiveSection(sections, activeSectionId)
     }
     val effectiveSectionId = activeSection?.id
-    val filteredWorks = remember(works, effectiveSectionId, searchQuery, searchAllSections) {
-        filterLibraryWorksBySection(
+    var activeSubfolderId by rememberSaveable(effectiveSectionId) { mutableStateOf<String?>(null) }
+    val activeSubfolder = remember(subfolders, activeSubfolderId) {
+        activeSubfolderId?.let { id -> subfolders.firstOrNull { it.folderId == id } }
+    }
+    LaunchedEffect(subfolders, activeSubfolderId) {
+        if (activeSubfolderId != null && subfolders.none { it.folderId == activeSubfolderId }) {
+            activeSubfolderId = null
+        }
+    }
+    val visibleSubfolders = remember(subfolders, activeSubfolderId, searchQuery) {
+        if (searchQuery.isNotBlank()) {
+            emptyList()
+        } else {
+            subfolders.filter { it.parentFolderId == activeSubfolderId }
+        }
+    }
+    val filteredWorks = remember(works, effectiveSectionId, searchQuery, searchAllSections, activeSubfolderId, subfolders) {
+        val sectionWorks = filterLibraryWorksBySection(
             works = works,
             activeSectionId = effectiveSectionId,
             query = searchQuery,
             searchAllSections = searchAllSections,
         )
+        if (searchQuery.isNotBlank() || effectiveSectionId.isNullOrBlank() || subfolders.isEmpty()) {
+            sectionWorks
+        } else {
+            sectionWorks.filter { work ->
+                work.categoryFolderIdBySection[effectiveSectionId] == activeSubfolderId
+            }
+        }
     }
     val featuredWorks = remember(filteredWorks) {
         selectFeaturedCarouselWorks(filteredWorks)
     }
-    val shouldShowCarousel = showCarousel && searchQuery.isBlank() && featuredWorks.size >= 3
+    val shouldShowCarousel = showCarousel && searchQuery.isBlank() && activeSubfolderId == null && featuredWorks.size >= 3
 
-    val titleText = tr("媒体库", "Media Library", "メディアライブラリ", "미디어 라이브러리", "媒體庫")
+    val sectionTitleText = activeSection?.displayName
+        ?: tr("媒体库", "Media Library", "メディアライブラリ", "미디어 라이브러리", "媒體庫")
+    val titleText = activeSubfolder?.name ?: sectionTitleText
+    var sectionSwitcherOpen by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = !framed && (compactSearchOpen || searchQuery.isNotEmpty())) {
+    val handleNavigateUp: (() -> Unit)? = when {
+        activeSubfolder != null -> {
+            { activeSubfolderId = activeSubfolder.parentFolderId }
+        }
+        onBackClick != null -> onBackClick
+        else -> null
+    }
+
+    BackHandler(enabled = activeSubfolder != null) {
+        activeSubfolderId = activeSubfolder?.parentFolderId
+    }
+
+    BackHandler(enabled = !framed && activeSubfolder == null && (compactSearchOpen || searchQuery.isNotEmpty())) {
         if (searchQuery.isNotEmpty()) {
             onSearchQueryChange("")
         } else {
@@ -287,85 +406,105 @@ fun MediaLibraryPosterWall(
         }
     }
 
-    val islandTabs: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? =
-        if (sections.isNotEmpty()) {
-            {
-                val tabScroll = rememberScrollState()
-                Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalWheelScrollsRow(tabScroll)
-                        .horizontalScroll(tabScroll),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    sections.forEachIndexed { index, section ->
-                        val active = section.id == effectiveSectionId
-                        val nextActive = sections.getOrNull(index + 1)?.id == effectiveSectionId
-                        IslandTab(
-                            active = active,
-                            first = index == 0,
-                            showDivider = index < sections.lastIndex && !nextActive,
-                            onClick = { onSelectSection(section.id) },
-                            modifier = Modifier.captionExclusion(),
+    PikoScaffold(
+        modifier = modifier.fillMaxSize(),
+        island = IslandPage(
+            header = {
+                if (handleNavigateUp != null) {
+                    TooltipIconButton(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        label = if (activeSubfolder != null) {
+                            tr("返回上一级", "Up one level", "上の階層へ", "상위 폴더로", "返回上一層")
+                        } else {
+                            tr("返回媒体库大厅", "Back to library hub", "ライブラリホームに戻る", "라이브러리 홈으로", "返回媒體庫大廳")
+                        },
+                        onClick = handleNavigateUp,
+                        modifier = Modifier.captionExclusion(),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                if (sections.size > 1 && activeSection != null) {
+                    Box(modifier = Modifier.captionExclusion()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { sectionSwitcherOpen = true },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(
-                                    imageVector = sectionKindIcon(section.kind, selected = active),
-                                    contentDescription = null,
-                                    tint = if (active) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(16.dp),
-                                )
                                 Text(
-                                    text = section.displayName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (active) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    text = sectionTitleText,
+                                    style = MaterialTheme.typography.titleMediumEmphasized,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = tr("切换分区", "Switch section", "セクションを切り替え", "섹션 전환", "切換分區"),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = sectionSwitcherOpen,
+                            onDismissRequest = { sectionSwitcherOpen = false },
+                        ) {
+                            sections.forEach { sec ->
+                                val selected = sec.id == effectiveSectionId
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = sec.displayName,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = sectionBuiltInIconOrNull(sec.iconKey)
+                                                ?: sectionKindIcon(sec.kind, selected = selected),
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        sectionSwitcherOpen = false
+                                        activeSubfolderId = null
+                                        onSelectSection(sec.id)
+                                    },
                                 )
                             }
                         }
                     }
+                } else {
+                    IslandTitle(sectionTitleText)
                 }
-                if (onManageSections != null) {
-                    Spacer(Modifier.width(4.dp))
-                    TooltipIconButton(
-                        icon = Icons.Outlined.Add,
-                        label = tr("管理媒体分区", "Manage media sections", "メディアセクションを管理", "미디어 섹션 관리", "管理媒體分區"),
-                        onClick = onManageSections,
-                        modifier = Modifier.captionExclusion(),
+                if (activeSubfolder != null) {
+                    Text(
+                        text = "/",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    Text(
+                        text = activeSubfolder.name,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        } else {
-            null
-        }
-
-    PikoScaffold(
-        modifier = modifier.fillMaxSize(),
-        island = IslandPage(
-            tabs = islandTabs,
-            firstTabActive = sections.firstOrNull()?.id == effectiveSectionId,
-            header = {
-                if (sections.isEmpty()) {
-                    IslandTitle(titleText)
-                } else {
+                Spacer(Modifier.width(12.dp))
+                if (sections.isNotEmpty()) {
                     LibrarySearchField(
                         query = searchQuery,
                         onQueryChange = onSearchQueryChange,
-                        modifier = Modifier.width(240.dp).captionExclusion(),
+                        modifier = Modifier.width(220.dp).captionExclusion(),
                     )
                     if (searchQuery.isNotBlank() && sections.size > 1) {
                         Spacer(Modifier.width(8.dp))
@@ -395,8 +534,8 @@ fun MediaLibraryPosterWall(
             PikoTopBar(
                 title = titleText,
                 navigationIcon = {
-                    if (onBackClick != null) {
-                        IconButton(onClick = onBackClick) {
+                    if (handleNavigateUp != null) {
+                        IconButton(onClick = handleNavigateUp) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = tr("返回", "Back", "戻る", "뒤로", "返回"),
@@ -534,7 +673,7 @@ fun MediaLibraryPosterWall(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    filteredWorks.isEmpty() -> {
+                    filteredWorks.isEmpty() && visibleSubfolders.isEmpty() -> {
                         val hasSearch = searchQuery.isNotBlank()
                         PikoEmptyState(
                             title = if (hasSearch) {
@@ -595,23 +734,83 @@ fun MediaLibraryPosterWall(
                         )
                     }
                     else -> {
-                        val minColumnWidth = if (desktop) 180.dp else 148.dp
+                        val density = LocalDensity.current
+                        val horizontalPadding = if (desktop) 20.dp else 16.dp
                         val spacing = if (desktop) 16.dp else 12.dp
-                        LazyVerticalStaggeredGrid(
-                            columns = StaggeredGridCells.Adaptive(minSize = minColumnWidth),
-                            state = gridState,
+                        var containerWidthDp by remember { mutableFloatStateOf(0f) }
+                        val availableWidthDp = (containerWidthDp - horizontalPadding.value * 2f).coerceAtLeast(0f)
+                        val portraitMinColDp = if (desktop) 168f else 140f
+                        val landscapeMinColDp = if (desktop) 240f else 180f
+
+                        val (portraitWorks, landscapeWorks) = remember(filteredWorks) {
+                            filteredWorks.partition { it.isPortraitPosterCard() }
+                        }
+
+                        val subfolderRows = if (availableWidthDp > 1f && visibleSubfolders.isNotEmpty()) {
+                            packUniformGridRows(
+                                items = visibleSubfolders,
+                                availableWidthDp = availableWidthDp,
+                                minColumnWidthDp = if (desktop) 220f else 164f,
+                                spacingDp = spacing.value,
+                                aspectRatio = UNIFORM_LANDSCAPE_ASPECT_RATIO,
+                                minColumns = 1,
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val portraitRows = if (availableWidthDp > 1f && portraitWorks.isNotEmpty()) {
+                            packUniformGridRows(
+                                items = portraitWorks,
+                                availableWidthDp = availableWidthDp,
+                                minColumnWidthDp = portraitMinColDp,
+                                spacingDp = spacing.value,
+                                aspectRatio = UNIFORM_PORTRAIT_ASPECT_RATIO,
+                                minColumns = 2,
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val landscapeRows = if (availableWidthDp > 1f && landscapeWorks.isNotEmpty()) {
+                            packUniformGridRows(
+                                items = landscapeWorks,
+                                availableWidthDp = availableWidthDp,
+                                minColumnWidthDp = landscapeMinColDp,
+                                spacingDp = spacing.value,
+                                aspectRatio = UNIFORM_LANDSCAPE_ASPECT_RATIO,
+                                minColumns = 1,
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val portraitFillsRow = portraitRows.isNotEmpty() &&
+                            portraitWorks.size >= portraitRows[0].totalColumns
+                        val landscapeFillsRow = landscapeRows.isNotEmpty() &&
+                            landscapeWorks.size >= landscapeRows[0].totalColumns
+                        val portraitFirst = when {
+                            portraitFillsRow && !landscapeFillsRow -> true
+                            !portraitFillsRow && landscapeFillsRow -> false
+                            else -> portraitWorks.size >= landscapeWorks.size
+                        }
+
+                        LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(
-                                horizontal = if (desktop) 20.dp else 16.dp,
+                                horizontal = horizontalPadding,
                                 vertical = 12.dp,
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalItemSpacing = spacing,
-                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(spacing),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onSizeChanged { size ->
+                                    val nextDp = with(density) { size.width.toDp().value }
+                                    if (kotlin.math.abs(nextDp - containerWidthDp) > 0.5f) {
+                                        containerWidthDp = nextDp
+                                    }
+                                },
                         ) {
                             if (shouldShowCarousel) {
                                 item(
                                     key = "library_featured_carousel",
-                                    span = StaggeredGridItemSpan.FullLine,
                                     contentType = "carousel",
                                 ) {
                                     FeaturedWorksCarousel(
@@ -625,19 +824,86 @@ fun MediaLibraryPosterWall(
                                     )
                                 }
                             }
-                            items(
-                                items = filteredWorks,
-                                key = { it.workKey },
-                                contentType = { item ->
-                                    val spec = item.resolveArtworkSpec()
-                                    if (spec.isLandscape) "landscape" else "portrait"
-                                },
-                            ) { item ->
-                                LibraryWorkCard(
-                                    item = item,
-                                    isSpoilerBlurred = isSpoilerBlurred,
-                                    onClick = { onSelectWork(item) },
-                                )
+                            if (subfolderRows.isNotEmpty()) {
+                                items(
+                                    items = subfolderRows,
+                                    key = { row ->
+                                        "subfolder_row:${row.items.joinToString(",") { it.folderId }}"
+                                    },
+                                    contentType = { "subfolder_row" },
+                                ) { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                                    ) {
+                                        row.items.forEach { subfolder ->
+                                            LibrarySubfolderCard(
+                                                subfolder = subfolder,
+                                                isSpoilerBlurred = isSpoilerBlurred,
+                                                onClick = { activeSubfolderId = subfolder.folderId },
+                                                artworkHeightDp = row.artworkHeightDp.dp,
+                                                modifier = Modifier.width(row.columnWidthDp.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            fun emitPortraitRows() {
+                                if (portraitRows.isEmpty()) return
+                                items(
+                                    items = portraitRows,
+                                    key = { row ->
+                                        "portrait_row:${row.items.joinToString(",") { it.workKey }}"
+                                    },
+                                    contentType = { "portrait_row" },
+                                ) { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                                    ) {
+                                        row.items.forEach { item ->
+                                            LibraryWorkCard(
+                                                item = item,
+                                                isSpoilerBlurred = isSpoilerBlurred,
+                                                onClick = { onSelectWork(item) },
+                                                artworkHeightDp = row.artworkHeightDp.dp,
+                                                modifier = Modifier.width(row.columnWidthDp.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            fun emitLandscapeRows() {
+                                if (landscapeRows.isEmpty()) return
+                                items(
+                                    items = landscapeRows,
+                                    key = { row ->
+                                        "landscape_row:${row.items.joinToString(",") { it.workKey }}"
+                                    },
+                                    contentType = { "landscape_row" },
+                                ) { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                                    ) {
+                                        row.items.forEach { item ->
+                                            LibraryWorkCard(
+                                                item = item,
+                                                isSpoilerBlurred = isSpoilerBlurred,
+                                                onClick = { onSelectWork(item) },
+                                                artworkHeightDp = row.artworkHeightDp.dp,
+                                                modifier = Modifier.width(row.columnWidthDp.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (portraitFirst) {
+                                emitPortraitRows()
+                                emitLandscapeRows()
+                            } else {
+                                emitLandscapeRows()
+                                emitPortraitRows()
                             }
                         }
                     }
@@ -1033,7 +1299,126 @@ private fun FeaturedCarouselItemCard(
 }
 
 /**
- * 海报墙作品卡片：按元数据来源自适应封面比例（FC2 4:3、标准 2:3），支持桌面端悬停播放胶囊。
+ * 分区内用户分类子文件夹卡片：带 2x2 作品缩略图拼贴或柔和文件夹占位，点击钻取进入该子分类。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun LibrarySubfolderCard(
+    subfolder: LibrarySubfolderItem,
+    isSpoilerBlurred: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    artworkHeightDp: Dp? = null,
+) {
+    val isEInk = LocalAppearance.current.isEInk
+    val colors = MaterialTheme.colorScheme
+    val borderColor = colors.islandBorderColor
+    val cardShape = MaterialTheme.shapes.largeIncreased
+    var hovered by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = cardShape,
+        color = if (isEInk) Color.White else colors.surfaceContainer,
+        border = when {
+            isEInk -> BorderStroke(1.dp, colors.outline)
+            hovered -> BorderStroke(1.5.dp, colors.primary.copy(alpha = 0.55f))
+            else -> borderColor?.let { BorderStroke(1.dp, it) }
+        },
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .onPointerHover { hovered = it }
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (artworkHeightDp != null) {
+                            Modifier.height(artworkHeightDp)
+                        } else {
+                            Modifier.aspectRatio(4f / 3f)
+                        },
+                    )
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                    .background(if (isEInk) Color.White else colors.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (subfolder.coverThumbnails.isNotEmpty()) {
+                    CollectionCollageArtwork(
+                        thumbnails = subfolder.coverThumbnails,
+                        isSpoilerBlurred = isSpoilerBlurred,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderCopy,
+                        contentDescription = null,
+                        tint = if (isEInk) Color.Black else colors.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                Surface(
+                    color = if (isEInk) Color.White else colors.secondaryContainer.copy(alpha = 0.92f),
+                    contentColor = if (isEInk) Color.Black else colors.onSecondaryContainer,
+                    shape = CircleShape,
+                    border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = tr("分类", "Folder", "フォルダー", "폴더", "分類"),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (artworkHeightDp != null) Modifier.heightIn(min = 74.dp) else Modifier)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = subfolder.name,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = tr(
+                        "${subfolder.workCount} 部作品",
+                        "${subfolder.workCount} works",
+                        "${subfolder.workCount} 作品",
+                        "${subfolder.workCount}편",
+                        "${subfolder.workCount} 部作品",
+                    ),
+                    style = MaterialTheme.typography.bodySmall.tabular,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 海报墙作品卡片：按两档视觉规则呈现封面，支持等高流式行排版、解码后淡入显示及桌面端 400ms 悬停视频缩略图预览。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1042,6 +1427,7 @@ fun LibraryWorkCard(
     isSpoilerBlurred: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    artworkHeightDp: Dp? = null,
 ) {
     val isEInk = LocalAppearance.current.isEInk
     val borderColor = MaterialTheme.colorScheme.islandBorderColor
@@ -1049,6 +1435,31 @@ fun LibraryWorkCard(
     val artworkSpec = remember(item) { item.resolveArtworkSpec() }
     val metaParts = remember(item) { formatWorkCardMetaParts(item) }
     var hovered by remember { mutableStateOf(false) }
+    val effectiveAspectRatio = artworkSpec.aspectRatio
+    val hoverVideoThumb = remember(item.collageThumbnails, artworkSpec.primaryUrl) {
+        item.collageThumbnails.firstOrNull { candidate ->
+            val clean = candidate.nonBlankArtwork()
+            clean != null && clean != artworkSpec.primaryUrl
+        }
+    }
+    val canHoverPreview = !isSpoilerBlurred && !isEInk && hoverVideoThumb != null
+    var hoverPreviewActive by remember(item.workKey) { mutableStateOf(false) }
+    var hoverPreviewLoaded by remember(hoverVideoThumb) { mutableStateOf(false) }
+    var hoverPreviewFailed by remember(hoverVideoThumb) { mutableStateOf(false) }
+
+    LaunchedEffect(hovered, canHoverPreview, hoverVideoThumb) {
+        if (hovered && canHoverPreview && !hoverPreviewFailed) {
+            delay(400L)
+            hoverPreviewActive = true
+        } else {
+            hoverPreviewActive = false
+        }
+    }
+    val hoverPreviewAlpha by animateFloatAsState(
+        targetValue = if (hoverPreviewActive && hoverPreviewLoaded && !hoverPreviewFailed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "workHoverVideoPreview",
+    )
 
     Surface(
         shape = cardShape,
@@ -1065,15 +1476,23 @@ fun LibraryWorkCard(
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            val showFolderCollectionLook = item.isUnscrapedCollection &&
+                (item.videoCount > 1 || item.collageThumbnails.size > 1)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(artworkSpec.aspectRatio),
+                    .then(
+                        if (artworkHeightDp != null) {
+                            Modifier.height(artworkHeightDp)
+                        } else {
+                            Modifier.aspectRatio(effectiveAspectRatio)
+                        },
+                    ),
             ) {
                 LibraryPosterArtwork(
                     title = item.title,
-                    primaryUrl = artworkSpec.primaryUrl,
-                    fallbackUrl = artworkSpec.fallbackUrl,
+                    primaryUrl = if (showFolderCollectionLook) null else artworkSpec.primaryUrl,
+                    fallbackUrl = if (showFolderCollectionLook) null else artworkSpec.fallbackUrl,
                     collageThumbnails = item.collageThumbnails,
                     isUnscrapedCollection = item.isUnscrapedCollection,
                     isSpoilerBlurred = isSpoilerBlurred,
@@ -1082,7 +1501,88 @@ fun LibraryWorkCard(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if (shouldShowVersionBadge(item)) {
+                if (showFolderCollectionLook) {
+                    Surface(
+                        color = if (isEInk) Color.White else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                        contentColor = if (isEInk) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = CircleShape,
+                        border = if (isEInk) BorderStroke(1.dp, Color.Black) else null,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = tr("合集", "Collection", "コレクション", "컬렉션", "合集"),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                if (canHoverPreview && hoverVideoThumb != null && (hoverPreviewActive || hoverPreviewAlpha > 0.01f) && !hoverPreviewFailed) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .alpha(hoverPreviewAlpha),
+                    ) {
+                        SpoilerThumbnail(
+                            model = hoverVideoThumb,
+                            isBlurred = false,
+                            blur = PosterSpoilerBlur,
+                            showBlurIcon = false,
+                            stableId = "${item.primaryFileId ?: item.workKey}:hoverThumb",
+                            onAspectRatio = { hoverPreviewLoaded = true },
+                            onError = { hoverPreviewFailed = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.62f),
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = tr("正片预览", "Preview", "プレビュー", "미리 보기", "正片預覽"),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+
+                val topEndBadgeText = when {
+                    item.seriesMembers.size > 1 -> tr(
+                        "${item.seriesMembers.size} 部",
+                        "${item.seriesMembers.size} titles",
+                        "${item.seriesMembers.size} 作品",
+                        "${item.seriesMembers.size}편",
+                        "${item.seriesMembers.size} 部",
+                    )
+                    shouldShowVersionBadge(item) -> tr(
+                        "${item.versionCount} 个版本",
+                        "${item.versionCount} versions",
+                        "${item.versionCount} バージョン",
+                        "${item.versionCount}개 버전",
+                        "${item.versionCount} 個版本",
+                    )
+                    else -> null
+                }
+                if (topEndBadgeText != null) {
                     Surface(
                         color = if (isEInk) Color.White else Color.Black.copy(alpha = 0.68f),
                         contentColor = if (isEInk) Color.Black else Color.White,
@@ -1095,13 +1595,7 @@ fun LibraryWorkCard(
                             ),
                     ) {
                         Text(
-                            text = tr(
-                                "${item.versionCount} 个版本",
-                                "${item.versionCount} versions",
-                                "${item.versionCount} バージョン",
-                                "${item.versionCount}개 버전",
-                                "${item.versionCount} 個版本",
-                            ),
+                            text = topEndBadgeText,
                             style = MaterialTheme.typography.labelSmall.tabular,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -1156,21 +1650,24 @@ fun LibraryWorkCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .then(if (artworkHeightDp != null) Modifier.heightIn(min = 78.dp) else Modifier)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleSmallEmphasized,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = if (artworkHeightDp != null) 2 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                MetaRow(
-                    parts = metaParts,
-                    style = MaterialTheme.typography.bodySmall.tabular,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (metaParts.isNotEmpty()) {
+                    MetaRow(
+                        parts = metaParts,
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -1259,10 +1756,11 @@ private fun LibraryScanProgressStrip(
 }
 
 @Composable
-private fun LibrarySearchField(
+internal fun LibrarySearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = tr("搜索作品标题", "Search titles", "作品名を検索", "작품 제목 검색", "搜尋作品標題"),
     onCancel: (() -> Unit)? = null,
 ) {
     val isEInk = LocalAppearance.current.isEInk
@@ -1289,7 +1787,7 @@ private fun LibrarySearchField(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = tr("搜索作品标题", "Search titles", "作品名を検索", "작품 제목 검색", "搜尋作品標題"),
+                    text = placeholder,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -216,11 +216,15 @@ class LibraryStore(
         folders: List<LibrarySectionFolder>,
         kind: LibrarySectionKind = LibrarySectionKind.AUTO,
         id: String? = null,
+        iconKey: String? = null,
+        accentTone: String? = null,
     ): LibrarySection {
         val cleanFolders = deduplicateSectionFolders(folders)
         val cleanName = name.trim()
             .ifEmpty { cleanFolders.firstOrNull()?.folderName?.trim().orEmpty() }
             .ifEmpty { "媒体分区" }
+        val cleanIcon = iconKey?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTone = accentTone?.trim()?.takeIf { it.isNotEmpty() }
         ensureLoaded()
         return lock.withLock {
             val current = _state.value
@@ -235,6 +239,8 @@ class LibraryStore(
                 name = cleanName,
                 folders = cleanFolders,
                 kind = kind,
+                iconKey = cleanIcon,
+                accentTone = cleanTone,
             ).normalized()
             val exists = normalizedSections.any { it.id == resolvedId }
             val updatedSections = if (exists) {
@@ -265,6 +271,10 @@ class LibraryStore(
         name: String? = null,
         folders: List<LibrarySectionFolder>? = null,
         kind: LibrarySectionKind? = null,
+        iconKey: String? = null,
+        updateIconKey: Boolean = false,
+        accentTone: String? = null,
+        updateAccentTone: Boolean = false,
     ): LibrarySection? {
         val normalizedId = id.trim()
         if (normalizedId.isEmpty()) return null
@@ -277,10 +287,14 @@ class LibraryStore(
                 if (sec.id == normalizedId) {
                     val nextFolders = folders?.let(::deduplicateSectionFolders) ?: sec.resolvedFolders
                     val nextName = name?.trim()?.ifEmpty { null } ?: sec.displayName
+                    val nextIcon = if (updateIconKey) iconKey?.trim()?.takeIf { it.isNotEmpty() } else sec.iconKey
+                    val nextTone = if (updateAccentTone) accentTone?.trim()?.takeIf { it.isNotEmpty() } else sec.accentTone
                     val next = sec.copy(
                         name = nextName,
                         folders = nextFolders,
                         kind = kind ?: sec.kind,
+                        iconKey = nextIcon,
+                        accentTone = nextTone,
                         folderId = "",
                         folderName = "",
                     ).normalized()
@@ -517,6 +531,29 @@ class LibraryStore(
             )
             if (next != current) {
                 _state.value = next
+                dirty = true
+                scheduleSaveLocked()
+            }
+        }
+    }
+
+    /**
+     * Merges enriched episode/season [units] (e.g. TMDB episode titles & stills) into [workKey]
+     * without disturbing sections, sync timestamps, or bindings.
+     */
+    suspend fun upsertUnits(
+        workKey: String,
+        units: List<WorkUnit>,
+    ) {
+        if (workKey.isBlank() || units.isEmpty()) return
+        ensureLoaded()
+        lock.withLock {
+            val current = _state.value
+            val resolver = WorkKeyAliasResolver(current.aliases)
+            val canonicalKey = resolver.resolve(workKey)
+            val updatedUnitsMap = mergeUnitsMap(current.unitsByWorkKey, canonicalKey, units, resolver)
+            if (updatedUnitsMap != current.unitsByWorkKey) {
+                _state.value = current.copy(unitsByWorkKey = updatedUnitsMap)
                 dirty = true
                 scheduleSaveLocked()
             }

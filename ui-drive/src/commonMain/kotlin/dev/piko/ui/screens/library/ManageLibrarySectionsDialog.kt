@@ -349,35 +349,62 @@ private data class SectionEditorDraft(
     val name: String,
     val nameEditedByUser: Boolean,
     val kind: LibrarySectionKind,
+    val iconKey: String?,
+    val accentTone: String?,
     val folders: List<LibrarySectionFolder>,
 )
 
 /**
  * M3 Expressive 媒体分区管理面板：宽窗口自动切换为侧边面板（ModalSideSheet），窄窗口为底部面板。
- * 支持多文件夹分区列表展示、新建分区、编辑已有分区与移除分区，彻底消除旧弹窗裁切问题。
+ * 支持多文件夹分区列表展示、新建分区、编辑已有分区（含 Expressive 色系与图标/几何拼贴自定义）与移除分区。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ManageLibrarySectionsSheet(
     sections: List<LibrarySection>,
     startInCreateMode: Boolean = false,
-    onCreateSection: (name: String, folders: List<LibrarySectionFolder>, kind: LibrarySectionKind) -> Unit,
-    onUpdateSection: (sectionId: String, name: String, folders: List<LibrarySectionFolder>, kind: LibrarySectionKind) -> Unit,
+    initialEditSectionId: String? = null,
+    onCreateSection: (
+        name: String,
+        folders: List<LibrarySectionFolder>,
+        kind: LibrarySectionKind,
+        iconKey: String?,
+        accentTone: String?,
+    ) -> Unit,
+    onUpdateSection: (
+        sectionId: String,
+        name: String,
+        folders: List<LibrarySectionFolder>,
+        kind: LibrarySectionKind,
+        iconKey: String?,
+        accentTone: String?,
+    ) -> Unit,
     onRemoveSection: (sectionId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var editorDraft by remember(startInCreateMode) {
+    var editorDraft by remember(startInCreateMode, initialEditSectionId) {
+        val editTarget = initialEditSectionId?.let { id -> sections.firstOrNull { it.id == id } }
         mutableStateOf(
-            if (startInCreateMode) {
-                SectionEditorDraft(
+            when {
+                editTarget != null -> SectionEditorDraft(
+                    editingSectionId = editTarget.id,
+                    name = editTarget.displayName,
+                    nameEditedByUser = true,
+                    kind = editTarget.kind,
+                    iconKey = editTarget.iconKey,
+                    accentTone = editTarget.accentTone,
+                    folders = editTarget.resolvedFolders,
+                )
+                startInCreateMode -> SectionEditorDraft(
                     editingSectionId = null,
                     name = "",
                     nameEditedByUser = false,
                     kind = LibrarySectionKind.AUTO,
+                    iconKey = null,
+                    accentTone = null,
                     folders = emptyList(),
                 )
-            } else {
-                null
+                else -> null
             },
         )
     }
@@ -436,6 +463,8 @@ internal fun ManageLibrarySectionsSheet(
                         name = section.displayName,
                         nameEditedByUser = true,
                         kind = section.kind,
+                        iconKey = section.iconKey,
+                        accentTone = section.accentTone,
                         folders = section.resolvedFolders,
                     )
                 },
@@ -446,6 +475,8 @@ internal fun ManageLibrarySectionsSheet(
                         name = "",
                         nameEditedByUser = false,
                         kind = LibrarySectionKind.AUTO,
+                        iconKey = null,
+                        accentTone = null,
                         folders = emptyList(),
                     )
                 },
@@ -454,7 +485,7 @@ internal fun ManageLibrarySectionsSheet(
         } else {
             SectionEditorContent(
                 draft = currentDraft,
-                canGoBack = sections.isNotEmpty(),
+                canGoBack = sections.isNotEmpty() && initialEditSectionId == null,
                 isSideSheet = isSideSheet,
                 onNameChange = { next ->
                     editorDraft = currentDraft.copy(
@@ -464,6 +495,12 @@ internal fun ManageLibrarySectionsSheet(
                 },
                 onKindChange = { nextKind ->
                     editorDraft = currentDraft.copy(kind = nextKind)
+                },
+                onIconKeyChange = { nextIcon ->
+                    editorDraft = currentDraft.copy(iconKey = nextIcon)
+                },
+                onAccentToneChange = { nextTone ->
+                    editorDraft = currentDraft.copy(accentTone = nextTone)
                 },
                 onAddFolderClick = { showFolderPicker = true },
                 onRemoveFolder = { folderId ->
@@ -476,7 +513,7 @@ internal fun ManageLibrarySectionsSheet(
                     editorDraft = currentDraft.copy(folders = remaining, name = autoName)
                 },
                 onCancel = {
-                    if (sections.isNotEmpty()) {
+                    if (sections.isNotEmpty() && initialEditSectionId == null) {
                         editorDraft = null
                     } else {
                         onDismiss()
@@ -487,11 +524,24 @@ internal fun ManageLibrarySectionsSheet(
                         .ifEmpty { currentDraft.folders.firstOrNull()?.folderName.orEmpty() }
                     val editingId = currentDraft.editingSectionId
                     if (editingId == null) {
-                        onCreateSection(resolvedName, currentDraft.folders, currentDraft.kind)
+                        onCreateSection(
+                            resolvedName,
+                            currentDraft.folders,
+                            currentDraft.kind,
+                            currentDraft.iconKey,
+                            currentDraft.accentTone,
+                        )
                     } else {
-                        onUpdateSection(editingId, resolvedName, currentDraft.folders, currentDraft.kind)
+                        onUpdateSection(
+                            editingId,
+                            resolvedName,
+                            currentDraft.folders,
+                            currentDraft.kind,
+                            currentDraft.iconKey,
+                            currentDraft.accentTone,
+                        )
                     }
-                    if (startInCreateMode && sections.isEmpty()) {
+                    if (initialEditSectionId != null || (startInCreateMode && sections.isEmpty())) {
                         onDismiss()
                     } else {
                         editorDraft = null
@@ -727,6 +777,8 @@ private fun SectionEditorContent(
     isSideSheet: Boolean,
     onNameChange: (String) -> Unit,
     onKindChange: (LibrarySectionKind) -> Unit,
+    onIconKeyChange: (String?) -> Unit,
+    onAccentToneChange: (String?) -> Unit,
     onAddFolderClick: () -> Unit,
     onRemoveFolder: (folderId: String) -> Unit,
     onCancel: () -> Unit,
@@ -738,6 +790,8 @@ private fun SectionEditorContent(
     val borderColor = colors.islandBorderColor
     val scrollState = rememberScrollState()
     val kindScroll = rememberScrollState()
+    val toneScroll = rememberScrollState()
+    val iconScroll = rememberScrollState()
     val kinds = LibrarySectionKind.entries
 
     val toggleColors = OutlinedToggleButtonDefaults.colors(
@@ -746,6 +800,19 @@ private fun SectionEditorContent(
         checkedContainerColor = if (isEInk) Color.Black else colors.secondaryContainer,
         checkedContentColor = if (isEInk) Color.White else colors.onSecondaryContainer,
     )
+    val previewSection = remember(draft) {
+        LibrarySection(
+            id = draft.editingSectionId ?: "preview-section",
+            name = draft.name.ifBlank {
+                draft.folders.firstOrNull()?.folderName
+                    ?: tr("新建分区", "New section", "新規セクション", "새 섹션", "新增分區")
+            },
+            folders = draft.folders,
+            kind = draft.kind,
+            iconKey = draft.iconKey,
+            accentTone = draft.accentTone,
+        )
+    }
 
     Column(
         modifier = modifier.padding(horizontal = 20.dp),
@@ -758,6 +825,13 @@ private fun SectionEditorContent(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            ExpressiveSectionTile(
+                section = previewSection,
+                workCount = draft.folders.size,
+                onClick = {},
+                modifier = Modifier.height(132.dp),
+            )
+
             PikoTextField(
                 value = draft.name,
                 onValueChange = onNameChange,
@@ -804,6 +878,102 @@ private fun SectionEditorContent(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = formatSectionKindLabel(kind),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = tr("色块色系", "Tile tone", "タイル配色", "타일 색상", "色塊色系"),
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = colors.onSurface,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalWheelScrollsRow(toneScroll)
+                        .horizontalScroll(toneScroll)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionToneOptions.forEachIndexed { index, option ->
+                        val checked = draft.accentTone == option.key
+                        OutlinedToggleButton(
+                            checked = checked,
+                            onCheckedChange = { if (!checked) onAccentToneChange(option.key) },
+                            shapes = connectedToggleShapes(index, SectionToneOptions.size),
+                            colors = toggleColors,
+                            border = if (isEInk) {
+                                BorderStroke(1.dp, Color.Black)
+                            } else {
+                                OutlinedToggleButtonDefaults.border(enabled = true, checked = checked)
+                            },
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            if (option.swatchLight != null && !isEInk) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .background(option.swatchLight, CircleShape),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = option.label(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = tr("外观图案", "Tile artwork", "タイルデザイン", "타일 디자인", "外觀圖案"),
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = colors.onSurface,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalWheelScrollsRow(iconScroll)
+                        .horizontalScroll(iconScroll)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionVisualOptions.forEachIndexed { index, option ->
+                        val checked = draft.iconKey == option.key
+                        OutlinedToggleButton(
+                            checked = checked,
+                            onCheckedChange = { if (!checked) onIconKeyChange(option.key) },
+                            shapes = connectedToggleShapes(index, SectionVisualOptions.size),
+                            colors = toggleColors,
+                            border = if (isEInk) {
+                                BorderStroke(1.dp, Color.Black)
+                            } else {
+                                OutlinedToggleButtonDefaults.border(enabled = true, checked = checked)
+                            },
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            Icon(
+                                imageVector = option.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = option.label(),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,

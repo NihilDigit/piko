@@ -88,7 +88,7 @@ object LibraryClueExtractor {
         val anitomy = if (avCode == null) parseMediaFilenameWithAnitomy(file.name) else ParsedMediaFilename()
         val role = resolveRole(file.name, parsed, anitomy, parentFolderName)
         val versionAttrs = extractVersionAttrs(file.name, parsed, anitomy, parentFolderName)
-        val partIndex = extractPartIndex(file.name, parsed)
+        val partIndex = extractPartIndex(file.name, parsed, avCode)
 
         if (avCode != null) {
             val avTitle = avInfo?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -223,11 +223,24 @@ object LibraryClueExtractor {
         }
     }
 
-    private fun extractPartIndex(fileName: String, parsed: ParsedName): Int? {
+    private fun extractPartIndex(fileName: String, parsed: ParsedName, avCode: String? = null): Int? {
         parsed.av?.partNumber?.let { return it }
         val stem = stripKnownExtension(fileName)
         PART_NUMBER_REGEX.find(stem)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
-            if (num in 1..20) return num
+            if (num in 1..99) return num
+        }
+        if (avCode != null) {
+            // Trailing part/episode index after a multi-segment AV code (e.g. heydouga4017-240-26 -> part 26).
+            val trailingMatch = TRAILING_AV_PART_REGEX.find(stem)
+            val trailingNum = trailingMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (trailingNum != null && trailingNum in 1..99) {
+                val avTailDigits = avCode.substringAfterLast('-').trimStart('0').ifEmpty { "0" }
+                val trailingDigits = trailingNum.toString()
+                val prefixBeforeTrailing = stem.substring(0, trailingMatch.range.first)
+                if (prefixBeforeTrailing.endsWith(avTailDigits, ignoreCase = true) && trailingDigits != avTailDigits) {
+                    return trailingNum
+                }
+            }
         }
         return null
     }
@@ -689,6 +702,7 @@ object LibraryClueExtractor {
     )
 
     private val PART_NUMBER_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])(?:cd|disc|disk|part|pt)[\s._\-]?([0-9]{1,2})(?=$|[\s._\-\]\)])""")
+    private val TRAILING_AV_PART_REGEX = Regex("""[-_]([0-9]{1,2})$""")
     private val FC2_ANYWHERE_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(【（])FC2[\s_-]*(?:PPV[\s_-]*)?([0-9]{5,8})(?=$|[^0-9])""")
     private val SEASON_EPISODE_REGEX = Regex("""(?i)[Ss]([0-9]{1,2})\s*[Ee][Pp]?([0-9]{1,4})""")
     private val EXPLICIT_EP_REGEX = Regex("""(?i)(?:^|[\s._\-\[\(])[Ee][Pp]?([0-9]{1,4})(?=$|[\s._\-\]\)])""")

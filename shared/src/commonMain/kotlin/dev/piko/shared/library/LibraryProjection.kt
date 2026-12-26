@@ -61,6 +61,18 @@ data class MultiVersionGroup(
 }
 
 /**
+ * A member entry inside a collapsed multi-part/multi-season series card (e.g. TV S1 + S2 + OVA/Movie).
+ */
+@Serializable
+data class LibrarySeriesMember(
+    val workKey: String,
+    val title: String,
+    val releaseYear: Int? = null,
+    val unitCount: Int = 0,
+    val thumbnailUrl: String? = null,
+)
+
+/**
  * Read-only poster wall card projection for a scraped work or an on-the-fly unscraped folder collection.
  */
 @Serializable
@@ -88,6 +100,21 @@ data class LibraryWorkCard(
     val updatedAt: Long = 0L,
     val sectionIds: Set<String> = emptySet(),
     val providerId: String? = null,
+    val categoryFolderIdBySection: Map<String, String> = emptyMap(),
+    val seriesMembers: List<LibrarySeriesMember> = emptyList(),
+)
+
+/**
+ * A user-created grouping/category subfolder inside a [LibrarySection]
+ * (e.g. `FC2(制作商)/卖家A/` or `Dramas/美剧/`), excluding work-internal folders like `Season 1` / `OVA` / `SP`.
+ */
+data class LibrarySubfolder(
+    val folderId: String,
+    val name: String,
+    val sectionId: String,
+    val parentFolderId: String? = null,
+    val workCount: Int,
+    val coverThumbnails: List<String> = emptyList(),
 )
 
 /**
@@ -99,6 +126,9 @@ data class LibraryUnitDetail(
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val title: String? = null,
+    val overview: String? = null,
+    val airDate: String? = null,
+    val stillUrl: String? = null,
     val parts: List<MultiVersionEntry> = emptyList(),
     val versions: MultiVersionGroup,
 )
@@ -130,6 +160,7 @@ data class LibraryProjection(
     val detailsByKey: Map<String, LibraryWorkDetail>,
     val multiVersionGroups: List<MultiVersionGroup>,
     val categoryCounts: Map<LibraryCategory, Int>,
+    val subfoldersBySection: Map<String, List<LibrarySubfolder>> = emptyMap(),
 ) {
     fun filterByCategory(category: LibraryCategory): List<LibraryWorkCard> =
         if (category == LibraryCategory.ALL) works else works.filter { it.category == category }
@@ -458,16 +489,42 @@ fun projectLibrary(
                 confidence = resolved.binding.confidence,
                 parentId = resolved.file.parentId,
             )
-            val uKey = resolved.binding.unitKey?.trim()?.takeIf { it.isNotEmpty() }
-            if (uKey != null) {
-                mainByUnit.getOrPut(uKey) { mutableListOf() }.add(entry)
+            val rawUnitKey = resolved.binding.unitKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawUnitKey != null) {
+                val (parsedSeason, parsedEpisode) = parseUnitKeyFallback(rawUnitKey)
+                val unitMeta = unitMetadataMap[rawUnitKey]
+                    ?: parsedEpisode?.let { ep ->
+                        val targetSeason = parsedSeason ?: 1
+                        unitMetadataMap[WorkUnit.canonicalUnitKey(targetSeason, ep)]
+                            ?: unitMetadataMap.values.firstOrNull { candidate ->
+                                candidate.episodeNumber == ep &&
+                                    (parsedSeason == null || candidate.seasonNumber == parsedSeason)
+                            }
+                    }
+                val resolvedSeason = unitMeta?.seasonNumber ?: parsedSeason
+                val resolvedEpisode = unitMeta?.episodeNumber ?: parsedEpisode
+                val normalizedUnitKey = if (resolvedEpisode != null) {
+                    WorkUnit.canonicalUnitKey(resolvedSeason, resolvedEpisode)
+                } else {
+                    rawUnitKey
+                }
+                mainByUnit.getOrPut(normalizedUnitKey) { mutableListOf() }.add(entry)
             } else {
                 unitlessMain.add(entry)
             }
         }
 
         val unitDetails = mainByUnit.entries.map { (uKey, uEntries) ->
+            val (parsedSeason, parsedEpisode) = parseUnitKeyFallback(uKey)
             val unitMeta = unitMetadataMap[uKey]
+                ?: parsedEpisode?.let { ep ->
+                    val targetSeason = parsedSeason ?: 1
+                    unitMetadataMap[WorkUnit.canonicalUnitKey(targetSeason, ep)]
+                        ?: unitMetadataMap.values.firstOrNull { candidate ->
+                            candidate.episodeNumber == ep &&
+                                (parsedSeason == null || candidate.seasonNumber == parsedSeason)
+                        }
+                }
             val versionList = deduplicateVersionEntries(uEntries, foldersById)
             val sortedParts = versionList.filter { it.partIndex != null }.sortedBy { it.partIndex }
             val group = MultiVersionGroup(
@@ -480,12 +537,17 @@ fun projectLibrary(
             if (group.hasMultipleVersions && sortedParts.size < versionList.size) {
                 multiVersionGroups.add(group)
             }
-            val (parsedSeason, parsedEpisode) = parseUnitKeyFallback(uKey)
+            val fallbackThumb = versionList.firstNotNullOfOrNull { entry ->
+                filesById[entry.fileId]?.thumbnailUrl?.takeIf(String::isNotBlank)
+            }
             LibraryUnitDetail(
                 unitKey = uKey,
                 seasonNumber = unitMeta?.seasonNumber ?: parsedSeason,
                 episodeNumber = unitMeta?.episodeNumber ?: parsedEpisode,
                 title = unitMeta?.title,
+                overview = unitMeta?.overview?.takeIf(String::isNotBlank),
+                airDate = unitMeta?.airDate?.takeIf(String::isNotBlank),
+                stillUrl = unitMeta?.stillUrl?.takeIf(String::isNotBlank) ?: fallbackThumb,
                 parts = sortedParts,
                 versions = group,
             )
@@ -663,7 +725,15 @@ fun projectLibrary(
             .take(MAX_COLLAGE_THUMBNAILS)
         val latestModified = mediaFiles.maxOfOrNull { it.modifiedAt } ?: fallbackModifiedAt
 
-        val entries = mediaFiles.map { file ->
+        val sortedVideos = mediaFiles
+            .filter { it.isVideo }
+            .sortedWith(compareBy<LibraryFileInput> { naturalSortKey(it.name) }.thenBy { it.fileId })
+        val sortedOthers = mediaFiles
+            .filterNot { it.isVideo }
+            .sortedWith(compareBy<LibraryFileInput> { naturalSortKey(it.name) }.thenBy { it.fileId })
+        val orderedMedia = sortedVideos + sortedOthers
+
+        val entries = orderedMedia.map { file ->
             MultiVersionEntry(
                 fileId = file.fileId,
                 gcid = file.gcid,
@@ -677,11 +747,51 @@ fun projectLibrary(
                 parentId = file.parentId,
             )
         }
+        val unscrapedUnits = if (sortedVideos.size > 1) {
+            sortedVideos.mapIndexed { index, file ->
+                val epNum = index + 1
+                val uKey = WorkUnit.canonicalUnitKey(seasonNumber = null, episodeNumber = epNum)
+                val entry = MultiVersionEntry(
+                    fileId = file.fileId,
+                    gcid = file.gcid,
+                    fileName = file.name,
+                    sizeBytes = file.sizeBytes,
+                    partIndex = null,
+                    role = BindingRole.MAIN,
+                    versionAttrs = emptySet(),
+                    source = BindingSource.AUTO,
+                    confidence = 0f,
+                    parentId = file.parentId,
+                )
+                val cleanTitle = file.name.substringBeforeLast('.').trim().ifEmpty { file.name }
+                LibraryUnitDetail(
+                    unitKey = uKey,
+                    seasonNumber = null,
+                    episodeNumber = epNum,
+                    title = cleanTitle,
+                    stillUrl = file.thumbnailUrl?.takeIf(String::isNotBlank),
+                    parts = emptyList(),
+                    versions = MultiVersionGroup(
+                        workKey = canonicalKey,
+                        unitKey = uKey,
+                        unitLabel = cleanTitle,
+                        versions = listOf(entry),
+                        isReadOnly = true,
+                    ),
+                )
+            }
+        } else {
+            emptyList()
+        }
         val mainGroup = MultiVersionGroup(
             workKey = canonicalKey,
             unitKey = null,
             unitLabel = null,
-            versions = entries,
+            versions = if (unscrapedUnits.isNotEmpty()) {
+                unscrapedUnits.first().versions.versions
+            } else {
+                entries
+            },
             isReadOnly = true,
         )
         val metadata = WorkMetadata(
@@ -691,11 +801,11 @@ fun projectLibrary(
             providerId = LOCAL_FOLDER_PROVIDER_ID,
             updatedAt = latestModified,
         )
-        val primaryFile = mediaFiles.firstOrNull { it.isVideo } ?: mediaFiles.first()
+        val primaryFile = sortedVideos.firstOrNull() ?: orderedMedia.first()
 
         val detail = LibraryWorkDetail(
             metadata = metadata,
-            units = emptyList(),
+            units = unscrapedUnits,
             mainVersions = mainGroup,
             parts = emptyList(),
             extras = emptyList(),
@@ -883,21 +993,547 @@ fun projectLibrary(
             .thenBy { it.title.lowercase() },
     )
 
+    val seriesCollapsedWorks = collapseSeriesWorks(
+        works = sortedWorks,
+        metadataByKey = canonicalMetadata,
+        foldersById = foldersById,
+        sections = sections,
+    )
+
+    val collapsedWorks = collapseLeafFolderWorks(
+        works = seriesCollapsedWorks,
+        foldersById = foldersById,
+        sections = sections,
+    )
+
+    val (enrichedWorks, subfoldersBySection) = computeSectionSubfolders(
+        sections = sections,
+        works = collapsedWorks,
+        foldersById = foldersById,
+    )
+
     val counts = buildMap {
-        put(LibraryCategory.ALL, sortedWorks.size)
+        put(LibraryCategory.ALL, enrichedWorks.size)
         for (cat in LibraryCategory.entries) {
             if (cat != LibraryCategory.ALL) {
-                put(cat, sortedWorks.count { it.category == cat })
+                put(cat, enrichedWorks.count { it.category == cat })
             }
         }
     }
 
     return LibraryProjection(
-        works = sortedWorks,
+        works = enrichedWorks,
         detailsByKey = detailsByKey,
         multiVersionGroups = multiVersionGroups,
         categoryCounts = counts,
+        subfoldersBySection = subfoldersBySection,
     )
+}
+
+private val WORK_INTERNAL_FOLDER_REGEX = Regex(
+    """(?i)^(?:season\s*[0-9]+|s[0-9]{1,2}|第[0-9一二三四五六七八九十百]+[季部话集]|(?:disc|cd|bd|dvd|vol\.?|part)\s*[0-9]*(?:\s*[-~～]\s*[0-9]+)?|tv|ova|oad|sp|sps|specials?|extras?|bonus|bdmv|video_ts|certificate|scans?|booklets?|cds|ost|fonts?|menus?|subs?|subtitles?)$""",
+)
+
+private val RELEASE_PACK_PREFIX_REGEX = Regex("""^\s*[\[\(【][^\]\)】]{2,32}[\]\)】]""")
+private val RELEASE_PACK_TOKEN_REGEX = Regex(
+    """(?i)(?:\bbdrip\b|\bbdmv\b|\bweb-?dl\b|\bwebrip\b|\bbluray\b|\bblu-ray\b|\b1080p\b|\b2160p\b|\b720p\b|\b4k\b|\bhevc\b|\bx265\b|\bx264\b|\b10bit\b|\bma10p\b|\bflac\b|\bhi10p\b|tv全集|全集|\+sp\b|\+ova\b|\+剧场|剧场版|complete\s*collection)""",
+)
+private val SERIES_SUFFIX_REGEX = Regex(
+    """(?i)(?:\s*(?:第[0-9一二三四五六七八九十百]+[季部期篇]|season\s*[0-9]+|s[0-9]{1,2}|[0-9]+(?:nd|rd|th)\s*season|part\s*[0-9]+|剧场版.*|劇場版.*|特别篇.*|特別篇.*|番外篇.*|总集篇.*|ova.*|oad.*|sp\b.*|special.*|the\s+movie.*|movie.*|[0-9]+β.*|\b(?:ii|iii|iv)\b|\s+[2-9])$)""",
+)
+private val NON_ALNUM_CJK_REGEX = Regex("""[^0-9a-zA-Z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+""")
+private val NATURAL_DIGITS_REGEX = Regex("""[0-9]+""")
+
+/** Zero-pads numeric runs so `heydouga4017-240-3.wmv` sorts before `heydouga4017-240-19.wmv`. */
+private fun naturalSortKey(raw: String): String =
+    NATURAL_DIGITS_REGEX.replace(raw.lowercase()) { m ->
+        m.value.padStart(8, '0')
+    }
+
+private fun isWorkInternalFolderName(name: String): Boolean {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return true
+    return WORK_INTERNAL_FOLDER_REGEX.matches(trimmed)
+}
+
+internal fun isReleasePackFolderName(name: String): Boolean {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return false
+    return RELEASE_PACK_PREFIX_REGEX.containsMatchIn(trimmed) || RELEASE_PACK_TOKEN_REGEX.containsMatchIn(trimmed)
+}
+
+private fun normalizeSeriesStem(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    var cleaned = raw.trim()
+    val colonIdx = cleaned.indexOfAny(charArrayOf(':', '：'))
+    if (colonIdx > 0) {
+        val beforeColon = cleaned.substring(0, colonIdx).trim()
+        if (beforeColon.length >= 3) {
+            cleaned = beforeColon
+        }
+    }
+    var prev: String
+    do {
+        prev = cleaned
+        cleaned = SERIES_SUFFIX_REGEX.replace(cleaned, "").trim()
+    } while (cleaned != prev && cleaned.isNotEmpty())
+    return NON_ALNUM_CJK_REGEX.replace(cleaned.lowercase(), "")
+}
+
+private fun hasCjk(text: String): Boolean = text.any { ch ->
+    ch in '\u4e00'..'\u9fff' || ch in '\u3040'..'\u30ff' || ch in '\uac00'..'\ud7af'
+}
+
+private fun isStrongSeriesStem(stem: String): Boolean =
+    if (hasCjk(stem)) stem.length >= 3 else stem.length >= 6
+
+private fun sharesTitleFranchise(a: LibraryWorkCard, b: LibraryWorkCard): Boolean {
+    val stemsA = listOfNotNull(
+        normalizeSeriesStem(a.title).takeIf { isStrongSeriesStem(it) },
+        normalizeSeriesStem(a.originalTitle).takeIf { isStrongSeriesStem(it) },
+    )
+    val stemsB = listOfNotNull(
+        normalizeSeriesStem(b.title).takeIf { isStrongSeriesStem(it) },
+        normalizeSeriesStem(b.originalTitle).takeIf { isStrongSeriesStem(it) },
+    )
+    if (stemsA.isEmpty() || stemsB.isEmpty()) return false
+    for (sa in stemsA) {
+        for (sb in stemsB) {
+            if (sa == sb) return true
+            val shorter = if (sa.length <= sb.length) sa else sb
+            val longer = if (sa.length <= sb.length) sb else sa
+            if (isStrongSeriesStem(shorter) && longer.startsWith(shorter)) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+/**
+ * Collapses related anime / TV / movie entries belonging to the same franchise into a single
+ * poster wall card (metadata-first: `series`, franchise title stem, and release-pack co-location
+ * for spin-offs), keeping every member work's full detail intact in [LibraryProjection.detailsByKey].
+ */
+private fun collapseSeriesWorks(
+    works: List<LibraryWorkCard>,
+    metadataByKey: Map<String, WorkMetadata>,
+    foldersById: Map<String, LibraryFileInput>,
+    sections: List<LibrarySection>,
+): List<LibraryWorkCard> {
+    if (works.size < 2) return works
+
+    val sectionRootIds = sections.flatMapTo(HashSet()) { sec -> sec.resolvedFolders.map { it.folderId } }
+    val eligible = works.indices.filter { idx ->
+        val w = works[idx]
+        !w.isUnscrapedCollection && (w.category == LibraryCategory.ANIME || w.category == LibraryCategory.MOVIE_TV)
+    }
+    if (eligible.size < 2) return works
+
+    val parent = IntArray(works.size) { it }
+    fun find(x: Int): Int {
+        var r = x
+        while (parent[r] != r) r = parent[r]
+        var curr = x
+        while (parent[curr] != r) {
+            val next = parent[curr]
+            parent[curr] = r
+            curr = next
+        }
+        return r
+    }
+    fun union(a: Int, b: Int) {
+        val ra = find(a)
+        val rb = find(b)
+        if (ra != rb) parent[rb] = ra
+    }
+
+    fun sharesSectionScope(a: LibraryWorkCard, b: LibraryWorkCard): Boolean {
+        if (sections.isEmpty()) return true
+        if (a.sectionIds.isEmpty() && b.sectionIds.isEmpty()) return true
+        return a.sectionIds.any { it in b.sectionIds }
+    }
+
+    fun releasePackFolderIdFor(work: LibraryWorkCard): String? {
+        var curr = work.primaryParentId ?: return null
+        val visited = HashSet<String>()
+        var depth = 0
+        while (curr.isNotEmpty() && curr !in sectionRootIds && visited.add(curr) && depth < 4) {
+            val folder = foldersById[curr] ?: break
+            if (isReleasePackFolderName(folder.name)) return curr
+            curr = folder.parentId
+            depth += 1
+        }
+        return null
+    }
+
+    // 1. Explicit metadata `series` field grouping.
+    val bySeriesMeta = HashMap<String, MutableList<Int>>()
+    for (idx in eligible) {
+        val meta = metadataByKey[works[idx].canonicalKey]
+        val seriesKey = normalizeSeriesStem(meta?.series)
+        if (isStrongSeriesStem(seriesKey)) {
+            bySeriesMeta.getOrPut(seriesKey) { mutableListOf() }.add(idx)
+        }
+    }
+    for (group in bySeriesMeta.values) {
+        if (group.size < 2) continue
+        for (i in 1 until group.size) {
+            if (sharesSectionScope(works[group[0]], works[group[i]])) {
+                union(group[0], group[i])
+            }
+        }
+    }
+
+    // 2. Release-pack folder co-location (handles spin-offs like 房间露营△ inside [VCB-Studio] Yuru Camp).
+    val byReleasePack = HashMap<String, MutableList<Int>>()
+    for (idx in eligible) {
+        val packId = releasePackFolderIdFor(works[idx]) ?: continue
+        byReleasePack.getOrPut(packId) { mutableListOf() }.add(idx)
+    }
+    for (group in byReleasePack.values) {
+        if (group.size in 2..16) {
+            for (i in 1 until group.size) {
+                if (sharesSectionScope(works[group[0]], works[group[i]])) {
+                    union(group[0], group[i])
+                }
+            }
+        }
+    }
+
+    // 3. Metadata title / originalTitle franchise stem grouping (e.g. 命运石之门 + 命运石之门23β).
+    for (i in eligible.indices) {
+        val idxA = eligible[i]
+        val workA = works[idxA]
+        for (j in i + 1 until eligible.size) {
+            val idxB = eligible[j]
+            if (find(idxA) == find(idxB)) continue
+            val workB = works[idxB]
+            if (!sharesSectionScope(workA, workB)) continue
+            if (sharesTitleFranchise(workA, workB)) {
+                union(idxA, idxB)
+            }
+        }
+    }
+
+    val groupsByRoot = LinkedHashMap<Int, MutableList<Int>>()
+    for (idx in works.indices) {
+        groupsByRoot.getOrPut(find(idx)) { mutableListOf() }.add(idx)
+    }
+
+    val result = ArrayList<LibraryWorkCard>(groupsByRoot.size)
+    for (memberIndices in groupsByRoot.values) {
+        if (memberIndices.size == 1) {
+            result.add(works[memberIndices[0]])
+            continue
+        }
+        val groupWorks = memberIndices.map { works[it] }
+        val primary = groupWorks.minWith(
+            compareByDescending<LibraryWorkCard> { !it.posterUrl.isNullOrBlank() }
+                .thenBy { it.releaseYear ?: Int.MAX_VALUE }
+                .thenByDescending { it.unitCount >= 6 }
+                .thenBy { it.title.length }
+                .thenBy { it.title.lowercase() },
+        )
+        val orderedMembers = (listOf(primary) + groupWorks
+            .filter { it.canonicalKey != primary.canonicalKey }
+            .sortedWith(
+                compareBy<LibraryWorkCard> { it.releaseYear ?: Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase() },
+            )).map { member ->
+            LibrarySeriesMember(
+                workKey = member.canonicalKey,
+                title = member.title,
+                releaseYear = member.releaseYear,
+                unitCount = member.unitCount,
+                thumbnailUrl = member.backdropUrl?.takeIf(String::isNotBlank)
+                    ?: member.posterUrl?.takeIf(String::isNotBlank)
+                    ?: member.collageThumbnails.firstOrNull { it.isNotBlank() },
+            )
+        }
+        val mergedSections = groupWorks.flatMapTo(LinkedHashSet()) { it.sectionIds }
+        result.add(
+            primary.copy(
+                unitCount = groupWorks.sumOf { it.unitCount },
+                updatedAt = groupWorks.maxOf { it.updatedAt },
+                sectionIds = mergedSections,
+                seriesMembers = orderedMembers,
+            ),
+        )
+    }
+
+    return result.sortedWith(
+        compareByDescending<LibraryWorkCard> { it.updatedAt }
+            .thenBy { it.isUnscrapedCollection }
+            .thenBy { it.title.lowercase() },
+    )
+}
+
+/**
+ * Rule B (Structure + Metadata) leaf-folder aggregation:
+ * A non-root folder whose direct child folders (if any) are strictly work-internal folders
+ * (e.g. `CD01~03`, `Disc 1`, `Season 1`, `OVA`, `SP`) is a leaf folder and acts as a single
+ * collapsed unit card — EXCEPT when all works inside are unrelated scraped TMDB/Bangumi
+ * movies or TV shows (already de-duplicated by [collapseSeriesWorks]), in which case it
+ * remains a user category subfolder for drill-down.
+ */
+private fun collapseLeafFolderWorks(
+    works: List<LibraryWorkCard>,
+    foldersById: Map<String, LibraryFileInput>,
+    sections: List<LibrarySection>,
+): List<LibraryWorkCard> {
+    if (sections.isEmpty() || works.size < 2 || foldersById.isEmpty()) return works
+
+    val sectionRootIds = sections.flatMapTo(HashSet()) { sec -> sec.resolvedFolders.map { it.folderId } }
+    val childFoldersByParent = HashMap<String, MutableList<LibraryFileInput>>()
+    for (folder in foldersById.values) {
+        if (folder.parentId.isNotEmpty()) {
+            childFoldersByParent.getOrPut(folder.parentId) { mutableListOf() }.add(folder)
+        }
+    }
+
+    val workIndicesUnderFolder = HashMap<String, LinkedHashSet<Int>>()
+    works.forEachIndexed { idx, work ->
+        var curr = work.primaryParentId ?: return@forEachIndexed
+        val visited = HashSet<String>()
+        while (curr.isNotEmpty() && curr !in sectionRootIds && visited.add(curr)) {
+            workIndicesUnderFolder.getOrPut(curr) { LinkedHashSet() }.add(idx)
+            curr = foldersById[curr]?.parentId ?: break
+        }
+    }
+
+    fun isEffectiveLeafCollection(folderId: String): Boolean {
+        if (folderId.isEmpty() || folderId in sectionRootIds) return false
+        val folder = foldersById[folderId] ?: return false
+        if (isWorkInternalFolderName(folder.name)) return false
+        if ((workIndicesUnderFolder[folderId]?.size ?: 0) < 2) return false
+        val children = childFoldersByParent[folderId].orEmpty()
+        // A child folder is a real sub-category only if it is not work-internal AND owns >= 2 works.
+        // Single-work wrapper folders (<= 1 work) and internal folders (CD01~03, Season 1) pass through.
+        return children.none { child ->
+            !isWorkInternalFolderName(child.name) && (workIndicesUnderFolder[child.fileId]?.size ?: 0) >= 2
+        }
+    }
+
+    fun owningLeafFolderId(work: LibraryWorkCard): String? {
+        var curr = work.primaryParentId ?: return null
+        val visited = HashSet<String>()
+        while (curr.isNotEmpty() && curr !in sectionRootIds && visited.add(curr)) {
+            if (isEffectiveLeafCollection(curr)) return curr
+            curr = foldersById[curr]?.parentId ?: return null
+        }
+        return null
+    }
+
+    val worksByLeafFolder = LinkedHashMap<String, MutableList<Int>>()
+    works.forEachIndexed { idx, work ->
+        val leafId = owningLeafFolderId(work) ?: return@forEachIndexed
+        worksByLeafFolder.getOrPut(leafId) { mutableListOf() }.add(idx)
+    }
+
+    val collapsedIndices = HashSet<Int>()
+    val replacements = HashMap<Int, LibraryWorkCard>()
+
+    for ((leafId, indices) in worksByLeafFolder) {
+        if (indices.size < 2) continue
+        val leafFolder = foldersById[leafId] ?: continue
+        val groupWorks = indices.map { works[it] }
+
+        // Rule B exception: unrelated scraped movies/TV/anime in a clean category leaf folder
+        // (e.g. `Dramas/悬疑电影/`) stay separate so the folder acts as a drill-down category.
+        val allIndependentCatalog = !isReleasePackFolderName(leafFolder.name) && groupWorks.all {
+            !it.isUnscrapedCollection && (it.category == LibraryCategory.MOVIE_TV || it.category == LibraryCategory.ANIME)
+        }
+        if (allIndependentCatalog) continue
+
+        val primaryIdx = indices.minWith(
+            compareBy<Int> { works[it].isUnscrapedCollection }
+                .thenByDescending { !works[it].posterUrl.isNullOrBlank() || !works[it].backdropUrl.isNullOrBlank() }
+                .thenBy { works[it].releaseYear ?: Int.MAX_VALUE }
+                .thenBy { works[it].title.lowercase() },
+        )
+        val primary = works[primaryIdx]
+
+        val orderedMembers = buildList {
+            val seenKeys = HashSet<String>()
+            fun appendWork(w: LibraryWorkCard) {
+                if (w.seriesMembers.isNotEmpty()) {
+                    for (m in w.seriesMembers) {
+                        if (seenKeys.add(m.workKey)) add(m)
+                    }
+                } else if (seenKeys.add(w.canonicalKey)) {
+                    add(
+                        LibrarySeriesMember(
+                            workKey = w.canonicalKey,
+                            title = w.title,
+                            releaseYear = w.releaseYear,
+                            unitCount = w.unitCount,
+                            thumbnailUrl = w.backdropUrl?.takeIf(String::isNotBlank)
+                                ?: w.posterUrl?.takeIf(String::isNotBlank)
+                                ?: w.collageThumbnails.firstOrNull { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+            appendWork(primary)
+            groupWorks
+                .filter { it.canonicalKey != primary.canonicalKey }
+                .sortedWith(
+                    compareBy<LibraryWorkCard> { it.isUnscrapedCollection }
+                        .thenBy { it.releaseYear ?: Int.MAX_VALUE }
+                        .thenBy { it.title.lowercase() },
+                )
+                .forEach(::appendWork)
+        }
+
+        val cleanFolderTitle = leafFolder.name.trim()
+            .takeIf { it.isNotEmpty() && !isReleasePackFolderName(it) }
+        val mergedCollage = groupWorks
+            .flatMap { w ->
+                buildList {
+                    w.posterUrl?.takeIf(String::isNotBlank)?.let(::add)
+                    w.backdropUrl?.takeIf(String::isNotBlank)?.let(::add)
+                    addAll(w.collageThumbnails.filter(String::isNotBlank))
+                }
+            }
+            .distinct()
+            .take(MAX_COLLAGE_THUMBNAILS)
+
+        replacements[primaryIdx] = primary.copy(
+            title = cleanFolderTitle ?: primary.title,
+            unitCount = groupWorks.sumOf { it.unitCount },
+            videoCount = groupWorks.sumOf { it.videoCount },
+            imageCount = groupWorks.sumOf { it.imageCount },
+            updatedAt = groupWorks.maxOf { it.updatedAt },
+            sectionIds = groupWorks.flatMapTo(LinkedHashSet()) { it.sectionIds },
+            collageThumbnails = if (mergedCollage.isNotEmpty()) mergedCollage else primary.collageThumbnails,
+            seriesMembers = orderedMembers,
+        )
+        for (idx in indices) {
+            if (idx != primaryIdx) collapsedIndices.add(idx)
+        }
+    }
+
+    if (collapsedIndices.isEmpty()) return works
+
+    return works.mapIndexedNotNull { idx, work ->
+        if (idx in collapsedIndices) null else replacements[idx] ?: work
+    }.sortedWith(
+        compareByDescending<LibraryWorkCard> { it.updatedAt }
+            .thenBy { it.isUnscrapedCollection }
+            .thenBy { it.title.lowercase() },
+    )
+}
+
+/**
+ * Extracts user-created category subfolders (up to depth 2 under each section root) while strictly
+ * excluding work-internal nested folders (`Season 1`, `OVA`, `SP`, `Disc 1`, etc.) and single-work shells.
+ */
+private fun computeSectionSubfolders(
+    sections: List<LibrarySection>,
+    works: List<LibraryWorkCard>,
+    foldersById: Map<String, LibraryFileInput>,
+): Pair<List<LibraryWorkCard>, Map<String, List<LibrarySubfolder>>> {
+    if (sections.isEmpty() || works.isEmpty()) return works to emptyMap()
+
+    val unscrapedFolderIds = works.mapNotNullTo(HashSet()) { work ->
+        if (work.canonicalKey.startsWith("folder:")) work.canonicalKey.removePrefix("folder:") else null
+    }
+    val categoryByWorkIndex = Array(works.size) { HashMap<String, String>() }
+    val subfoldersBySection = LinkedHashMap<String, List<LibrarySubfolder>>()
+
+    for (section in sections) {
+        val rootIds = section.resolvedFolders.mapTo(HashSet()) { it.folderId }
+        if (rootIds.isEmpty()) continue
+
+        val worksUnderFolder = LinkedHashMap<String, LinkedHashSet<Int>>()
+        val parentCategoryCandidate = HashMap<String, String?>()
+
+        works.forEachIndexed { workIdx, work ->
+            if (section.id !in work.sectionIds) return@forEachIndexed
+            val startParent = work.primaryParentId ?: return@forEachIndexed
+            val chain = ArrayList<String>()
+            var curr = startParent
+            val visited = HashSet<String>()
+            var reachedRoot = false
+            while (visited.add(curr)) {
+                if (curr in rootIds) {
+                    reachedRoot = true
+                    break
+                }
+                if (curr.isEmpty()) break
+                chain.add(curr)
+                val folder = foldersById[curr] ?: break
+                curr = folder.parentId
+            }
+            if (!reachedRoot || chain.isEmpty()) return@forEachIndexed
+            chain.reverse()
+            val maxDepth = minOf(chain.size, 2)
+            for (d in 0 until maxDepth) {
+                val fid = chain[d]
+                if (fid in unscrapedFolderIds) break
+                val fname = foldersById[fid]?.name.orEmpty()
+                if (isWorkInternalFolderName(fname) || isReleasePackFolderName(fname)) break
+                worksUnderFolder.getOrPut(fid) { LinkedHashSet() }.add(workIdx)
+                parentCategoryCandidate.putIfAbsent(fid, if (d == 0) null else chain[d - 1])
+            }
+        }
+
+        val qualifyingIds = worksUnderFolder.entries
+            .filter { (_, indices) -> indices.size >= 2 }
+            .mapTo(LinkedHashSet()) { it.key }
+
+        if (qualifyingIds.isEmpty()) continue
+
+        val sectionSubfolders = qualifyingIds.mapNotNull { fid ->
+            val folder = foldersById[fid] ?: return@mapNotNull null
+            val workIndices = worksUnderFolder[fid].orEmpty()
+            val rawParent = parentCategoryCandidate[fid]
+            val effectiveParent = rawParent?.takeIf { it in qualifyingIds }
+            val covers = workIndices.asSequence()
+                .mapNotNull { idx ->
+                    val w = works[idx]
+                    w.posterUrl?.takeIf(String::isNotBlank)
+                        ?: w.backdropUrl?.takeIf(String::isNotBlank)
+                        ?: w.collageThumbnails.firstOrNull { it.isNotBlank() }
+                }
+                .distinct()
+                .take(4)
+                .toList()
+            LibrarySubfolder(
+                folderId = fid,
+                name = folder.name,
+                sectionId = section.id,
+                parentFolderId = effectiveParent,
+                workCount = workIndices.size,
+                coverThumbnails = covers,
+            )
+        }.sortedBy { it.name.lowercase() }
+
+        if (sectionSubfolders.isNotEmpty()) {
+            subfoldersBySection[section.id] = sectionSubfolders
+            val depthMap = sectionSubfolders.associate { sf ->
+                sf.folderId to if (sf.parentFolderId == null) 1 else 2
+            }
+            for ((fid, workIndices) in worksUnderFolder) {
+                if (fid !in qualifyingIds) continue
+                val d = depthMap[fid] ?: 1
+                for (workIdx in workIndices) {
+                    val prev = categoryByWorkIndex[workIdx][section.id]
+                    val prevDepth = prev?.let { depthMap[it] } ?: 0
+                    if (d >= prevDepth) {
+                        categoryByWorkIndex[workIdx][section.id] = fid
+                    }
+                }
+            }
+        }
+    }
+
+    val updatedWorks = works.mapIndexed { idx, work ->
+        val map = categoryByWorkIndex[idx]
+        if (map.isEmpty()) work else work.copy(categoryFolderIdBySection = map)
+    }
+    return updatedWorks to subfoldersBySection
 }
 
 private fun mergeMetadataPreferringPrimary(primary: WorkMetadata, secondary: WorkMetadata): WorkMetadata =

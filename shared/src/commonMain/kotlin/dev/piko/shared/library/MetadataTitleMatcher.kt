@@ -45,11 +45,18 @@ internal object MetadataTitleMatcher {
             }
             if (normalizedQueryTitle.isEmpty()) continue
 
-            // 2. Hard media-format filter: episodic/seasonal queries never accept movies or theatrical films.
+            // 2. Hard media-format filter:
+            //    - Episodic/seasonal queries never accept movies or theatrical films.
+            //    - Explicit movie queries (e.g. "Yuru Camp Movie" / "剧场版") never accept non-movie TV series.
             val isMovieCandidate = candidate.kind == WorkKind.MOVIE ||
                 candidate.isMovieOrTheatrical ||
                 isMovieTitle(candidate)
+            val isExplicitMovieQuery = !episodicQuery && (
+                query.kind == WorkKind.MOVIE ||
+                    MOVIE_TITLE_MARKER_REGEX.containsMatchIn(normalizedQueryTitle)
+                )
             if (episodicQuery && isMovieCandidate) continue
+            if (isExplicitMovieQuery && !isMovieCandidate) continue
 
             // 3. Hard season filter: explicit season N never matches a different explicit season M.
             val candidateSeason = extractCandidateSeasonNumber(candidate)
@@ -129,7 +136,12 @@ internal object MetadataTitleMatcher {
         val minPrefixLen = if (hasCjkA) 2 else 4
         if (normA.length >= minPrefixLen && normB.startsWith(normA)) {
             val ratio = normA.length.toFloat() / normB.length.toFloat()
-            best = maxOf(best, 0.88f + 0.07f * ratio)
+            val suffix = normB.removePrefix(normA)
+            val suffixHasSpecialMarker = SPECIAL_SUFFIX_MARKER_REGEX.containsMatchIn(suffix) &&
+                !SPECIAL_SUFFIX_MARKER_REGEX.containsMatchIn(normA)
+            if (ratio >= 0.45f || !suffixHasSpecialMarker) {
+                best = maxOf(best, 0.88f + 0.07f * ratio)
+            }
         } else {
             val shorter = if (normA.length <= normB.length) normA else normB
             val longer = if (normA.length <= normB.length) normB else normA
@@ -142,7 +154,28 @@ internal object MetadataTitleMatcher {
             }
         }
 
+        // Token-coverage match for Latin/mixed titles with extra subtitle or edition words
+        // (e.g. "Steins;Gate Deja vu" vs "Steins;Gate: The Movie - Load Region of Déjà Vu").
+        val queryTokens = tokenizeForCompare(queryTitle)
+        if (queryTokens.size >= 3) {
+            val candidateTokens = tokenizeForCompare(candidateTitle).toSet()
+            val matchedCount = queryTokens.count { token ->
+                token in candidateTokens || (token.length >= 4 && candidateTokens.any { it.contains(token) })
+            }
+            val coverage = matchedCount.toFloat() / queryTokens.size.toFloat()
+            if (coverage >= 0.85f) {
+                best = maxOf(best, 0.84f + 0.08f * coverage)
+            }
+        }
+
         return best.coerceIn(0f, 1f)
+    }
+
+    private fun tokenizeForCompare(raw: String): List<String> {
+        val folded = foldLatinDiacritics(normalizeFullwidth(raw).lowercase())
+        return TOKEN_SPLIT_REGEX.split(folded)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
     }
 
     /**
@@ -151,7 +184,7 @@ internal object MetadataTitleMatcher {
      * and strips punctuation and whitespace.
      */
     internal fun normalizeForCompare(raw: String): String {
-        val normalized = normalizeFullwidth(raw).lowercase()
+        val normalized = foldLatinDiacritics(normalizeFullwidth(raw).lowercase())
         val withOrdinals = ORDINAL_WORD_REGEX.replace(normalized) { m ->
             ORDINAL_EQUIVALENTS[m.value] ?: m.value
         }
@@ -261,6 +294,26 @@ internal object MetadataTitleMatcher {
         return if (prefix.all { it in '0'..'9' }) prefix.toIntOrNull() else null
     }
 
+    private fun foldLatinDiacritics(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            append(
+                when (ch) {
+                    'á', 'à', 'â', 'ä', 'ã', 'å', 'ā' -> 'a'
+                    'é', 'è', 'ê', 'ë', 'ē' -> 'e'
+                    'í', 'ì', 'î', 'ï', 'ī' -> 'i'
+                    'ó', 'ò', 'ô', 'ö', 'õ', 'ø', 'ō' -> 'o'
+                    'ú', 'ù', 'û', 'ü', 'ū' -> 'u'
+                    'ç', 'ć', 'č' -> 'c'
+                    'ñ', 'ń' -> 'n'
+                    'ý', 'ÿ' -> 'y'
+                    'š' -> 's'
+                    'ž' -> 'z'
+                    else -> ch
+                },
+            )
+        }
+    }
+
     private fun normalizeFullwidth(raw: String): String = buildString(raw.length) {
         for (ch in raw) {
             when (ch) {
@@ -292,6 +345,9 @@ internal object MetadataTitleMatcher {
 
     private fun isCjk(c: Char): Boolean =
         c in '\u4E00'..'\u9FFF' || c in '\u3040'..'\u30FF' || c in '\uAC00'..'\uD7AF'
+
+    private val TOKEN_SPLIT_REGEX = Regex("""[^0-9a-zA-Z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+""")
+    private val SPECIAL_SUFFIX_MARKER_REGEX = Regex("""(?i)(?:^[0-9]+β|ova|oad|sp$|special|剧场版|劇場版|特别篇|特別篇|番外)""")
 
     private val ORDINAL_EQUIVALENTS = mapOf(
         "first" to "1st",

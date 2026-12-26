@@ -1,5 +1,6 @@
 package dev.piko.ui.screens.library
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import dev.piko.ui.components.PosterSpoilerBlur
 import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.theme.LocalAppearance
+import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.isEInk
 import kotlinx.coroutines.delay
 
@@ -49,6 +53,7 @@ private val RETRY_BACKOFF_MS = longArrayOf(1_500L, 3_500L)
  * 遇到代理限流或瞬时 5xx/超时时自动退避重试，避免单次瞬时失败永久锁死为占位卡；
  * 未刮削合集有缩略图时回退为 2x2 拼贴画，无图时渲染克制的 tonal 占位卡。
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LibraryPosterArtwork(
     title: String,
@@ -60,13 +65,21 @@ fun LibraryPosterArtwork(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     stableId: String? = null,
+    onAspectRatio: ((Float) -> Unit)? = null,
+    revealAfterAspectRatio: Boolean = false,
+    alreadyKnownAspectRatio: Boolean = false,
 ) {
     val isEInk = LocalAppearance.current.isEInk
+    val reducedMotion = LocalPikoMotion.current.reduced
     var primaryFailed by remember(primaryUrl) { mutableStateOf(false) }
     var fallbackFailed by remember(fallbackUrl) { mutableStateOf(false) }
     var primaryAttempt by remember(primaryUrl) { mutableIntStateOf(0) }
     var fallbackAttempt by remember(fallbackUrl) { mutableIntStateOf(0) }
     var retryPending by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    var aspectRatioReady by remember(primaryUrl, fallbackUrl) { mutableStateOf(alreadyKnownAspectRatio) }
+    if (alreadyKnownAspectRatio && !aspectRatioReady) {
+        aspectRatioReady = true
+    }
 
     val activeModel = when {
         primaryUrl != null && !primaryFailed -> primaryUrl
@@ -79,6 +92,17 @@ fun LibraryPosterArtwork(
         stableId == null -> null
         usingPrimary -> stableId
         else -> "$stableId:fallback"
+    }
+    val shouldReveal = !revealAfterAspectRatio || aspectRatioReady
+    val revealAlpha by animateFloatAsState(
+        targetValue = if (shouldReveal) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "libraryPosterRevealAlpha",
+    )
+    val effectiveAlpha = if (reducedMotion) {
+        if (shouldReveal) 1f else 0f
+    } else {
+        revealAlpha
     }
 
     LaunchedEffect(activeModel, activeAttempt, retryPending) {
@@ -111,6 +135,12 @@ fun LibraryPosterArtwork(
                         isBlurred = isSpoilerBlurred,
                         blur = PosterSpoilerBlur,
                         showBlurIcon = true,
+                        onAspectRatio = { ratio ->
+                            onAspectRatio?.invoke(ratio)
+                            if (!aspectRatioReady) {
+                                aspectRatioReady = true
+                            }
+                        },
                         onError = {
                             if (usingPrimary) {
                                 if (primaryAttempt < MAX_PRIMARY_RETRIES) {
@@ -127,7 +157,9 @@ fun LibraryPosterArtwork(
                             }
                         },
                         stableId = activeStableId,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(effectiveAlpha),
                     )
                 }
             }

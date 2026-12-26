@@ -394,9 +394,169 @@ class LibraryCoordinator(
     )
 
     private val coordinatorScope = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
+    private val seasonFetchLock = Mutex()
+    private val attemptedSeasonKeys = HashSet<String>()
 
     private val _projection = MutableStateFlow(EMPTY_PROJECTION)
     val projection: StateFlow<LibraryProjection> = _projection.asStateFlow()
+
+    /**
+     * Lazily enriches episode metadata (titles, descriptions, air dates, and TMDB 16:9 stills)
+     * for TMDB TV and Bangumi works when the user opens a detail page or switches seasons.
+     */
+    suspend fun ensureSeasonUnitsLoaded(
+        workKey: String,
+        seasonNumber: Int,
+        language: String = "zh-CN",
+    ) {
+        val effectiveSeason = seasonNumber.coerceAtLeast(1)
+        when {
+            workKey.startsWith("tmdb:tv:") -> {
+                val tvId = workKey.removePrefix("tmdb:tv:").trim()
+                if (tvId.isEmpty()) return
+
+                val existing = store.state.value.unitsByWorkKey[workKey].orEmpty()
+                    .filter { it.seasonNumber == effectiveSeason }
+                if (existing.isNotEmpty() && existing.any { !it.title.isNullOrBlank() || !it.stillUrl.isNullOrBlank() }) {
+                    return
+                }
+
+                val fetchKey = "$workKey:S$effectiveSeason"
+                val shouldFetch = seasonFetchLock.withLock { attemptedSeasonKeys.add(fetchKey) }
+                if (!shouldFetch) return
+
+                val tmdb = (providerResolver().tmdb as? TmdbMetadataProvider) ?: run {
+                    seasonFetchLock.withLock { attemptedSeasonKeys.remove(fetchKey) }
+                    return
+                }
+                val fetched = tmdb.fetchSeasonUnits(tvId = tvId, seasonNumber = effectiveSeason, language = language)
+                    .getOrNull()
+                if (fetched.isNullOrEmpty()) {
+                    seasonFetchLock.withLock { attemptedSeasonKeys.remove(fetchKey) }
+                    return
+                }
+                store.upsertUnits(workKey = workKey, units = fetched)
+            }
+            workKey.startsWith("bgm:") || workKey.startsWith("bangumi:") -> {
+                val subjectId = workKey.removePrefix("bgm:").removePrefix("bangumi:").trim()
+                if (subjectId.isEmpty()) return
+
+                val providers = providerResolver()
+                var currentUnits = store.state.value.unitsByWorkKey[workKey].orEmpty()
+                val needsBgmUnits = currentUnits.isEmpty() ||
+                    currentUnits.none { !it.title.isNullOrBlank() || !it.overview.isNullOrBlank() }
+
+                if (needsBgmUnits) {
+                    val bgmFetchKey = "$workKey:bgm"
+                    val shouldFetchBgm = seasonFetchLock.withLock { attemptedSeasonKeys.add(bgmFetchKey) }
+                    if (shouldFetchBgm) {
+                        val bgm = providers.bangumi as? BangumiMetadataProvider
+                        val fetched = bgm?.fetchSubjectUnits(subjectId = subjectId, seasonNumber = effectiveSeason)
+                            ?.getOrNull()
+                        if (!fetched.isNullOrEmpty()) {
+                            store.upsertUnits(workKey = workKey, units = fetched)
+                            currentUnits = store.state.value.unitsByWorkKey[workKey].orEmpty()
+                        } else {
+                            seasonFetchLock.withLock { attemptedSeasonKeys.remove(bgmFetchKey) }
+                        }
+                    }
+                }
+
+                // Cross-enrich Bangumi anime episodes with TMDB 16:9 HD episode stills when TMDB is configured.
+                val needsStills = currentUnits.isEmpty() || currentUnits.any { it.stillUrl.isNullOrBlank() }
+                if (!needsStills) return
+
+                val tmdb = providers.tmdb as? TmdbMetadataProvider ?: return
+                val inferredSeason = currentUnits.firstNotNullOfOrNull { it.seasonNumber } ?: effectiveSeason
+                val stillFetchKey = "$workKey:tmdbStills:S$inferredSeason"
+                val shouldFetchStills = seasonFetchLock.withLock { attemptedSeasonKeys.add(stillFetchKey) }
+                if (!shouldFetchStills) return
+
+                val meta = store.state.value.metadataByKey[workKey] ?: return
+                val baseTitle = stripTrailingSeasonSuffix(meta.title)
+                val baseOriginal = meta.originalTitle?.let(::stripTrailingSeasonSuffix)
+                val searchQuery = baseOriginal?.takeIf { it.isNotBlank() } ?: baseTitle
+                if (searchQuery.isBlank()) return
+
+                val candidates = tmdb.search(
+                    MetadataQuery(
+                        title = searchQuery,
+                        year = if (inferredSeason == 1) meta.releaseYear else null,
+                        kind = WorkKind.TV,
+                        language = language,
+                    ),
+                ).getOrNull().orEmpty()
+                val tvCandidate = candidates.firstOrNull { it.externalId.startsWith("tv:") }
+                    ?: (if (baseTitle != searchQuery && baseTitle.isNotBlank()) {
+                        tmdb.search(
+                            MetadataQuery(
+                                title = baseTitle,
+                                year = if (inferredSeason == 1) meta.releaseYear else null,
+                                kind = WorkKind.TV,
+                                language = language,
+                            ),
+                        ).getOrNull().orEmpty().firstOrNull { it.externalId.startsWith("tv:") }
+                    } else {
+                        null
+                    })
+                    ?: return
+
+                val tvId = tvCandidate.externalId.removePrefix("tv:").trim()
+                if (tvId.isEmpty()) return
+
+                val tmdbEpisodes = tmdb.fetchSeasonUnits(
+                    tvId = tvId,
+                    seasonNumber = inferredSeason,
+                    language = language,
+                ).getOrNull().orEmpty()
+                if (tmdbEpisodes.isEmpty()) return
+
+                val tmdbByEp = tmdbEpisodes.mapNotNull { ep -> ep.episodeNumber?.let { it to ep } }.toMap()
+                val enriched = if (currentUnits.isNotEmpty()) {
+                    currentUnits.mapNotNull { unit ->
+                        val epNum = unit.episodeNumber ?: return@mapNotNull null
+                        val tmdbEp = tmdbByEp[epNum] ?: return@mapNotNull null
+                        val still = tmdbEp.stillUrl?.takeIf(String::isNotBlank)
+                        val fallbackTitle = if (unit.title.isNullOrBlank()) tmdbEp.title else null
+                        val fallbackOverview = if (unit.overview.isNullOrBlank()) tmdbEp.overview else null
+                        if (still == null && fallbackTitle == null && fallbackOverview == null) {
+                            null
+                        } else {
+                            WorkUnit(
+                                unitKey = unit.unitKey,
+                                workKey = workKey,
+                                seasonNumber = unit.seasonNumber,
+                                episodeNumber = unit.episodeNumber,
+                                title = fallbackTitle,
+                                overview = fallbackOverview,
+                                airDate = null,
+                                stillUrl = still,
+                            )
+                        }
+                    }
+                } else {
+                    tmdbEpisodes.mapNotNull { tmdbEp ->
+                        val still = tmdbEp.stillUrl?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        tmdbEp.copy(
+                            workKey = workKey,
+                            unitKey = WorkUnit.canonicalUnitKey(inferredSeason, tmdbEp.episodeNumber),
+                            seasonNumber = inferredSeason,
+                            stillUrl = still,
+                        )
+                    }
+                }
+                if (enriched.isNotEmpty()) {
+                    store.upsertUnits(workKey = workKey, units = enriched)
+                }
+            }
+        }
+    }
+
+    private fun stripTrailingSeasonSuffix(raw: String): String {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) return ""
+        return ANIME_SEASON_SUFFIX_REGEX.replace(cleaned, "").trim().ifEmpty { cleaned }
+    }
 
     private val _sections = MutableStateFlow<List<LibrarySection>>(store.state.value.sections)
     val sections: StateFlow<List<LibrarySection>> = _sections.asStateFlow()
@@ -486,8 +646,17 @@ class LibraryCoordinator(
         folders: List<LibrarySectionFolder>,
         kind: LibrarySectionKind = LibrarySectionKind.AUTO,
         id: String? = null,
+        iconKey: String? = null,
+        accentTone: String? = null,
     ): LibrarySection {
-        val added = store.addSection(name = name, folders = folders, kind = kind, id = id)
+        val added = store.addSection(
+            name = name,
+            folders = folders,
+            kind = kind,
+            id = id,
+            iconKey = iconKey,
+            accentTone = accentTone,
+        )
         val updated = store.state.value.sections
         _sections.value = updated
         fileSource.updateSections(updated)
@@ -495,14 +664,27 @@ class LibraryCoordinator(
         return added
     }
 
-    /** Updates an existing Media Library section's name, folders, and/or kind. */
+    /** Updates an existing Media Library section's name, folders, kind, and visual style. */
     suspend fun updateSection(
         id: String,
         name: String? = null,
         folders: List<LibrarySectionFolder>? = null,
         kind: LibrarySectionKind? = null,
+        iconKey: String? = null,
+        updateIconKey: Boolean = false,
+        accentTone: String? = null,
+        updateAccentTone: Boolean = false,
     ): LibrarySection? {
-        val updatedSection = store.updateSection(id = id, name = name, folders = folders, kind = kind)
+        val updatedSection = store.updateSection(
+            id = id,
+            name = name,
+            folders = folders,
+            kind = kind,
+            iconKey = iconKey,
+            updateIconKey = updateIconKey,
+            accentTone = accentTone,
+            updateAccentTone = updateAccentTone,
+        )
             ?: return null
         val updated = store.state.value.sections
         _sections.value = updated
@@ -1109,7 +1291,23 @@ class LibraryCoordinator(
         isEpisodic: Boolean = clue.episodeNumber != null || clue.seasonNumber != null,
     ): ScrapeAttempt {
         val candidateTitles = buildList {
-            clue.title?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            val primary = clue.title?.trim()?.takeIf { it.isNotEmpty() }
+            if (primary != null) {
+                add(primary)
+                // For long Romaji/English subtitle titles (e.g. "Steins;Gate Fuka Ryouiki no Deja vu"),
+                // try a compact head + tail variant ("Steins;Gate Deja vu") before falling back to
+                // broader folder-level alternate titles.
+                val words = primary.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
+                val isLatinOnly = primary.none { ch ->
+                    ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF'
+                }
+                if (isLatinOnly && words.size >= 4) {
+                    val compactVariant = "${words.first()} ${words.takeLast(2).joinToString(" ")}"
+                    if (none { it.equals(compactVariant, ignoreCase = true) }) {
+                        add(compactVariant)
+                    }
+                }
+            }
             for (alt in clue.alternateTitles) {
                 val trimmed = alt.trim()
                 if (trimmed.isNotEmpty() && none { it.equals(trimmed, ignoreCase = true) }) {
@@ -1151,7 +1349,16 @@ class LibraryCoordinator(
                     continue
                 }
                 val candidates = searchResult.getOrNull().orEmpty()
-                val best = MetadataTitleMatcher.selectBestCandidate(query, candidates)
+                var best = MetadataTitleMatcher.selectBestCandidate(query, candidates)
+                if (best == null && provider.providerId == TmdbMetadataProvider.PROVIDER_ID) {
+                    val isLatinOnly = query.title.none { ch ->
+                        ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF'
+                    }
+                    if (isLatinOnly && !query.language.equals("en-US", ignoreCase = true)) {
+                        val enCandidates = provider.search(query.copy(language = "en-US")).getOrNull().orEmpty()
+                        best = MetadataTitleMatcher.selectBestCandidate(query, enCandidates)
+                    }
+                }
                 if (best == null) {
                     negativeCacheLock.withLock { negativeQueryCache.add(negKey) }
                     continue
@@ -1193,6 +1400,9 @@ class LibraryCoordinator(
         const val DEFAULT_REQUEST_DELAY_MILLIS = 0L
         private const val SCRAPE_CONCURRENCY = 4
         private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val ANIME_SEASON_SUFFIX_REGEX = Regex(
+            """(?i)\s*(?:第[0-9一二三四五六七八九十百]+[季部期]|season\s*[0-9]+|s[0-9]{1,2}|[0-9]+(?:nd|rd|th)\s*season|\b(?:ii|iii|iv)\b|\s+[2-9])$""",
+        )
 
         private fun scrapeBatchKey(sectionKind: LibrarySectionKind, clue: ExtractedMediaClue): String? {
             if (!clue.avCode.isNullOrBlank()) {

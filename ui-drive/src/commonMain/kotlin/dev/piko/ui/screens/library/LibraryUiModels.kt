@@ -49,6 +49,19 @@ data class LibraryArtworkSpec(
     val primaryUrl: Any?,
     val fallbackUrl: Any?,
     val isLandscape: Boolean,
+    val adaptToDecodedAspectRatio: Boolean = false,
+)
+
+/**
+ * 折叠为同一张系列卡的子作品条目（供详情页内切换，类似分季切换）。
+ */
+@Immutable
+data class LibrarySeriesMemberItem(
+    val workKey: String,
+    val title: String,
+    val year: String? = null,
+    val episodeCount: Int = 0,
+    val thumbnailUrl: Any? = null,
 )
 
 /**
@@ -75,6 +88,21 @@ data class LibraryWorkCardItem(
     val stableId: String? = null,
     val sectionIds: Set<String> = emptySet(),
     val providerId: String? = null,
+    val categoryFolderIdBySection: Map<String, String> = emptyMap(),
+    val seriesMembers: List<LibrarySeriesMemberItem> = emptyList(),
+)
+
+/**
+ * 分区内用户分类子文件夹卡片投影（如 `FC2(制作商)/某卖家`、`Dramas/美剧`）。
+ */
+@Immutable
+data class LibrarySubfolderItem(
+    val folderId: String,
+    val name: String,
+    val sectionId: String,
+    val parentFolderId: String? = null,
+    val workCount: Int,
+    val coverThumbnails: List<Any> = emptyList(),
 )
 
 /**
@@ -106,6 +134,8 @@ data class LibraryWorkUnitItem(
     val episodeNumber: Int? = null,
     val partIndex: Int? = null,
     val title: String,
+    val overview: String? = null,
+    val airDate: String? = null,
     val durationLabel: String? = null,
     val thumbnailUrl: Any? = null,
     val watchProgress: Float = 0f,
@@ -157,12 +187,46 @@ data class PrimaryPlayTarget(
 
 private const val PORTRAIT_ASPECT_RATIO = 2f / 3f
 private const val LANDSCAPE_ASPECT_RATIO = 4f / 3f
+private const val SQUARE_ASPECT_RATIO = 1f
+private const val WIDESCREEN_ASPECT_RATIO = 16f / 9f
 
 private val FC2_PPV_REGEX = Regex("""(?i)\bfc2[-_\s]?ppv(?:[-_\s]?[0-9]+)?\b""")
 private val FC2_AV_KEY_REGEX = Regex("""(?i)^av:fc2(?:[-_\s0-9]|$)""")
+private val STANDARD_PHYSICAL_DVD_KEY_REGEX = Regex("""(?i)^av:([a-z]{2,5})-([0-9]{3,5})$""")
+private val DIGITAL_AMATEUR_PREFIXES = setOf(
+    "fc2", "heyzo", "siro", "luxu", "mium", "gana", "ntk", "ara", "maan", "ore", "oretd",
+    "shiro", "scute", "jac", "lux", "simm", "dcv", "sweet", "hoi", "gachip", "myba",
+)
+private val JAVBUS_UNCENSORED_URL_REGEX = Regex("""(?i)/imgs/(?:cover|thumbs)/""")
+private val WIDESCREEN_METATUBE_URL_REGEX = Regex("""(?i)/v1/images/(?:primary|backdrop)/(fc2|fc2db|fc2ppvdb|fc2hub|tokyo-hot|1pondo|10musume|caribbeancom|caribbeancompr|heyzo|heydouga|pacopacomama|muramura|kin8|mywife|c0930|h0930|h4610|pcolle|gcolle|getchu)/""")
 private val PORTRAIT_PROVIDERS = setOf("tmdb", "bgm", "bangumi", "tvmaze", "nfo")
 
 internal fun Any?.nonBlankArtwork(): Any? = if (this is String && this.isBlank()) null else this
+
+/**
+ * 判断作品是否为实际实体发行的标准有码单体（具备 800x538 实体 DVD 展开图与原生 2:3 右半正封面）。
+ * 其余数字发行、素人企划（如 shirohame / SIRO / LUXU）、FC2 及无码横版站均归入「原图自适应」视觉。
+ */
+fun isPhysicalSingleReleaseWork(
+    workKey: String,
+    title: String? = null,
+    originalTitle: String? = null,
+    posterUrl: Any? = null,
+    backdropUrl: Any? = null,
+): Boolean {
+    if (isFc2Work(workKey, title, originalTitle)) return false
+    val match = STANDARD_PHYSICAL_DVD_KEY_REGEX.matchEntire(workKey.trim()) ?: return false
+    val prefix = match.groupValues[1].lowercase()
+    if (prefix in DIGITAL_AMATEUR_PREFIXES) return false
+    val posterStr = posterUrl as? String
+    val backdropStr = backdropUrl as? String
+    if ((posterStr != null && (WIDESCREEN_METATUBE_URL_REGEX.containsMatchIn(posterStr) || JAVBUS_UNCENSORED_URL_REGEX.containsMatchIn(posterStr))) ||
+        (backdropStr != null && (WIDESCREEN_METATUBE_URL_REGEX.containsMatchIn(backdropStr) || JAVBUS_UNCENSORED_URL_REGEX.containsMatchIn(backdropStr)))
+    ) {
+        return false
+    }
+    return true
+}
 
 /**
  * 判断作品是否为 FC2 编号作品（忽略大小写匹配 `FC2-PPV` 或 `av:FC2`）。
@@ -186,11 +250,10 @@ fun isFc2Work(
 }
 
 /**
- * 根据元数据来源解析自适应封面宽高比与主备图片地址：
- * - FC2：`4:3` 横版，优先使用 `backdropUrl`，其次回退 `posterUrl`；
- * - 标准 MetaTube（非 FC2）：`2:3` 竖版，优先 `posterUrl`，其次 `backdropUrl`；
- * - TMDB / Bangumi / TVMaze / NFO：`2:3` 竖版，优先 `posterUrl`，其次 `backdropUrl`；
- * - 未刮削或合集回退：有 `posterUrl` 时用 `2:3`，否则用 `4:3` 缩略图或拼贴。
+ * 两套统一视觉规范：
+ * 1. **原生竖版海报（`2:3`）**：TMDB、Bangumi、TVMaze、NFO 以及实际实体发行的标准有码单体作品（`posterUrl` 优先，固定 `2:3`）；
+ * 2. **原图自适应**：其余所有作品（FC2、无码厂牌、shirohame / 数字素人、未刮削合集等）统一使用未裁切原图 `backdropUrl`，
+ *    并在瀑布流中按图片解码后的真实宽高比自适应展示（零裁切）。
  */
 fun resolveLibraryArtworkSpec(
     workKey: String,
@@ -204,47 +267,76 @@ fun resolveLibraryArtworkSpec(
     val cleanPoster = posterUrl.nonBlankArtwork()
     val cleanBackdrop = backdropUrl.nonBlankArtwork()
 
-    if (isFc2Work(workKey, title, originalTitle)) {
-        return LibraryArtworkSpec(
-            aspectRatio = LANDSCAPE_ASPECT_RATIO,
-            primaryUrl = cleanBackdrop ?: cleanPoster,
-            fallbackUrl = if (cleanBackdrop != null) cleanPoster else null,
-            isLandscape = true,
-        )
-    }
-
     val normalizedProvider = providerId?.trim()?.lowercase().orEmpty()
-    val isStandardMetaTube = normalizedProvider == "metatube" ||
-        workKey.startsWith("av:", ignoreCase = true) ||
-        workKey.startsWith("metatube:", ignoreCase = true)
     val isPortraitCatalogProvider = normalizedProvider in PORTRAIT_PROVIDERS ||
         workKey.startsWith("tmdb:", ignoreCase = true) ||
         workKey.startsWith("bgm:", ignoreCase = true) ||
         workKey.startsWith("tvmaze:", ignoreCase = true) ||
         workKey.startsWith("nfo:", ignoreCase = true)
 
-    if (!isUnscrapedCollection && (isStandardMetaTube || isPortraitCatalogProvider)) {
+    val isPhysicalSingle = isPhysicalSingleReleaseWork(
+        workKey = workKey,
+        title = title,
+        originalTitle = originalTitle,
+        posterUrl = cleanPoster,
+        backdropUrl = cleanBackdrop,
+    )
+
+    if (isUnscrapedCollection) {
+        return LibraryArtworkSpec(
+            aspectRatio = 1.15f,
+            primaryUrl = cleanPoster ?: cleanBackdrop,
+            fallbackUrl = if (cleanPoster != null) cleanBackdrop else null,
+            isLandscape = false,
+            adaptToDecodedAspectRatio = false,
+        )
+    }
+
+    if (isPortraitCatalogProvider || isPhysicalSingle) {
         return LibraryArtworkSpec(
             aspectRatio = PORTRAIT_ASPECT_RATIO,
             primaryUrl = cleanPoster ?: cleanBackdrop,
             fallbackUrl = if (cleanPoster != null) cleanBackdrop else null,
             isLandscape = false,
+            adaptToDecodedAspectRatio = false,
         )
     }
 
-    return if (cleanPoster != null) {
+    if (isFc2Work(workKey, title, originalTitle)) {
+        return LibraryArtworkSpec(
+            aspectRatio = SQUARE_ASPECT_RATIO,
+            primaryUrl = cleanBackdrop ?: cleanPoster,
+            fallbackUrl = if (cleanBackdrop != null) cleanPoster else null,
+            isLandscape = true,
+            adaptToDecodedAspectRatio = true,
+        )
+    }
+
+    // All other works (uncensored digital studios, amateur/shirohame, unscraped collections):
+    // always prefer uncropped original artwork and adapt to its decoded aspect ratio.
+    return if (cleanBackdrop != null) {
         LibraryArtworkSpec(
-            aspectRatio = PORTRAIT_ASPECT_RATIO,
+            aspectRatio = WIDESCREEN_ASPECT_RATIO,
+            primaryUrl = cleanBackdrop,
+            fallbackUrl = cleanPoster,
+            isLandscape = true,
+            adaptToDecodedAspectRatio = true,
+        )
+    } else if (cleanPoster != null) {
+        LibraryArtworkSpec(
+            aspectRatio = LANDSCAPE_ASPECT_RATIO,
             primaryUrl = cleanPoster,
-            fallbackUrl = cleanBackdrop,
-            isLandscape = false,
+            fallbackUrl = null,
+            isLandscape = true,
+            adaptToDecodedAspectRatio = true,
         )
     } else {
         LibraryArtworkSpec(
             aspectRatio = LANDSCAPE_ASPECT_RATIO,
-            primaryUrl = cleanBackdrop,
+            primaryUrl = null,
             fallbackUrl = null,
             isLandscape = true,
+            adaptToDecodedAspectRatio = true,
         )
     }
 }
@@ -301,7 +393,8 @@ fun filterLibraryWorksBySection(
             (item.originalTitle?.contains(trimmed, ignoreCase = true) == true) ||
             (item.studio?.contains(trimmed, ignoreCase = true) == true) ||
             (item.year?.contains(trimmed, ignoreCase = true) == true) ||
-            item.workKey.contains(trimmed, ignoreCase = true)
+            item.workKey.contains(trimmed, ignoreCase = true) ||
+            item.seriesMembers.any { it.title.contains(trimmed, ignoreCase = true) }
     }
 }
 
@@ -498,3 +591,93 @@ fun formatSeasonLabel(seasonNumber: Int): String = tr(
     "시즌 $seasonNumber",
     "第 $seasonNumber 季",
 )
+
+private fun encodeUrlQueryPart(value: String): String {
+    val bytes = value.trim().encodeToByteArray()
+    val hex = "0123456789ABCDEF"
+    return buildString(bytes.size * 2) {
+        for (b in bytes) {
+            val code = b.toInt() and 0xFF
+            val isUnreserved = (code in 'a'.code..'z'.code) ||
+                (code in 'A'.code..'Z'.code) ||
+                (code in '0'.code..'9'.code) ||
+                code == '-'.code || code == '_'.code || code == '.'.code || code == '~'.code
+            if (isUnreserved) {
+                append(code.toChar())
+            } else {
+                append('%')
+                append(hex[code ushr 4])
+                append(hex[code and 0x0F])
+            }
+        }
+    }
+}
+
+/** 返回元数据来源的友好显示名（用于详情页外链徽章）。 */
+fun providerDisplayLabel(workKey: String, providerId: String?): String? {
+    val key = workKey.trim().lowercase()
+    val pid = providerId?.trim()?.lowercase().orEmpty()
+    return when {
+        key.startsWith("tmdb:") || pid == "tmdb" -> "TMDB"
+        key.startsWith("bgm:") || key.startsWith("bangumi:") || pid == "bangumi" || pid == "bgm" -> "Bangumi"
+        key.startsWith("tvmaze:") || pid == "tvmaze" -> "TVMaze"
+        else -> null
+    }
+}
+
+/** 构造作品对应的 TMDB / Bangumi / TVMaze 详情网页地址。 */
+fun buildExternalMetadataUrl(workKey: String, providerId: String? = null): String? {
+    val key = workKey.trim()
+    val lower = key.lowercase()
+    return when {
+        lower.startsWith("tmdb:tv:") -> {
+            val id = key.substringAfter("tmdb:tv:").trim()
+            if (id.isNotEmpty()) "https://www.themoviedb.org/tv/$id" else null
+        }
+        lower.startsWith("tmdb:movie:") -> {
+            val id = key.substringAfter("tmdb:movie:").trim()
+            if (id.isNotEmpty()) "https://www.themoviedb.org/movie/$id" else null
+        }
+        lower.startsWith("bgm:") -> {
+            val id = key.substringAfter("bgm:").trim()
+            if (id.isNotEmpty()) "https://bgm.tv/subject/$id" else null
+        }
+        lower.startsWith("bangumi:") -> {
+            val id = key.substringAfter("bangumi:").trim()
+            if (id.isNotEmpty()) "https://bgm.tv/subject/$id" else null
+        }
+        lower.startsWith("tvmaze:") -> {
+            val id = key.substringAfter("tvmaze:").trim()
+            if (id.isNotEmpty()) "https://www.tvmaze.com/shows/$id" else null
+        }
+        else -> null
+    }
+}
+
+/** 构造演职人员在对应元数据站点的检索链接。 */
+fun buildExternalPersonUrl(workKey: String, providerId: String?, personName: String): String? {
+    val clean = personName.trim()
+    if (clean.isEmpty()) return null
+    val encoded = encodeUrlQueryPart(clean)
+    val label = providerDisplayLabel(workKey, providerId) ?: return null
+    return when (label) {
+        "TMDB" -> "https://www.themoviedb.org/search/person?query=$encoded"
+        "Bangumi" -> "https://bgm.tv/mono_search/$encoded?cat=prsn"
+        "TVMaze" -> "https://www.tvmaze.com/search?q=$encoded"
+        else -> null
+    }
+}
+
+/** 构造标签或制作方在对应元数据站点的检索链接。 */
+fun buildExternalTagUrl(workKey: String, providerId: String?, keyword: String): String? {
+    val clean = keyword.trim()
+    if (clean.isEmpty()) return null
+    val encoded = encodeUrlQueryPart(clean)
+    val label = providerDisplayLabel(workKey, providerId) ?: return null
+    return when (label) {
+        "TMDB" -> "https://www.themoviedb.org/search?query=$encoded"
+        "Bangumi" -> "https://bgm.tv/subject_search/$encoded?cat=all"
+        "TVMaze" -> "https://www.tvmaze.com/search?q=$encoded"
+        else -> null
+    }
+}
