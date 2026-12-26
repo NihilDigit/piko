@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInFull
@@ -40,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -67,10 +69,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.piko.data.auth.ShareBrowseMode
 import dev.piko.data.repository.PathBreadcrumb
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.state.InstantSheetState
+import dev.piko.shared.state.ShareNodeCheckState
 import dev.piko.shared.state.ShareTreeBrowser
 import dev.piko.shared.state.VaultArchiveOptions
 import dev.piko.ui.LocalPikoServices
@@ -205,20 +209,22 @@ fun InstantSheetContent(
     BackHandler(enabled = isTreeMaximized) { isTreeMaximized = false }
 
     @Composable
+    fun ReferenceCheckbox(modifier: Modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier
+                .heightIn(min = 48.dp)
+                .toggleable(reference, enabled = referenceEnabled, role = Role.Checkbox, onValueChange = updateReference),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(reference, null, Modifier.size(48.dp).clearAndSetSemantics {}, enabled = referenceEnabled)
+            Text(stringResource(Res.string.text_save_as_references), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+        }
+    }
+
+    @Composable
     fun SaveSettings(showReferenceCheckbox: Boolean) {
         if (supportsReferenceSave) {
-            if (showReferenceCheckbox) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .toggleable(reference, enabled = referenceEnabled, role = Role.Checkbox, onValueChange = updateReference),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(reference, null, Modifier.size(48.dp).clearAndSetSemantics {}, enabled = referenceEnabled)
-                    Text(stringResource(Res.string.text_save_as_references), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
+            if (showReferenceCheckbox) ReferenceCheckbox()
             val referenceStates = (batch?.rows?.map { it.state } ?: listOf(state)).filter { it.supportsReferenceSave }
             val missing = referenceStates.sumOf { it.missingReferenceCount }
             if (reference && missing > 0) {
@@ -249,9 +255,14 @@ fun InstantSheetContent(
 
     val density = LocalDensity.current
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    val fullWorkspace = (useImportWorkspace || view.enteredWorkspace) && fillHeight && !state.isLazyShareMode &&
+    val browser = state.shareTree?.takeIf { batch == null && state.resolution != null }
+    val navigation = remember(browser) { browser?.let(::ShareNavigation) }
+    val browseMode by preferences.shareBrowseModeFlow.collectAsState(preferences.currentSnapshot.shareBrowseMode)
+    val grid = browser != null && browseMode == ShareBrowseMode.GRID
+    LaunchedEffect(grid) { if (grid) isTreeMaximized = false }
+    val fullWorkspace = !grid && (useImportWorkspace || view.enteredWorkspace) && fillHeight && !state.isLazyShareMode &&
         (batch != null || state.resolution != null || view.started)
-    val splitSelection = !fullWorkspace && fillHeight &&
+    val splitSelection = !grid && !fullWorkspace && fillHeight &&
         containerSize.width > 0 &&
         containerSize.height > 0 &&
         with(density) { containerSize.width.toDp() >= 720.dp && containerSize.height.toDp() < 480.dp } &&
@@ -283,10 +294,51 @@ fun InstantSheetContent(
                 // 点面板的空白处交出输入框的焦点。子项自己的点击先消费，走不到这里
                 .pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } }
                 .onPreviewKeyEvent(saveKeyHandler)
-                .padding(horizontal = if (fullWorkspace) 0.dp else if (inSideSheet) 16.dp else 24.dp)
-                .padding(bottom = if (fullWorkspace) 0.dp else if (inSideSheet) 16.dp else 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = if (grid) 8.dp else if (fullWorkspace) 0.dp else if (inSideSheet) 16.dp else 24.dp)
+                .padding(bottom = if (grid) 8.dp else if (fullWorkspace) 0.dp else if (inSideSheet) 16.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (grid) 4.dp else 12.dp),
         ) {
+            if (grid && browser != null && navigation != null) {
+                var editing by remember(browser) { mutableStateOf(false) }
+                Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                    ShareFollowBar(browser, compactState = state, onEdit = { editing = !editing })
+                    if (editing) {
+                        LinkInput(state)
+                        SharePassCodeInput(state)
+                    }
+                    if (state.willCreateFolder) {
+                        FileNameField(
+                            value = state.folderNameToSave, onValueChange = state::updateFolderName,
+                            label = tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"),
+                            collapseWhenIdle = true, enabled = state.canEdit, isError = state.folderNameToSave.isBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    state.errorMessage?.let { ErrorBanner(it, onRetry = null) }
+                    state.saveBlockReason?.takeUnless { it == state.errorMessage }?.let { ErrorBanner(it, onRetry = null) }
+                    notice?.let { NoticeBanner(it) }
+                    ShareTreeProgressBanner(browser, state::cancelShareSave)
+                    UnindexedBanner(state)
+                    if (state.offersCanonicalNames) CanonicalNamesToggle(state.useCanonicalNames, state.canEdit, state::updateUseCanonicalNames)
+                }
+                SelectionHeader(state, navigation = navigation)
+                ShareFolderGrid(browser, state, navigation, { showReceipt(QUEUED_RECEIPT) }, Modifier.weight(1f))
+                if (action != null) {
+                    val wide = with(density) { containerSize.width.toDp() >= 560.dp }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (supportsReferenceSave && wide) ReferenceCheckbox(Modifier.padding(end = 4.dp))
+                        Box(Modifier.weight(1f)) {
+                            TargetRow(state.target, state.targetNotice, state.canEdit) { showTargetPicker = true }
+                        }
+                        Box(Modifier.width(if (wide) 200.dp else 144.dp)) {
+                            SaveBar(state, action, saveMagnet, saveAsReference = reference,
+                                referenceToggle = referenceToggle.takeUnless { wide })
+                        }
+                    }
+                }
+                return@Column
+            }
+
             if (fullWorkspace) {
                 val sources = batch?.rows?.map { row -> ImportSource(row.key, row.state, { batch.remove(row) }, !batch.isSaving) }
                     ?: listOf(ImportSource("single", state))
@@ -300,6 +352,7 @@ fun InstantSheetContent(
                     onManagementChange = { view.expanded = it },
                     onShortcut = saveKeyHandler,
                     status = {
+                        if (browser != null) ShareModeSwitch()
                         if (batch == null) ImportResolutionStatus(state, notice)
                         else ImportBatchStatus(batch, notice)
                     },
@@ -561,6 +614,17 @@ internal fun ColumnScope.ResolutionSection(
     fileListState: LazyListState? = null,
     onMaximizeTree: (() -> Unit)? = null,
 ) {
+    val browser = state.shareTree?.takeIf { showCopyLink && showFileSelection }
+    if (browser != null) {
+        val preferences = LocalPikoServices.current.preferences
+        val mode by preferences.shareBrowseModeFlow.collectAsState(preferences.currentSnapshot.shareBrowseMode)
+        val navigation = remember(browser) { ShareNavigation(browser) }
+        if (mode == ShareBrowseMode.GRID) {
+            SelectionHeader(state, navigation = navigation)
+            ShareFolderGrid(browser, state, navigation, onDownloaded, Modifier.weight(1f))
+            return
+        }
+    }
     // 批量列表里点开的一行没有输入框，链接看不到，标题右侧留一个复制入口，好转发或换设备打开
     Row(verticalAlignment = Alignment.Top) {
         Box(modifier = Modifier.weight(1f)) {
@@ -623,9 +687,9 @@ internal fun ColumnScope.ResolutionSection(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ShareFollowBar(browser: ShareTreeBrowser) {
+private fun ShareFollowBar(browser: ShareTreeBrowser, compactState: InstantSheetState? = null, onEdit: () -> Unit = {}) {
     val newCount = browser.newIds.size
-    if (browser.forbidFollow && newCount == 0) return
+    if (compactState == null && browser.forbidFollow && newCount == 0) return
     val snackbarHostState = LocalRootSnackbar.current
     val scope = rememberCoroutineScope()
     val isEInk = LocalAppearance.current.isEInk
@@ -634,6 +698,12 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (compactState != null) {
+            Text(browser.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            CopyLinkButton(compactState.input.trim())
+            TooltipIconButton(Icons.Outlined.Edit, tr("编辑链接", "Edit link", "リンクを編集", "링크 편집", "編輯連結"), onEdit)
+        }
         if (newCount > 0) {
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -654,7 +724,7 @@ private fun ShareFollowBar(browser: ShareTreeBrowser) {
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        if (compactState == null) Spacer(Modifier.weight(1f))
         if (!browser.forbidFollow) {
             FilledTonalToggleButton(
                 checked = browser.isFollowed,
@@ -746,6 +816,7 @@ internal val UnindexedIcon = Icons.Outlined.HourglassTop
 @Composable
 internal fun SelectionHeader(
     state: InstantSheetState,
+    navigation: ShareNavigation? = null,
     isMaximized: Boolean = false,
     onToggleMaximized: (() -> Unit)? = null,
 ) {
@@ -763,10 +834,16 @@ internal fun SelectionHeader(
             style = MaterialTheme.typography.labelLarge.tabular,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+        if (state.shareTree != null) ShareModeSwitch()
         if (!state.isUnindexedFilterActive) {
-            TextButton(onClick = state::toggleSelectAll, enabled = state.canEdit) {
-                Text(if (state.isAllSelected) tr("取消全选", "Deselect all", "すべて選択解除", "모두 선택 해제", "取消全選") else tr("全选", "Select all", "すべて選択", "모두 선택", "全選"))
+            val current = navigation?.current
+            val all = if (current == null) state.isAllSelected else state.shareTree?.checkStateOf(current) == ShareNodeCheckState.ON
+            TextButton(onClick = {
+                if (current == null) state.toggleSelectAll() else state.shareTree?.setNodeSelected(current, !all)
+            }, enabled = state.canEdit) {
+                Text(if (all) tr("取消全选", "Deselect all", "すべて選択解除", "모두 선택 해제", "取消全選") else tr("全选", "Select all", "すべて選択", "모두 선택", "全選"))
             }
         }
         if (onToggleMaximized != null) {

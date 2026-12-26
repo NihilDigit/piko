@@ -109,6 +109,14 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
     }
 }
 
+enum class ShareBrowseMode {
+    TREE, GRID;
+
+    companion object {
+        fun of(value: String?) = entries.firstOrNull { it.name == value } ?: TREE
+    }
+}
+
 /**
  * 启动与高频界面路径的无锁偏好快照，避免在组合或 ViewModel 初始化期间调用 `runBlocking`。
  * 带内存缓存的实现（`StoredPikoPreferences`、已预加载的 `SessionManager`）直接返回最新值；测试替身回退至默认值。
@@ -119,6 +127,7 @@ data class PikoPreferencesSnapshot(
     val themeSeed: String? = null,
     val pureBlack: Boolean = false,
     val einkMode: Boolean = false,
+    val shareBrowseMode: ShareBrowseMode = ShareBrowseMode.TREE,
     val spoilerBlurEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
     val motionPreference: String? = null,
@@ -160,6 +169,9 @@ interface PikoUserPreferences {
 
     /** 无锁读取指定视图的卡片大小偏好，未设置时返回空串。 */
     fun currentTileSize(view: String): String = currentSnapshot.tileSize(view)
+
+    val shareBrowseModeFlow: Flow<ShareBrowseMode> get() = kotlinx.coroutines.flow.flowOf(currentSnapshot.shareBrowseMode)
+    suspend fun setShareBrowseMode(mode: ShareBrowseMode) {}
 
     /** 当前设备记住的引用保存选择，不参与跨设备设置同步。 */
     val saveAsReferenceFlow: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)

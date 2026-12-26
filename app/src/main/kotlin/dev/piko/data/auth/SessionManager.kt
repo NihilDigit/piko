@@ -163,6 +163,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
                 themeSeed = rawSeed?.takeUnless { it.equals("EINK", ignoreCase = true) },
                 pureBlack = prefs[PreferencesKeys.PURE_BLACK] ?: false,
                 einkMode = prefs[PreferencesKeys.EINK_MODE] ?: legacyEink,
+                shareBrowseMode = ShareBrowseMode.of(prefs[PreferencesKeys.SHARE_BROWSE]),
                 spoilerBlurEnabled = prefs[PreferencesKeys.SPOILER_BLUR_ENABLED] ?: false,
                 reduceMotion = motionPref.equals("Reduced", ignoreCase = true),
                 motionPreference = motionPref,
@@ -207,6 +208,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     }
 
     private object PreferencesKeys {
+        val SHARE_BROWSE = stringPreferencesKey("share_browse_mode")
         val SAVE_AS_REFERENCE = booleanPreferencesKey("save_as_reference")
         val DOWNLOAD_DIR_PATH = stringPreferencesKey("download_dir_path")
         val ASK_DOWNLOAD_LOCATION = booleanPreferencesKey("ask_download_location")
@@ -989,6 +991,11 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.IGNORED_UPDATE_VERSION] = version
         }
+    }
+
+    override val shareBrowseModeFlow = preference { ShareBrowseMode.of(it[PreferencesKeys.SHARE_BROWSE]) }
+    override suspend fun setShareBrowseMode(mode: ShareBrowseMode) {
+        context.dataStore.edit { it[PreferencesKeys.SHARE_BROWSE] = mode.name }
     }
 
     override val saveAsReferenceFlow: Flow<Boolean> = preference { it[PreferencesKeys.SAVE_AS_REFERENCE] ?: false }

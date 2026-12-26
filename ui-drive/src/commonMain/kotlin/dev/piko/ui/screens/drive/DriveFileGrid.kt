@@ -512,7 +512,7 @@ private fun DriveBackToTopPill(
 }
 
 @Composable
-private fun gridCells(viewMode: DriveViewMode, tileSize: TileSize, referenceWidth: Dp? = null): GridCells {
+internal fun gridCells(viewMode: DriveViewMode, tileSize: TileSize, referenceWidth: Dp? = null): GridCells {
     val widthClass = currentWidthClass()
     return remember(viewMode, tileSize, widthClass, referenceWidth) {
         TileColumns(tileColumns(viewMode, tileSize, widthClass), tileMaxWidth(viewMode, tileSize), referenceWidth)
@@ -575,9 +575,9 @@ private class StableColumns(private val minSize: Dp, private val referenceWidth:
     }
 }
 
-private fun gridHorizontalPadding(viewMode: DriveViewMode): Dp = if (viewMode.isGrid) 16.dp else 0.dp
+internal fun gridHorizontalPadding(viewMode: DriveViewMode): Dp = if (viewMode.isGrid) 16.dp else 0.dp
 
-private fun gridItemSpacing(viewMode: DriveViewMode): Dp = when (viewMode) {
+internal fun gridItemSpacing(viewMode: DriveViewMode): Dp = when (viewMode) {
     DriveViewMode.LIST -> 0.dp
     DriveViewMode.POSTER -> 8.dp
 }

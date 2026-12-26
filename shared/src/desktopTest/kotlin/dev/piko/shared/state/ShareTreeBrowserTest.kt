@@ -55,6 +55,10 @@ class ShareTreeBrowserTest {
             return stat
         }
 
+        fun addStat(stat: FileStat) {
+            childrenByParent.getOrPut(stat.parentId) { mutableListOf() }.add(stat)
+        }
+
         fun rootInfo(title: String = "Huge Share"): ShareInfo {
             val root = childrenByParent[""].orEmpty()
             val firstPage = root.take(pageSize)
@@ -112,6 +116,51 @@ class ShareTreeBrowserTest {
             createdFolders += Triple(parentId, name, id)
             return Result.success(id)
         }
+    }
+
+    @Test
+    fun singleRootAndPagedPreview() = runBlocking {
+        val source = FakeShareSource(pageSize = 1)
+        source.addFolder("dir", "Root")
+        source.addStat(FileStat(id = "video", name = "a.mp4", kind = FileKind.FILE, parentId = "dir",
+            size = "200", hash = "abc", params = mapOf("duration" to "2.5")))
+        source.addStat(FileStat(id = "image", name = "b.jpg", kind = FileKind.FILE, parentId = "dir",
+            size = "100", thumbnailLink = "cover"))
+        val browser = ShareTreeBrowser("share", source.rootInfo(), source, this, autoExpandSingleRoot = false)
+        assertEquals("dir", browser.singleRootFolder?.id)
+        assertEquals(null, browser.folderPreviewOf("dir"))
+        browser.prefetchFolderPreview("dir")
+        browser.ensureFolderLoaded("dir")
+        yield()
+        assertEquals(1, source.folderPageCalls.size)
+        assertTrue(browser.folderPreviewOf("dir")!!.coverUrl.isNotBlank())
+        assertEquals(1, browser.folderPreviewOf("dir")!!.itemCount)
+        browser.loadNextPage("dir").getOrThrow()
+        assertEquals(ShareFolderPreview("cover", 2, 300L, 2500L, false), browser.folderPreviewOf("dir"))
+        source.addFolder("second", "Second")
+        assertEquals(null, ShareTreeBrowser("share", source.rootInfo(), source, this).singleRootFolder)
+    }
+
+    @Test
+    fun previewConcurrencyIsBoundedAndDeduplicated() = runBlocking {
+        val source = FakeShareSource()
+        val ids = List(6) { source.addFolder("dir$it", "Folder $it").id }
+        var active = 0
+        var peak = 0
+        val slow = object : ShareTreeDataSource by source {
+            override suspend fun shareFolderPage(shareId: String, passCodeToken: String, parentId: String, pageToken: String): Result<ShareFolderPage> {
+                peak = maxOf(peak, ++active)
+                kotlinx.coroutines.delay(40)
+                active--
+                return source.shareFolderPage(shareId, passCodeToken, parentId, pageToken)
+            }
+        }
+        val browser = ShareTreeBrowser("share", source.rootInfo(), slow, this)
+        (ids + ids).map { launch { browser.prefetchFolderPreview(it) } }.forEach { it.join() }
+        assertEquals(2, peak)
+        assertEquals(ids.size, source.folderPageCalls.size)
+        assertTrue(ids.all { browser.folderPreviewOf(it)?.isEmpty == true })
+        assertTrue(ids.none { browser.isExpanded(it) })
     }
 
     @Test
