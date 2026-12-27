@@ -220,4 +220,14 @@ class DarkColorSchemeCalibrationTest {
         assertEquals(Color.White, SeedTheme.EINK.dark.surface)
         assertEquals(Color.Black, SeedTheme.EINK.dark.onSurface)
     }
+
+    @Test
+    fun colorSchemeEqualsTreatsRepeatedToPureBlackCopiesAsEqual() {
+        val standard = SeedTheme.RURI.dark
+        val oledFirst = standard.toPureBlack()
+        val oledSecond = standard.toPureBlack()
+        assertTrue(oledFirst !== oledSecond, "toPureBlack() returns a fresh ColorScheme copy")
+        assertTrue(colorSchemeEquals(oledFirst, oledSecond), "Identical pure-black copies must compare equal by value")
+        assertTrue(!colorSchemeEquals(standard, oledFirst), "Standard dark and pure-black OLED must not compare equal")
+    }
 }

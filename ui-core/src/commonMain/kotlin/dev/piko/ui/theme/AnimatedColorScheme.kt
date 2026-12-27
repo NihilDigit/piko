@@ -20,19 +20,78 @@ import androidx.compose.ui.graphics.lerp
  */
 @Composable
 internal fun animateColorScheme(target: ColorScheme, motionScheme: MotionScheme): ColorScheme {
-    var start by remember { mutableStateOf(target) }
-    var stop by remember { mutableStateOf(target) }
+    // ColorScheme 不覆写 equals/hashCode；按色值稳定引用，避免 copy/toPureBlack 等每次重组新建实例时
+    // 触发 LaunchedEffect 取消并把进度重置为 0f，导致主题切换卡死在旧配色并持续重组。
+    var stableTarget by remember { mutableStateOf(target) }
+    if (!colorSchemeEquals(stableTarget, target)) {
+        stableTarget = target
+    }
+
+    var start by remember { mutableStateOf(stableTarget) }
+    var stop by remember { mutableStateOf(stableTarget) }
     val progress = remember { Animatable(1f) }
     val current = lerpColorScheme(start, stop, progress.value)
 
-    LaunchedEffect(target) {
-        if (target == stop) return@LaunchedEffect
+    LaunchedEffect(stableTarget) {
+        if (colorSchemeEquals(stableTarget, stop)) return@LaunchedEffect
         start = lerpColorScheme(start, stop, progress.value)
-        stop = target
+        stop = stableTarget
         progress.snapTo(0f)
         progress.animateTo(1f, motionScheme.slowEffectsSpec())
     }
     return current
+}
+
+internal fun colorSchemeEquals(a: ColorScheme, b: ColorScheme): Boolean {
+    if (a === b) return true
+    return a.primary == b.primary &&
+        a.onPrimary == b.onPrimary &&
+        a.primaryContainer == b.primaryContainer &&
+        a.onPrimaryContainer == b.onPrimaryContainer &&
+        a.inversePrimary == b.inversePrimary &&
+        a.secondary == b.secondary &&
+        a.onSecondary == b.onSecondary &&
+        a.secondaryContainer == b.secondaryContainer &&
+        a.onSecondaryContainer == b.onSecondaryContainer &&
+        a.tertiary == b.tertiary &&
+        a.onTertiary == b.onTertiary &&
+        a.tertiaryContainer == b.tertiaryContainer &&
+        a.onTertiaryContainer == b.onTertiaryContainer &&
+        a.background == b.background &&
+        a.onBackground == b.onBackground &&
+        a.surface == b.surface &&
+        a.onSurface == b.onSurface &&
+        a.surfaceVariant == b.surfaceVariant &&
+        a.onSurfaceVariant == b.onSurfaceVariant &&
+        a.surfaceTint == b.surfaceTint &&
+        a.inverseSurface == b.inverseSurface &&
+        a.inverseOnSurface == b.inverseOnSurface &&
+        a.error == b.error &&
+        a.onError == b.onError &&
+        a.errorContainer == b.errorContainer &&
+        a.onErrorContainer == b.onErrorContainer &&
+        a.outline == b.outline &&
+        a.outlineVariant == b.outlineVariant &&
+        a.scrim == b.scrim &&
+        a.surfaceBright == b.surfaceBright &&
+        a.surfaceContainer == b.surfaceContainer &&
+        a.surfaceContainerHigh == b.surfaceContainerHigh &&
+        a.surfaceContainerHighest == b.surfaceContainerHighest &&
+        a.surfaceContainerLow == b.surfaceContainerLow &&
+        a.surfaceContainerLowest == b.surfaceContainerLowest &&
+        a.surfaceDim == b.surfaceDim &&
+        a.primaryFixed == b.primaryFixed &&
+        a.primaryFixedDim == b.primaryFixedDim &&
+        a.onPrimaryFixed == b.onPrimaryFixed &&
+        a.onPrimaryFixedVariant == b.onPrimaryFixedVariant &&
+        a.secondaryFixed == b.secondaryFixed &&
+        a.secondaryFixedDim == b.secondaryFixedDim &&
+        a.onSecondaryFixed == b.onSecondaryFixed &&
+        a.onSecondaryFixedVariant == b.onSecondaryFixedVariant &&
+        a.tertiaryFixed == b.tertiaryFixed &&
+        a.tertiaryFixedDim == b.tertiaryFixedDim &&
+        a.onTertiaryFixed == b.onTertiaryFixed &&
+        a.onTertiaryFixedVariant == b.onTertiaryFixedVariant
 }
 
 private fun lerpColorScheme(start: ColorScheme, stop: ColorScheme, fraction: Float): ColorScheme {

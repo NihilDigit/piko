@@ -6,6 +6,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.piko.data.auth.PikoUserPreferences
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -80,7 +81,9 @@ fun Appearance.colorScheme(dark: Boolean): ColorScheme {
         theme != null -> if (dark) theme.dark else theme.light
         else -> LocalPikoPlatform.current.dynamicColorScheme(dark)
     }
-    return if (dark && pureBlack) base.toPureBlack() else base
+    return remember(base, dark, pureBlack) {
+        if (dark && pureBlack) base.toPureBlack() else base
+    }
 }
 
 /** 播放器覆盖层专用配色：常规模式沿用当前种子色的深色方案，水墨屏模式使用高对比度深色单色方案以免亮白覆盖视频。 */
