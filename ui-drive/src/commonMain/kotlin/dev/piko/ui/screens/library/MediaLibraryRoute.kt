@@ -981,13 +981,13 @@ internal fun buildLibraryPlaybackTarget(
 ): Pair<FileStat, List<FileStat>> {
     val allEntriesByFileId = LinkedHashMap<String, DomainMultiVersionEntry>()
     if (detail != null) {
-        detail.mainVersions.versions.forEach { allEntriesByFileId.putIfAbsent(it.fileId, it) }
+        detail.mainVersions.versions.forEach { allEntriesByFileId.getOrPut(it.fileId) { it } }
         detail.units.forEach { unit ->
-            unit.versions.versions.forEach { allEntriesByFileId.putIfAbsent(it.fileId, it) }
-            unit.parts.forEach { allEntriesByFileId.putIfAbsent(it.fileId, it) }
+            unit.versions.versions.forEach { allEntriesByFileId.getOrPut(it.fileId) { it } }
+            unit.parts.forEach { allEntriesByFileId.getOrPut(it.fileId) { it } }
         }
-        detail.parts.forEach { allEntriesByFileId.putIfAbsent(it.fileId, it) }
-        detail.extras.forEach { allEntriesByFileId.putIfAbsent(it.fileId, it) }
+        detail.parts.forEach { allEntriesByFileId.getOrPut(it.fileId) { it } }
+        detail.extras.forEach { allEntriesByFileId.getOrPut(it.fileId) { it } }
     }
 
     fun toFileStat(entry: DomainMultiVersionEntry): FileStat =

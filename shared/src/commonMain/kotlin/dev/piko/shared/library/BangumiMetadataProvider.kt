@@ -1,6 +1,7 @@
 package dev.piko.shared.library
 
 import dev.piko.shared.data.runSuspendCatching
+import dev.piko.shared.util.putIfAbsentCompat
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.HttpRequestBuilder
@@ -92,7 +93,7 @@ class BangumiMetadataProvider(
             val res = searchV0(kw, subjectTypes)
             if (res.isSuccess) {
                 for (cand in res.getOrNull().orEmpty()) {
-                    merged.putIfAbsent(cand.canonicalKey, cand)
+                    merged.putIfAbsentCompat(cand.canonicalKey, cand)
                 }
             } else if (lastFailure == null) {
                 lastFailure = res

@@ -1,5 +1,6 @@
 package dev.piko.shared.library
 
+import dev.piko.shared.util.putIfAbsentCompat
 import kotlinx.serialization.Serializable
 
 /**
@@ -368,7 +369,7 @@ fun projectLibrary(
         val bucket = canonicalUnitsByWork.getOrPut(canonicalWorkKey) { LinkedHashMap() }
         for (unit in unitList) {
             val normalizedUnit = if (unit.workKey == canonicalWorkKey) unit else unit.copy(workKey = canonicalWorkKey)
-            bucket.putIfAbsent(normalizedUnit.unitKey, normalizedUnit)
+            bucket.putIfAbsentCompat(normalizedUnit.unitKey, normalizedUnit)
         }
     }
 
@@ -1475,7 +1476,7 @@ private fun computeSectionSubfolders(
                 val fname = foldersById[fid]?.name.orEmpty()
                 if (isWorkInternalFolderName(fname) || isReleasePackFolderName(fname)) break
                 worksUnderFolder.getOrPut(fid) { LinkedHashSet() }.add(workIdx)
-                parentCategoryCandidate.putIfAbsent(fid, if (d == 0) null else chain[d - 1])
+                parentCategoryCandidate.putIfAbsentCompat(fid, if (d == 0) null else chain[d - 1])
             }
         }
 

@@ -1,6 +1,7 @@
 package dev.piko.shared.library
 
 import dev.piko.shared.data.runSuspendCatching
+import dev.piko.shared.util.putIfAbsentCompat
 import kotlin.time.Clock
 
 /**
@@ -124,19 +125,19 @@ class NfoMetadataProvider(
         }
         root.firstChildText("tmdbid")?.let { idVal ->
             val mapped = mapUniqueId("tmdb", idVal, kind)
-            if (mapped != null) extractedKeys.putIfAbsent(mapped.first, mapped.second)
+            if (mapped != null) extractedKeys.putIfAbsentCompat(mapped.first, mapped.second)
         }
         root.firstChildText("bgmid")?.let { idVal ->
             val mapped = mapUniqueId("bgm", idVal, kind)
-            if (mapped != null) extractedKeys.putIfAbsent(mapped.first, mapped.second)
+            if (mapped != null) extractedKeys.putIfAbsentCompat(mapped.first, mapped.second)
         }
         root.firstChildText("imdbid")?.let { idVal ->
             val mapped = mapUniqueId("imdb", idVal, kind)
-            if (mapped != null) extractedKeys.putIfAbsent(mapped.first, mapped.second)
+            if (mapped != null) extractedKeys.putIfAbsentCompat(mapped.first, mapped.second)
         }
         root.firstChildText("num")?.let { num ->
             val key = "av:${num.trim().uppercase()}"
-            extractedKeys.putIfAbsent(key, "nfo")
+            extractedKeys.putIfAbsentCompat(key, "nfo")
         }
         root.firstChildText("id")?.let { rawId ->
             val trimmed = rawId.trim()
@@ -145,7 +146,7 @@ class NfoMetadataProvider(
                     trimmed.startsWith("tt", ignoreCase = true) -> mapUniqueId("imdb", trimmed, kind)
                     else -> ("nfo:$trimmed" to PROVIDER_ID)
                 }
-                if (mapped != null) extractedKeys.putIfAbsent(mapped.first, mapped.second)
+                if (mapped != null) extractedKeys.putIfAbsentCompat(mapped.first, mapped.second)
             }
         }
 
