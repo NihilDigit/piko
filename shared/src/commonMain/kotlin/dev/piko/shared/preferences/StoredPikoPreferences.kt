@@ -3,6 +3,7 @@ package dev.piko.shared.preferences
 import dev.piko.data.auth.AppLanguage
 import dev.piko.data.auth.CachePolicyDefaults
 import dev.piko.data.auth.DownloadConcurrencyDefaults
+import dev.piko.data.auth.ShareBrowseMode
 import dev.piko.data.auth.PikoPreferencesSnapshot
 import dev.piko.data.auth.PikoUserPreferences
 import dev.piko.data.auth.PlayerGestureDefaults
@@ -478,6 +479,7 @@ class StoredPikoPreferences(
             themeSeed = themeSeed.value,
             pureBlack = pureBlack.value,
             einkMode = einkMode.value,
+            shareBrowseMode = shareBrowse.value,
             spoilerBlurEnabled = spoiler.value,
             reduceMotion = reduceMotion.value,
             motionPreference = motionPreference.value,
@@ -686,6 +688,13 @@ class StoredPikoPreferences(
         settings.set(KEY_IGNORED_UPDATE, version)
     }
 
+    private val shareBrowse = MutableStateFlow(ShareBrowseMode.of(settings.get(KEY_SHARE_BROWSE, "")))
+    override val shareBrowseModeFlow = shareBrowse.asStateFlow()
+    override suspend fun setShareBrowseMode(mode: ShareBrowseMode) {
+        settings.set(KEY_SHARE_BROWSE, mode.name)
+        shareBrowse.value = mode
+    }
+
     private val saveAsReference = MutableStateFlow(settings.get(KEY_SAVE_AS_REFERENCE, "false").toBoolean())
     override val saveAsReferenceFlow: Flow<Boolean> = saveAsReference.asStateFlow()
     override suspend fun setSaveAsReference(enabled: Boolean) {
@@ -876,6 +885,7 @@ class StoredPikoPreferences(
         const val KEY_MEDIA_LIBRARY_SHOW_CAROUSEL = "library.showCarousel"
         fun metaTubeUrlAccountKey(account: String) = "$KEY_METATUBE_URL.${accountPreferenceKey(account)}"
         fun metaTubeTokenAccountKey(account: String) = "$SECRET_METATUBE_TOKEN-${accountPreferenceKey(account)}"
+        const val KEY_SHARE_BROWSE = "instant.shareBrowseMode"
         const val KEY_SAVE_AS_REFERENCE = "instant.saveAsReference"
         const val KEY_FOLDERS_FIRST = "drive.foldersFirst"
 

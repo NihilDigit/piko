@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.piko.data.repository.FileCategory
+import dev.piko.data.repository.fileCategory
+import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.data.InstantFileItem
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.VaultMediaMeta
@@ -22,6 +25,11 @@ import io.github.nihildigit.pikpak.ResolvedFile
 import io.github.nihildigit.pikpak.ShareFollowResult
 import io.github.nihildigit.pikpak.ShareFolderPage
 import io.github.nihildigit.pikpak.ShareInfo
+import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -272,6 +280,14 @@ data class ShareTreeNode(
     val depth: Int get() = ancestorIds.size
 }
 
+data class ShareFolderPreview(
+    val coverUrl: String,
+    val itemCount: Int?,
+    val sizeBytes: Long?,
+    val durationMillis: Long?,
+    val isEmpty: Boolean,
+)
+
 data class ShareFolderState(
     val loaded: Boolean = false,
     val children: List<ShareTreeNode> = emptyList(),
@@ -280,6 +296,30 @@ data class ShareFolderState(
     val errorMessage: String? = null,
 ) {
     val hasMore: Boolean get() = nextPageToken.isNotEmpty()
+}
+
+private fun ShareFolderState.preview(ownCover: String): ShareFolderPreview {
+    val cover = ownCover.ifBlank {
+        children.firstNotNullOfOrNull { it.stat.thumbnailLink.takeIf(String::isNotBlank) }
+            ?: children.firstNotNullOfOrNull { child ->
+                when {
+                    child.isFolder || child.hash.isBlank() -> null
+                    child.stat.isPlayableVideo() -> videoThumbnailUrlOf(child.hash)
+                    child.stat.fileCategory() == FileCategory.IMAGE -> imageThumbnailUrlOf(child.hash)
+                    else -> null
+                }
+            }.orEmpty()
+    }
+    val files = children.asSequence().filterNot { it.isFolder }
+    val duration = files.filter { it.stat.isPlayableVideo() }.sumOf {
+        val seconds = it.stat.params["duration"]?.toDoubleOrNull()
+        if (seconds != null && seconds.isFinite() && seconds > 0) (seconds * 1000).toLong() else 0L
+    }
+    return ShareFolderPreview(
+        cover, children.size.takeIf { !hasMore || it > 0 },
+        files.sumOf { it.sizeBytes }.takeIf { it > 0 }, duration.takeIf { it > 0 },
+        loaded && children.isEmpty() && !hasMore,
+    )
 }
 
 sealed interface ShareTreeRow {
@@ -377,6 +417,8 @@ class ShareTreeBrowser(
     private val folders = LinkedHashMap<String, ShareFolderState>()
     private val nodesById = LinkedHashMap<String, ShareTreeNode>()
     private val expandedFolders = LinkedHashSet<String>()
+    private val previewSlots = Semaphore(2)
+    private val previews = mutableMapOf<String, ShareFolderPreview>()
     private val folderMutexes = HashMap<String, Mutex>()
 
     /**
@@ -477,8 +519,29 @@ class ShareTreeBrowser(
         }
         // For single-folder shares, eagerly expand just page 1 of that single root folder (non-recursive).
         if (autoExpandSingleRoot && singleRoot != null) {
-            scope.launch { loadNextPage(singleRoot.id) }
+            ensureFolderLoaded(singleRoot.id)
         }
+    }
+
+    val singleRootFolder: ShareTreeNode?
+        get() = folderState(ROOT_ID).run { children.singleOrNull()?.takeIf { loaded && !hasMore && it.isFolder } }
+
+    fun ensureFolderLoaded(folderId: String) {
+        if (!folderState(folderId).loaded) scope.launch { loadPage(folderId, firstOnly = true) }
+    }
+
+    fun folderPreviewOf(folderId: String): ShareFolderPreview? {
+        val folder = folderState(folderId)
+        if (!folder.loaded) return null
+        return withPikoLock(stateLock) {
+            previews.getOrPut(folderId) { (folders[folderId] ?: folder).preview(nodesById[folderId]?.stat?.thumbnailLink.orEmpty()) }
+        }
+    }
+
+    suspend fun prefetchFolderPreview(folderId: String) {
+        if (folderState(folderId).run { loaded || isLoading || errorMessage != null }) return
+        delay(150)
+        previewSlots.withPermit { loadPage(folderId, firstOnly = true, skipFailed = true) }
     }
 
     val rootHasMore: Boolean
@@ -556,8 +619,10 @@ class ShareTreeBrowser(
     fun effectiveSelection(nodeId: String, ancestorIds: List<String>): Boolean =
         withPikoLock(stateLock) { effectiveSelectionLocked(nodeId, ancestorIds) }
 
-    fun checkStateOf(node: ShareTreeNode): ShareNodeCheckState =
-        withPikoLock(stateLock) { checkStateOfLocked(node) }
+    fun checkStateOf(node: ShareTreeNode): ShareNodeCheckState {
+        revision
+        return withPikoLock(stateLock) { checkStateOfLocked(node) }
+    }
 
     fun setAllSelected(selected: Boolean) {
         withPikoLock(stateLock) {
@@ -619,7 +684,7 @@ class ShareTreeBrowser(
         }
         revision++
         if (shouldLoad) {
-            scope.launch { loadNextPage(folderId) }
+            ensureFolderLoaded(folderId)
         }
     }
 
@@ -645,11 +710,14 @@ class ShareTreeBrowser(
      * while `init` or `loadMore` is fetching the same folder) suspend until the in-flight page
      * finishes instead of returning synchronously without suspending.
      */
-    suspend fun loadNextPage(parentId: String): Result<Unit> {
+    suspend fun loadNextPage(parentId: String): Result<Unit> = loadPage(parentId, firstOnly = false)
+
+    private suspend fun loadPage(parentId: String, firstOnly: Boolean, skipFailed: Boolean = false): Result<Unit> {
         val mutex = mutexFor(parentId)
         return mutex.withLock {
             val existing = withPikoLock(stateLock) {
                 val cur = folders[parentId] ?: ShareFolderState()
+                if (firstOnly && cur.loaded || skipFailed && cur.errorMessage != null) return@withLock Result.success(Unit)
                 if (cur.loaded && !cur.hasMore) return@withLock Result.success(Unit)
                 folders[parentId] = cur.copy(isLoading = true, errorMessage = null)
                 cur
@@ -682,6 +750,7 @@ class ShareTreeBrowser(
                             .filter { it.id !in existingIds }
                         added.forEach { nodesById[it.id] = it }
                         val merged = if (latest.children.isEmpty()) added else latest.children + added
+                        previews.remove(parentId)
                         folders[parentId] = ShareFolderState(
                             loaded = true,
                             children = merged,
