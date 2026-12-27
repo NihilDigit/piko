@@ -1,5 +1,6 @@
 package dev.piko.desktop
 
+import dev.piko.data.repository.FileNameSanitizer
 import dev.piko.shared.PikoHome
 import dev.piko.shared.data.DesktopPikoTreeDatabaseFactory
 import kotlinx.coroutines.runBlocking
@@ -12,11 +13,27 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * 文件夹下载的相对路径在普通目录上的落盘。收拾空文件夹最怕删多：取消一批时还有别的文件留在里面
- * （同名文件夹下过别的批次、用户自己放的），换成递归删除就连它们一起没了。
- */
 class DesktopPikoDownloadStorageTest {
+    @Test
+    fun longNamesSurviveDownloadAndLookup() = runBlocking {
+        val root = Files.createTempDirectory("piko-names").toFile()
+        try {
+            val storage = DesktopPikoDownloadStorage(root.resolve("cache")) { root.resolve("downloads") }
+            val title = "中".repeat(120)
+            val folder = FileNameSanitizer.sanitizeFolderName(title, storage.fileNameLimit)
+            val file = FileNameSanitizer.sanitize("$title.mkv", limit = storage.fileNameLimit)
+            if (File.separatorChar == '\\') assertEquals(title, folder)
+            val path = "$folder/$file"
+            val target = storage.downloadTarget(path)
+            File(target).writeBytes(byteArrayOf(1, 2))
+            assertEquals(target, storage.commit(path, target))
+            assertEquals(2L, storage.existingLength(path))
+            assertEquals(target, storage.locate(path))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun `an isolated environment keeps its cache inside its own directory`() = runBlocking<Unit> {
         val root = Files.createTempDirectory("piko-isolated-storage").toFile()

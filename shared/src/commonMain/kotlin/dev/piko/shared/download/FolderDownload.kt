@@ -1,5 +1,6 @@
 package dev.piko.shared.download
 
+import dev.piko.data.repository.FileNameLimit
 import dev.piko.data.repository.FileNameSanitizer
 import dev.piko.download.DownloadBatch
 import dev.piko.shared.data.PikoDriveRepository
@@ -65,13 +66,14 @@ internal class PlannedFile(val file: FileStat, val path: String)
 internal suspend fun planFolderDownload(
     folder: FileStat,
     source: DownloadFolderSource,
-    rootName: String = FileNameSanitizer.sanitizeFolderName(folder.name),
+    rootName: String? = null,
+    limit: FileNameLimit = FileNameLimit.UTF8,
     onProgress: (files: Int, bytes: Long) -> Unit,
 ): List<PlannedFile> {
     require(!dev.piko.shared.data.LocalLocation.isLocal(folder.id)) { "Local folder cannot be downloaded from cloud" }
     val planned = mutableListOf<PlannedFile>()
     var bytes = 0L
-    var level = listOf(folder.id to rootName)
+    var level = listOf(folder.id to (rootName ?: FileNameSanitizer.sanitizeFolderName(folder.name, limit)))
     val visited = mutableSetOf(folder.id)
     while (level.isNotEmpty()) {
         val next = mutableListOf<Pair<String, String>>()
@@ -83,10 +85,10 @@ internal suspend fun planFolderDownload(
                 for (entry in entries.sortedBy { it.isFolder }) {
                     if (entry.trashed || dev.piko.shared.data.LocalLocation.isLocal(entry.id)) continue
                     if (entry.isFolder) {
-                        val name = unique(FileNameSanitizer.sanitizeFolderName(entry.name), taken, keepExtension = false)
+                        val name = uniqueDownloadName(FileNameSanitizer.sanitizeFolderName(entry.name, limit), taken, limit, folder = true)
                         if (visited.add(entry.id)) next += entry.id to "$path/$name"
                     } else if (!entry.isUploading) {
-                        planned += PlannedFile(entry, "$path/${unique(localFileNameOf(entry), taken, keepExtension = true)}")
+                        planned += PlannedFile(entry, "$path/${uniqueDownloadName(localFileNameOf(entry, limit), taken, limit)}")
                         bytes += entry.sizeBytes
                     }
                 }
@@ -105,13 +107,22 @@ internal suspend fun planFolderDownload(
 internal fun isPikoFolder(folder: FileStat): Boolean =
     isPikoInternalFolder(folder)
 
-private fun unique(name: String, taken: MutableSet<String>, keepExtension: Boolean): String {
+internal fun uniqueDownloadName(
+    name: String,
+    taken: MutableSet<String>,
+    limit: FileNameLimit,
+    folder: Boolean = false,
+    temporarySuffix: String = "",
+): String {
     if (taken.add(name.lowercase())) return name
-    val base = if (keepExtension) name.substringBeforeLast('.', name) else name
-    val extension = name.removePrefix(base)
+    val leaf = name.substringAfterLast('/')
+    val parent = name.removeSuffix(leaf)
+    val extension = if (folder) "" else leaf.substringAfterLast('.', "").takeIf { it.length in 1..10 }
+        ?.let { ".$it" }.orEmpty()
+    val base = leaf.removeSuffix(extension)
     var index = 2
     while (true) {
-        val candidate = "$base ($index)$extension"
+        val candidate = parent + limit.fit(base, " ($index)$extension", temporarySuffix)
         if (taken.add(candidate.lowercase())) return candidate
         index++
     }

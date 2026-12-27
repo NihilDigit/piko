@@ -2,6 +2,7 @@
 
 package dev.piko.shared.download
 
+import dev.piko.data.repository.FileNameLimit
 import dev.piko.shared.preferences.IosPreferenceSettings
 import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.storage.SandboxPaths
@@ -19,6 +20,7 @@ fun createIosDownloadStorage(
 ): PikoDownloadStorage {
     val settings = IosPreferenceSettings(defaults, directories.downloads)
     return AppDirectoryDownloadStorage(
+        fileNameLimit = FileNameLimit.UTF16,
         managedDirectory = directories.downloads,
         cacheDirectory = SandboxPaths.resolveDirectory(directories.caches, "downloads"),
         directoryProvider = { settings.downloadDirectoryPath },

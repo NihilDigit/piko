@@ -50,7 +50,8 @@ internal class DirectoryStorage(private val directory: File) : PikoDownloadStora
     override suspend fun exists(fileName: String): Boolean = directory.resolve(fileName).exists()
     override suspend fun delete(path: String): Boolean = File(path).delete()
     override suspend fun locate(fileName: String): String? = directory.resolve(fileName).takeIf { it.exists() }?.absolutePath
-    override suspend fun pruneEmptyFolders(folder: String) = Unit
+    var pruneCalls = 0
+    override suspend fun pruneEmptyFolders(folder: String) { pruneCalls++ }
 }
 
 class DownloadPersistenceAndDedupSmokeTest {
@@ -401,7 +402,25 @@ class DownloadPersistenceAndDedupSmokeTest {
             assertTrue(userFile.exists())
             assertEquals("keep-user-file", userFile.readText())
 
-            // 已完成任务取消时仍正常删除已交付的 destinationPath
+            val existing = directory.resolve("Show/existing.bin")
+            val empty = directory.resolve("Show/empty")
+            empty.mkdirs()
+            existing.writeBytes(smallBytes)
+            server.addFile("existing.bin", showFolder.id, content = smallBytes, hash = "EXISTING")
+            coordinator.enqueueFolders(rootFiles.filter { it.id == showFolder.id }, DriveDownloadFolderSource(drive))
+            awaitUntil("mixed batch with existing file") {
+                val tasks = coordinator.tasks.value.values
+                tasks.any { it.status == DownloadStatus.COMPLETED } &&
+                    tasks.any { it.status == DownloadStatus.DOWNLOADING && it.downloadedBytes > 0 }
+            }
+            coordinator.cancelBatch(coordinator.tasks.value.values.first().batch!!.id)
+            awaitUntil("mixed batch cancelled") {
+                coordinator.tasks.value.isEmpty() && (cacheDir.listFiles()?.isEmpty() ?: true)
+            }
+            assertContentEquals(smallBytes, existing.readBytes())
+            assertTrue(empty.isDirectory)
+            assertEquals(0, storage.pruneCalls)
+
             coordinator.enqueueFiles(rootFiles.filter { it.id == completedNode.id })
             awaitUntil("small task completed") {
                 coordinator.tasks.value.values.singleOrNull()?.status == DownloadStatus.COMPLETED
@@ -411,6 +430,12 @@ class DownloadPersistenceAndDedupSmokeTest {
             assertContentEquals(smallBytes, delivered.readBytes())
             val completedTaskId = coordinator.tasks.value.keys.single()
             coordinator.cancelDownload(completedTaskId)?.join()
+            assertContentEquals(smallBytes, delivered.readBytes())
+            coordinator.enqueueFiles(rootFiles.filter { it.id == completedNode.id })
+            awaitUntil("reused completed file") {
+                coordinator.tasks.value.values.singleOrNull()?.status == DownloadStatus.COMPLETED
+            }
+            coordinator.deleteCompleted(coordinator.tasks.value.values.single())?.join()
             assertFalse(delivered.exists())
             awaitUntil("completed cache cleaned") {
                 coordinator.tasks.value.isEmpty() && (cacheDir.listFiles()?.isEmpty() ?: true)

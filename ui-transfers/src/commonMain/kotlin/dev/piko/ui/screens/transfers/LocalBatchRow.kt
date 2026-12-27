@@ -134,7 +134,7 @@ internal fun localBatchActions(item: TransferItem.LocalBatch, expanded: Boolean,
         add(SheetAction(Icons.AutoMirrored.Outlined.OpenInNew, tr("打开文件夹", "Open folder", "フォルダーを開く", "폴더 열기", "開啟資料夾"), intents.onOpenFolder))
         add(SheetAction(Icons.Outlined.FolderOpen, tr("在上级文件夹中显示", "Show in parent folder", "上のフォルダーで表示", "상위 폴더에서 보기", "在上層資料夾中顯示"), intents.onRevealFolder))
     }
-    val removeLabel = if (status == DownloadStatus.COMPLETED) tr("删除本地文件", "Delete local file", "ローカルファイルを削除", "로컬 파일 삭제", "刪除本機檔案") else tr("取消并删除", "Cancel and delete", "キャンセルして削除", "취소 및 삭제", "取消並刪除")
+    val removeLabel = if (status == DownloadStatus.COMPLETED) tr("删除本地文件", "Delete local file", "ローカルファイルを削除", "로컬 파일 삭제", "刪除本機檔案") else tr("取消下载", "Cancel download", "ダウンロードをキャンセル", "다운로드 취소", "取消下載")
     add(SheetAction(Icons.Outlined.Delete, removeLabel, intents.onRemove, destructive = true))
 }
 

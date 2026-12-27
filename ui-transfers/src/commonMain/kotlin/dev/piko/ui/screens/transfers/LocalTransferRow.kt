@@ -222,7 +222,7 @@ internal fun localTransferActions(
         val removeLabel = when (task.status) {
             DownloadStatus.COMPLETED -> tr("删除本地文件", "Delete local file", "ローカルファイルを削除", "로컬 파일 삭제", "刪除本機檔案")
             DownloadStatus.FAILED -> tr("移除记录", "Remove record", "記録を削除", "기록 삭제", "移除記錄")
-            else -> tr("取消并删除", "Cancel and delete", "キャンセルして削除", "취소 및 삭제", "取消並刪除")
+            else -> tr("取消下载", "Cancel download", "ダウンロードをキャンセル", "다운로드 취소", "取消下載")
         }
         add(SheetAction(Icons.Outlined.Delete, removeLabel, onRemove, destructive = true))
     }

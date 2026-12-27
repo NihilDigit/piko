@@ -1,6 +1,7 @@
 package dev.piko.desktop
 
 import dev.piko.shared.PikoHome
+import dev.piko.data.repository.FileNameLimit
 import dev.piko.shared.download.PikoDownloadStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,6 +24,12 @@ class DesktopPikoDownloadStorage(
         usePackCache = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
         directoryProvider = directoryProvider,
     )
+
+    override val fileNameLimit: FileNameLimit = when {
+        System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> FileNameLimit.UTF16
+        System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> FileNameLimit.UTF16
+        else -> FileNameLimit.UTF8
+    }
 
     override suspend fun cacheTarget(name: String): String = withContext(Dispatchers.IO) {
         // Windows 统一使用顺序追加块包（.pack），且绝不回指旧目录里的稀疏 .data 文件，避免取消或清理时删除旧稀疏文件触发误报；

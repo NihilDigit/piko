@@ -1,5 +1,7 @@
 package dev.piko.shared.download
 
+import dev.piko.data.repository.FileNameLimit
+
 /**
  * 下载落盘的平台边界。调度器不接触 Context 或 java.io.File。
  *
@@ -12,6 +14,8 @@ package dev.piko.shared.download
  * 路径放在名字里，旧任务（不带 /）照旧落在下载目录根下。
  */
 interface PikoDownloadStorage {
+    val fileNameLimit: FileNameLimit get() = FileNameLimit.UTF8
+
     /**
      * 返回指向指定保存目录 [directory] 的存储视图；[directory] 为 null 或空串时返回当前默认存储自身。
      * 不支持任意外部目录的平台（如 iOS 沙盒）保留默认实现，继续落盘至应用托管目录。
@@ -45,6 +49,6 @@ interface PikoDownloadStorage {
      */
     suspend fun locate(fileName: String): String?
 
-    /** 删掉 [folder] 与其中所有空的子文件夹，还有文件的留着。取消整个文件夹下载后收拾空壳用。 */
+    /** 删掉 [folder] 与其中所有空的子文件夹，还有文件的留着。取消传输时保留目录。 */
     suspend fun pruneEmptyFolders(folder: String)
 }

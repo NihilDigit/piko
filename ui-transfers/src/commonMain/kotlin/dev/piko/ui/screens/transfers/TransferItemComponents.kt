@@ -113,7 +113,7 @@ internal fun buildTransferBatchIntents(
         onConfirm = { ctx.state.confirmListing(id) },
         onOpenFolder = { ctx.onOpenBatchFolder(item.batch) { ctx.localFiles.openExternally(it, isMedia = false) } },
         onRevealFolder = { ctx.onOpenBatchFolder(item.batch) { ctx.localFiles.openContainingFolder(it) } },
-        onRemove = { ctx.state.removeBatch(id) },
+        onRemove = { ctx.state.remove(item) },
     )
 }
 
@@ -167,7 +167,7 @@ internal fun buildTransferItemActions(
             onPlay = { ctx.onPlayLocal(item.task) },
             onStart = { state.resumeLocal(item.task.taskId) },
             onPause = { state.pauseLocal(item.task.taskId) },
-            onRemove = { state.removeLocal(item.task.taskId) },
+            onRemove = { state.remove(item) },
             previewHidden = if (ctx.isSpoilerBlurEnabled && hasLocalPreview(item.task)) !ctx.isKeyRevealed(item.key) else null,
             onTogglePreview = { ctx.onTogglePreviewReveal(item.key) },
             onShowInDrive = item.task.fileId.takeIf { it.isNotEmpty() && !item.task.isSegment }?.let { id -> { ctx.onOpenCloudFileById(id, item.task.fileName) } },
@@ -672,7 +672,7 @@ internal fun DeleteSelectedTasksDialog(
 ) {
     val deletesFiles = items.any {
         (it is TransferItem.Local && it.task.status == DownloadStatus.COMPLETED) ||
-            (it is TransferItem.LocalBatch && it.completedCount > 0)
+            (it is TransferItem.LocalBatch && it.status == DownloadStatus.COMPLETED)
     }
     val cancelsUploads = items.any {
         (it is TransferItem.Upload && it.task.status != UploadStatus.COMPLETED) ||

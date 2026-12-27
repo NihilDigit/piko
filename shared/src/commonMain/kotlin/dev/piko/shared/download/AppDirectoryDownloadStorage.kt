@@ -1,5 +1,6 @@
 package dev.piko.shared.download
 
+import dev.piko.data.repository.FileNameLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
@@ -21,6 +22,7 @@ import kotlinx.io.files.SystemFileSystem
 public class AppDirectoryDownloadStorage(
     managedDirectory: String,
     cacheDirectory: String,
+    override val fileNameLimit: FileNameLimit = FileNameLimit.UTF8,
     private val directoryProvider: () -> String = { managedDirectory },
 ) : PikoDownloadStorage {
     private val managed = absolute(managedDirectory)

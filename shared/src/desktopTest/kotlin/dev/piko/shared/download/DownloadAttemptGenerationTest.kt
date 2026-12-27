@@ -77,19 +77,7 @@ class DownloadAttemptGenerationTest {
             withTimeout(5_000) { predecessorEnteredCatch.await() }
             assertEquals(DownloadStatus.PAUSED, coordinator.tasks.value["f1"]?.status)
 
-            // Record every status transition after immediate Resume to verify attempt 1 never clobbers attempt 2.
-            val statusesAfterResume = CopyOnWriteArrayList<DownloadStatus>()
-            val resumeStarted = AtomicBoolean(false)
-            val observer = scope.launch(Dispatchers.Default) {
-                coordinator.tasks.collect { map ->
-                    if (resumeStarted.get()) {
-                        map["f1"]?.status?.let { statusesAfterResume.add(it) }
-                    }
-                }
-            }
-
             allowSecondAttempt.set(true)
-            resumeStarted.set(true)
             coordinator.startDownload("f1")
 
             // Attempt 2 must be claimed and active even while attempt 1 is still parked in catch(CancellationException).
@@ -98,7 +86,14 @@ class DownloadAttemptGenerationTest {
                     coordinator.taskExecutor.isJobActive("f1")
             }
 
-            // Now let attempt 1 execute its CancellationException state publication and finally cleanup.
+            // Subscribe synchronously after resume, before the old attempt can publish its cancellation.
+            val statusesAfterResume = CopyOnWriteArrayList<DownloadStatus>()
+            val observer = scope.launch(Dispatchers.Unconfined) {
+                coordinator.tasks.collect { map ->
+                    map["f1"]?.status?.let { statusesAfterResume.add(it) }
+                }
+            }
+            assertEquals(DownloadStatus.DOWNLOADING, statusesAfterResume.first())
             releasePredecessor.complete(Unit)
 
             awaitUntil("resumed attempt completes cleanly", 15_000) {

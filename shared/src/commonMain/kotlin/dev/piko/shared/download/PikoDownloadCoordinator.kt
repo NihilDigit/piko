@@ -77,6 +77,7 @@ interface DownloadService {
     fun pauseDownload(taskId: String)
     fun pauseAll()
     fun cancelDownload(taskId: String): Job?
+    fun deleteCompleted(task: DownloadTask): Job?
 }
 
 @Stable
@@ -282,6 +283,9 @@ class PikoDownloadCoordinator(
     }
 
     /** 返回删文件的协程，整批取消时等它们删完再收拾空文件夹。 */
+    override fun deleteCompleted(task: DownloadTask): Job? =
+        taskExecutor.cancelDownloadInternal(task.taskId, log = true, deleteTarget = task)
+
     override fun cancelDownload(taskId: String): Job? =
         taskExecutor.cancelDownloadInternal(taskId, log = true)
 }

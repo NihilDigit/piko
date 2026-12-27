@@ -4,6 +4,7 @@
 package dev.piko.shared.download
 
 import dev.piko.data.auth.PikoUserPreferences
+import dev.piko.data.repository.FileNameLimit
 import dev.piko.data.repository.FileNameSanitizer
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.download.DownloadBatch
@@ -353,7 +354,7 @@ internal class DownloadQueueStore(
                 }
             }
         if (fromTasks != null) return@withContext fromTasks
-        val defaultName = localFileNameOf(file)
+        val defaultName = localFileNameOf(file, storage.fileNameLimit)
         if (!storage.exists(defaultName) || storage.existingLength(defaultName) != file.sizeBytes) return@withContext null
         storage.pathFor(defaultName).takeUnless { it.startsWith("content:") }
     }
@@ -477,13 +478,13 @@ internal class DownloadQueueStore(
                     } else if (chosen?.name != null) {
                         transcodeTask(file, chosen, account, now, taken, normalizedDir, targetDirKey, taskStorage)
                     } else {
-                        val wanted = localFileNameOf(file)
+                        val wanted = localFileNameOf(file, taskStorage.fileNameLimit)
                         val matches = wanted.lowercase() !in taken &&
                             file.sizeBytes > 0L &&
                             taskStorage.exists(wanted) &&
                             taskStorage.existingLength(wanted) == file.sizeBytes
-                        var name = if (matches) wanted.also { taken.add(it.lowercase()) } else uniqueDownloadName(wanted, taken)
-                        if (!matches) while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken)
+                        var name = if (matches) wanted.also { taken.add(it.lowercase()) } else uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit)
+                        if (!matches) while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit)
                         val bytes = taskStorage.existingLength(name)
                         val complete = bytes == file.sizeBytes && file.sizeBytes > 0L
                         DownloadTask(
@@ -538,11 +539,11 @@ internal class DownloadQueueStore(
         taskStorage: PikoDownloadStorage,
     ): DownloadTask {
         val label = quality.name ?: error("Original quality is not a transcode variant")
-        val wanted = transcodeFileName(localFileNameOf(file), label)
+        val wanted = transcodeFileName(localFileNameOf(file, taskStorage.fileNameLimit), label, taskStorage.fileNameLimit)
         val size = quality.sizeBytes ?: 0L
         val complete = wanted.lowercase() !in taken && size > 0L && taskStorage.exists(wanted) && taskStorage.existingLength(wanted) == size
-        var name = if (complete) wanted.also { taken.add(it.lowercase()) } else uniqueDownloadName(wanted, taken)
-        if (!complete) while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken)
+        var name = if (complete) wanted.also { taken.add(it.lowercase()) } else uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit, temporarySuffix = ".part")
+        if (!complete) while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit, temporarySuffix = ".part")
         return DownloadTask(
             taskId = availableTaskId("${file.id}_q_$label", account, targetDirKey),
             fileId = file.id,
@@ -577,6 +578,7 @@ internal class DownloadQueueStore(
     ): Int {
         val normalizedDir = normalizeTargetDirectory(targetDirectory)
         val targetDirKey = directoryKey(normalizedDir)
+        val limit = storageFor(normalizedDir).fileNameLimit
         val eligible = folders.filter { it.isFolder && !isPikoFolder(it) }.distinctBy { it.id }
         val accepted = eligible.filter { folder ->
             _listings.value.values.none {
@@ -605,7 +607,7 @@ internal class DownloadQueueStore(
             }?.batch
             val batch = previous ?: DownloadBatch(
                 id = "${folder.id}@$now",
-                folderName = uniqueDownloadName(FileNameSanitizer.sanitizeFolderName(folder.name), taken, false),
+                folderName = uniqueDownloadName(FileNameSanitizer.sanitizeFolderName(folder.name, limit), taken, limit, folder = true),
                 sourceFolderId = folder.id,
                 targetDirectory = normalizedDir,
             )
@@ -669,7 +671,7 @@ internal class DownloadQueueStore(
                 planFolderDownload(work.folder, object : DownloadFolderSource {
                     override suspend fun list(folderId: String) = listingSlots.withPermit { source.list(folderId) }
                     override suspend fun remainingDailyDownload() = source.remainingDailyDownload()
-                }, rootName = listing.batch.folderName) { files, bytes ->
+                }, rootName = listing.batch.folderName, limit = storageFor(listing.batch).fileNameLimit) { files, bytes ->
                     updateListing(batchId) { it.copy(filesFound = files, bytesFound = bytes) }
                 }
             } catch (e: CancellationException) {
@@ -806,6 +808,8 @@ internal class DownloadQueueStore(
                     "${file.name.substringBeforeLast('.', file.name)}_[$timeRangeLabel]$label.mp4",
                     fallbackExtension = "mp4",
                     forceExtension = "mp4",
+                    limit = taskStorage.fileNameLimit,
+                    temporarySuffix = ".part",
                 )
                 val taskId = availableTaskId(
                     "${file.id}_seg_${startMillis}_$endMillis${quality?.name?.let { "_$it" }.orEmpty()}",
@@ -849,14 +853,15 @@ internal class DownloadQueueStore(
     /** 按上限挑到转码档的任务改名：「名字 [720P].mp4」，在原来的文件夹里，与已有的文件与任务都不重名。 */
     suspend fun renamedForQuality(task: DownloadTask, label: String): String = enqueueLock.withLock {
         val folder = task.fileName.substringBeforeLast('/', "")
-        val wanted = (if (folder.isEmpty()) "" else "$folder/") + transcodeFileName(task.fileName.substringAfterLast('/'), label)
         val taskStorage = storageFor(task)
+        val leaf = transcodeFileName(task.fileName.substringAfterLast('/'), label, taskStorage.fileNameLimit)
+        val wanted = if (folder.isEmpty()) leaf else "$folder/$leaf"
         val targetDirKey = directoryKey(task.targetDirectory)
         val taken = _tasks.value.values
             .filter { it.taskId != task.taskId && directoryKey(it.targetDirectory) == targetDirKey }
             .mapTo(mutableSetOf()) { it.fileName.lowercase() }
-        var name = uniqueDownloadName(wanted, taken)
-        while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken)
+        var name = uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit, temporarySuffix = ".part")
+        while (taskStorage.exists(name)) name = uniqueDownloadName(wanted, taken, taskStorage.fileNameLimit, temporarySuffix = ".part")
         name
     }
 
@@ -906,10 +911,10 @@ internal fun logDownloadTask(taskId: String): String =
  * 存到本机的文件名。离线下载进来的文件常常名字里不带扩展名（「…[繁日雙語MP4][1080P]」），扩展名单在
  * file_extension 里；照名字原样存，系统就不知道拿什么打开。名字里已经是这个扩展名的不重复补。
  */
-internal fun localFileNameOf(file: FileStat): String {
+internal fun localFileNameOf(file: FileStat, limit: FileNameLimit = FileNameLimit.UTF8): String {
     val extension = file.fileExtension.trim().removePrefix(".")
     val named = extension.isEmpty() || file.name.endsWith(".$extension", ignoreCase = true)
-    return FileNameSanitizer.sanitize(if (named) file.name else "${file.name}.$extension")
+    return FileNameSanitizer.sanitize(if (named) file.name else "${file.name}.$extension", limit = limit)
 }
 
 /**
@@ -923,20 +928,10 @@ internal val DownloadTask.cacheMediaId: String? get() = mediaId
 internal val DownloadTask.cacheIdentity: String get() = PikoFileCachePool.identity(account, gcid, cacheSize, cacheMediaId)
 
 /** 转码档存下来的名字：「名字 [720P].mp4」。[name] 是不带文件夹的文件名。 */
-internal fun transcodeFileName(name: String, quality: String): String = FileNameSanitizer.sanitize(
+internal fun transcodeFileName(name: String, quality: String, limit: FileNameLimit = FileNameLimit.UTF8): String = FileNameSanitizer.sanitize(
     "${name.substringBeforeLast('.', name)} [$quality].mp4",
     fallbackExtension = "mp4",
     forceExtension = "mp4",
+    limit = limit,
+    temporarySuffix = ".part",
 )
-
-private fun uniqueDownloadName(name: String, taken: MutableSet<String>, extension: Boolean = true): String {
-    if (taken.add(name.lowercase())) return name
-    val base = if (extension) name.substringBeforeLast('.', name) else name
-    val suffix = name.removePrefix(base)
-    var number = 2
-    while (true) {
-        val candidate = "$base ($number)$suffix"
-        if (taken.add(candidate.lowercase())) return candidate
-        number++
-    }
-}

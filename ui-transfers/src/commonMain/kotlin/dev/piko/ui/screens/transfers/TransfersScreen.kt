@@ -533,11 +533,12 @@ fun TransfersScreen(
     }
 
     confirmingDeleteKeys?.let { keys ->
+        val items = remember(state, keys) { state.itemsForKeys(keys) }
         DeleteSelectedTasksDialog(
-            items = state.itemsForKeys(keys),
+            items = items,
             onConfirm = {
                 confirmingDeleteKeys = null
-                state.removeKeys(keys)
+                state.removeItems(items)
             },
             onDismiss = { confirmingDeleteKeys = null },
         )

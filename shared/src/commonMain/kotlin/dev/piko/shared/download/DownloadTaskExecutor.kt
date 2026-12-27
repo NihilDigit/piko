@@ -48,7 +48,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -443,21 +442,13 @@ internal class DownloadTaskExecutor(
         store.dismissListing(batchId)
         val tasks = store.tasks.value.values.filter { it.batch?.id == batchId }
         val batch = tasks.firstOrNull()?.batch ?: return
-        val folder = batch.folderName
         PikoLog.i(
             DOWNLOAD_LOG_TAG,
             "Cancelling download batch: batch=$batchId, ${logFolder(batch.sourceFolderId)}, " +
-                "tasks=${tasks.size}, completed=${tasks.count { it.status == DownloadStatus.COMPLETED }}, deleteLocal=true",
+                "tasks=${tasks.size}, completed=${tasks.count { it.status == DownloadStatus.COMPLETED }}",
         )
         pauseBatchInternal(batchId, log = false)
-        val removals = tasks.mapNotNull { cancelDownloadInternal(it.taskId, log = false) }
-        scope.launch(Dispatchers.IO) {
-            removals.joinAll()
-            if (batch.isFolder) {
-                runSuspendCatching { store.storageFor(batch).pruneEmptyFolders(folder) }
-                    .logFailure(DOWNLOAD_LOG_TAG, "Failed to prune empty folders after cancelling batch=$batchId (${logFolder(batch.sourceFolderId)})")
-            }
-        }
+        tasks.forEach { cancelDownloadInternal(it.taskId, log = false) }
     }
 
     fun pauseDownloadInternal(taskId: String, log: Boolean) {
@@ -519,11 +510,14 @@ internal class DownloadTaskExecutor(
         pumpQueue()
     }
 
-    fun cancelDownloadInternal(taskId: String, log: Boolean): Job? {
-        store.clearInterruptedTask(taskId)
+    fun cancelDownloadInternal(taskId: String, log: Boolean, deleteTarget: DownloadTask? = null): Job? {
         val job: Job?
         val task: DownloadTask?
         withPikoLock(attemptLock) {
+            if (deleteTarget != null &&
+                (deleteTarget.status != DownloadStatus.COMPLETED || store.tasks.value[taskId] != deleteTarget)
+            ) return null
+            store.clearInterruptedTask(taskId)
             activeAttempts.remove(taskId)
             job = jobs.value[taskId]
             task = store.removeTask(taskId)
@@ -552,7 +546,7 @@ internal class DownloadTaskExecutor(
             if (task.sparseCache || !task.isSegment) {
                 discardCache()
             }
-            if (task.status == DownloadStatus.COMPLETED && task.destinationPath.isNotBlank()) {
+            if (task == deleteTarget && task.status == DownloadStatus.COMPLETED && task.destinationPath.isNotBlank()) {
                 runSuspendCatching {
                     store.storageFor(task).delete(task.destinationPath)
                 }.logFailure(DOWNLOAD_LOG_TAG, "Failed to delete local target for cancelled task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")

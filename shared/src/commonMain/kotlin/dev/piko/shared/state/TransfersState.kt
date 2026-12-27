@@ -683,8 +683,16 @@ class TransfersState(
     /** 删除一项，与各自操作里的删除相同：本地下载连文件一起删，云端任务只删记录。 */
     fun remove(item: TransferItem) {
         when (item) {
-            is TransferItem.Local -> removeLocal(item.task.taskId)
-            is TransferItem.LocalBatch -> removeBatch(item.batch.id)
+            is TransferItem.Local -> if (item.task.status == DownloadStatus.COMPLETED) {
+                coordinator.deleteCompleted(item.task)
+            } else {
+                coordinator.cancelDownload(item.task.taskId)
+            }
+            is TransferItem.LocalBatch -> if (item.status == DownloadStatus.COMPLETED) {
+                item.tasks.forEach(coordinator::deleteCompleted)
+            } else {
+                coordinator.cancelBatch(item.batch.id)
+            }
             is TransferItem.UploadBatch -> removeUploadBatch(item.batchId)
                 is TransferItem.Upload -> removeUpload(item.task.taskId)
             is TransferItem.Cloud -> deleteCloud(item.task.id)
@@ -705,12 +713,16 @@ class TransfersState(
         removeKeys(selectedKeys)
     }
 
-    fun itemsForKeys(keys: Set<String>): List<TransferItem> = allItems()
-        .flatMap { item -> listOf(item) + item.children }
-        .filter { it.key in keys }
+    fun itemsForKeys(keys: Set<String>): List<TransferItem> = allItems().flatMap { item ->
+        // 展开的批次与子项可能同时被选中。取消整个批次时不能把已完成的子项再单独删除。
+        if (item is TransferItem.LocalBatch && item.key in keys) listOf(item)
+        else (listOf(item) + item.children).filter { it.key in keys }
+    }
 
-    fun removeKeys(keys: Set<String>) {
-        val items = itemsForKeys(keys)
+    fun removeKeys(keys: Set<String>) = removeItems(itemsForKeys(keys))
+
+    fun removeItems(items: List<TransferItem>) {
+        val keys = items.map { it.key }.toSet()
         cloud.delete(items.filterIsInstance<TransferItem.Cloud>().map { it.task.id })
         items.filterNot { it is TransferItem.Cloud }.forEach(::remove)
         val removedKeys = keys + items.flatMap { it.children.map(TransferItem::key) }
@@ -839,12 +851,6 @@ class TransfersState(
 
     /** 继续暂停的任务，或重试失败的任务。 */
     fun resumeLocal(taskId: String) = coordinator.startDownload(taskId)
-
-    /** 取消并删除本地文件。已完成的任务删的是成品，未完成的删的是半截文件。 */
-    fun removeLocal(taskId: String) = coordinator.cancelDownload(taskId)
-
-    /** 取消整个文件夹下载，已下载的文件一并删除；还在列出的停下。 */
-    fun removeBatch(batchId: String) = coordinator.cancelBatch(batchId)
 
     fun pauseBatch(batchId: String) = coordinator.pauseBatch(batchId)
 

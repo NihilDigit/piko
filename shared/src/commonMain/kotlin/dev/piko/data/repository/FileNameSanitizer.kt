@@ -1,5 +1,16 @@
 package dev.piko.data.repository
 
+enum class FileNameLimit {
+    UTF8, UTF16;
+
+    internal fun fit(base: String, suffix: String = "", temporarySuffix: String = ""): String {
+        val reserved = suffix + temporarySuffix
+        val chars = 255 - reserved.length
+        val bytes = if (this == UTF8) 255 - reserved.encodeToByteArray().size else 255 * 4
+        return FileNameSanitizer.truncateMiddle(base, chars, bytes).trimEnd('.', ' ', '-') + suffix
+    }
+}
+
 object FileNameSanitizer {
     private val ILLEGAL_CHARS = Regex("[\\\\/:*?\"<>|\\r\\n\\t\\u0000-\\u001F\\u007F]")
     private val MULTI_SPACE = Regex("\\s+")
@@ -7,7 +18,13 @@ object FileNameSanitizer {
 
     fun isVideoFileName(name: String): Boolean = substringExtension(name) in VIDEO_EXTENSIONS
 
-    fun sanitize(rawName: String, fallbackExtension: String = "", forceExtension: String? = null): String {
+    fun sanitize(
+        rawName: String,
+        fallbackExtension: String = "",
+        forceExtension: String? = null,
+        limit: FileNameLimit = FileNameLimit.UTF8,
+        temporarySuffix: String = "",
+    ): String {
         val (rawBase, rawExt) = if (rawName.contains('.')) {
             val idx = rawName.lastIndexOf('.')
             val ext = rawName.substring(idx + 1).lowercase()
@@ -24,30 +41,17 @@ object FileNameSanitizer {
         }
         var cleanBase = clean(rawBase)
         if (cleanBase.isBlank()) cleanBase = if (isVideoFileName("file$finalExt")) "unnamed_video" else "unnamed_file"
-        val extBytes = finalExt.encodeToByteArray().size
-        val maxBaseChars = (MAX_FILE_CHARS - finalExt.length).coerceAtLeast(16)
-        val maxBaseBytes = (MAX_FILE_UTF8_BYTES - extBytes).coerceAtLeast(32)
-        cleanBase = truncateMiddle(cleanBase, maxBaseChars, maxBaseBytes).trimEnd('.', ' ', '-')
-        if (cleanBase.isBlank()) cleanBase = if (isVideoFileName("file$finalExt")) "unnamed_video" else "unnamed_file"
-        return avoidDeviceName(cleanBase + finalExt)
+        return limit.fit(avoidDeviceName(cleanBase), finalExt, temporarySuffix)
     }
 
     /**
      * 文件夹名。不按扩展名拆：sanitize 会把「Show.S01」的「.S01」当扩展名改成小写，
      * 同一部剧的几季文件夹落到本机就与网盘里的名字对不上了。
      */
-    fun sanitizeFolderName(rawName: String): String =
-        avoidDeviceName(
-            truncateMiddle(clean(rawName), MAX_FOLDER_CHARS, MAX_FOLDER_UTF8_BYTES)
-                .trimEnd('.', ' ', '-')
-                .ifBlank { "unnamed_folder" },
-        )
+    fun sanitizeFolderName(rawName: String, limit: FileNameLimit = FileNameLimit.UTF8): String =
+        limit.fit(avoidDeviceName(clean(rawName).ifBlank { "unnamed_folder" }))
 
-    /**
-     * 同时按字符数与 UTF-8 字节数截断。Linux/Android (ext4/f2fs) 与 macOS/iOS (APFS) 的单级文件名上限是
-     * 255 UTF-8 字节（约 85 个汉字），Windows 还受路径总长制约，且下载导出/转封装/重名去重还会追加
-     * `.part`、`.piko-export`、` [1080P]`、` (2)` 等后缀。超长时保留首尾、省略中段，防止长标题末尾的集数被切掉。
-     */
+    /** 保留首尾的标题和集数，截断位置避开 UTF-16 代理对。 */
     internal fun truncateMiddle(text: String, maxChars: Int, maxUtf8Bytes: Int): String {
         if (text.length <= maxChars && utf8Length(text) <= maxUtf8Bytes) return text
         val ellipsis = "…"
@@ -115,11 +119,6 @@ object FileNameSanitizer {
         ch.code <= 0x7FF -> 2
         else -> 3
     }
-
-    private const val MAX_FILE_CHARS = 120
-    private const val MAX_FILE_UTF8_BYTES = 180
-    private const val MAX_FOLDER_CHARS = 80
-    private const val MAX_FOLDER_UTF8_BYTES = 120
 
     /**
      * Windows 的保留设备名，不分大小写，带扩展名也算（NUL.tar.gz 等同 NUL），前面加下划线。

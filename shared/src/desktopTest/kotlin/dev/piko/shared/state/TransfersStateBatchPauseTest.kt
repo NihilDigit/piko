@@ -89,7 +89,16 @@ class TransfersStateBatchPauseTest {
         }
 
         override fun resumeBatch(batchId: String) = Unit
-        override fun cancelBatch(batchId: String) = Unit
+        val cancelledBatches = mutableListOf<String>()
+        val deletedFiles = mutableListOf<String>()
+
+        fun complete(id: String) {
+            _tasks.update { it + (id to it.getValue(id).copy(status = DownloadStatus.COMPLETED)) }
+        }
+
+        override fun cancelBatch(batchId: String) {
+            cancelledBatches += batchId
+        }
         override suspend fun batchFolderPath(batch: DownloadBatch): String? = null
         override fun startDownload(taskId: String) = Unit
         override fun enqueueSegment(
@@ -132,6 +141,10 @@ class TransfersStateBatchPauseTest {
         }
 
         override fun cancelDownload(taskId: String): Job? = null
+        override fun deleteCompleted(task: DownloadTask): Job? {
+            deletedFiles += task.taskId
+            return null
+        }
     }
 
     private object StubUploadSources : PikoUploadSources {
@@ -240,6 +253,24 @@ class TransfersStateBatchPauseTest {
             }
             assertFalse(state.canPauseAll)
             assertTrue(state.canResumeAll)
+
+            downloads.complete("dl-b-0")
+            val batchKey = "batch:${batch.id}"
+            val keys = setOf(batchKey, TransferItem.Local(initialDownloads.getValue("dl-b-0")).key)
+            awaitUntil("mixed batch") {
+                state.itemsForKeys(keys).filterIsInstance<TransferItem.LocalBatch>().singleOrNull()?.completedCount == 1
+            }
+            val pendingRemoval = state.itemsForKeys(keys)
+            assertEquals(1, pendingRemoval.size)
+            repeat(5) { downloads.complete("dl-b-$it") }
+            awaitUntil("batch finished while confirmation was open") {
+                (state.itemsForKeys(keys).singleOrNull() as? TransferItem.LocalBatch)?.status == DownloadStatus.COMPLETED
+            }
+            state.removeItems(pendingRemoval)
+            assertEquals(listOf(batch.id), downloads.cancelledBatches)
+            assertTrue(downloads.deletedFiles.isEmpty())
+            state.removeKeys(keys)
+            assertEquals(5, downloads.deletedFiles.size)
         } finally {
             uploadRelease.complete(Unit)
             cacheDir.deleteRecursively()

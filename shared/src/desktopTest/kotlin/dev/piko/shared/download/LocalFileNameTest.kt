@@ -1,11 +1,35 @@
 package dev.piko.shared.download
 
+import dev.piko.data.repository.FileNameLimit
+import dev.piko.data.repository.FileNameSanitizer
 import io.github.nihildigit.pikpak.FileStat
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LocalFileNameTest {
+    @Test
+    fun keepsNamesThatFitAndCountsSurrogatePairs() {
+        val original = "週替り動画見放題ぷらん限定💕✨ブルボン先頭！的撒法赶得上高浮雕高浮雕很过分的话也就幅度萨芬人哇官飞洒分为safe哇方未知の世界💖なりきり公開🥳"
+        for (limit in FileNameLimit.entries) {
+            assertEquals(original, FileNameSanitizer.sanitizeFolderName(original, limit))
+            val exact = if (limit == FileNameLimit.UTF8) "集".repeat(85) else "😀".repeat(127) + "集"
+            assertEquals(exact, FileNameSanitizer.sanitizeFolderName(exact, limit))
+            val long = FileNameSanitizer.sanitizeFolderName(exact + "集", limit)
+            assertTrue("…" in long && long.endsWith("集"))
+            assertEquals(long, long.encodeToByteArray(throwOnInvalidSequence = true).decodeToString())
+            val video = transcodeFileName("😀".repeat(180) + " 第02集.mkv", "720P", limit)
+            val path = "Show.S01/$video"
+            val duplicate = uniqueDownloadName(path, mutableSetOf(path.lowercase()), limit, temporarySuffix = ".part")
+            assertTrue(duplicate.startsWith("Show.S01/"))
+            assertTrue(duplicate.endsWith("第02集 [720P] (2).mp4"))
+            for (name in listOf(long, "$video.part", duplicate.substringAfterLast('/') + ".part")) {
+                val units = if (limit == FileNameLimit.UTF8) name.encodeToByteArray().size else name.length
+                assertTrue(units <= 255, name)
+            }
+        }
+    }
+
 
     @Test
     fun `adds the extension an offline download left out of its name`() {
@@ -35,14 +59,14 @@ class LocalFileNameTest {
         val prefix = "【超长字幕组名称测试】关于我在异世界写跨平台客户端却因为单级文件名超过二百五十五字节限制而下载失败这档事".repeat(3)
         val ep1 = localFileNameOf(FileStat(name = "$prefix [第01集][1080P].mkv", fileExtension = "mkv"))
         val ep2 = localFileNameOf(FileStat(name = "$prefix [第02集][1080P].mkv", fileExtension = "mkv"))
-        assertTrue(ep1.encodeToByteArray().size <= 180, "UTF-8 bytes=${ep1.encodeToByteArray().size}")
-        assertTrue(ep2.encodeToByteArray().size <= 180, "UTF-8 bytes=${ep2.encodeToByteArray().size}")
+        assertTrue(ep1.encodeToByteArray().size <= 255, "UTF-8 bytes=${ep1.encodeToByteArray().size}")
+        assertTrue(ep2.encodeToByteArray().size <= 255, "UTF-8 bytes=${ep2.encodeToByteArray().size}")
         assertTrue(ep1.endsWith("[第01集][1080P].mkv"), ep1)
         assertTrue(ep2.endsWith("[第02集][1080P].mkv"), ep2)
         assertTrue(ep1 != ep2)
 
-        val folder = dev.piko.data.repository.FileNameSanitizer.sanitizeFolderName("$prefix Season 01")
-        assertTrue(folder.encodeToByteArray().size <= 120, "folder UTF-8 bytes=${folder.encodeToByteArray().size}")
+        val folder = FileNameSanitizer.sanitizeFolderName("$prefix Season 01")
+        assertTrue(folder.encodeToByteArray().size <= 255, "folder UTF-8 bytes=${folder.encodeToByteArray().size}")
         assertTrue(folder.endsWith("Season 01"), folder)
     }
 }
