@@ -164,6 +164,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
                 pureBlack = prefs[PreferencesKeys.PURE_BLACK] ?: false,
                 autoDeleteTrashedItems = prefs[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] ?: false,
                 showCloudDownloadRemainingInAddLink = prefs[PreferencesKeys.SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK] ?: true,
+                showStorageUsagePieInAccountMenu = prefs[PreferencesKeys.SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU] ?: true,
                 einkMode = prefs[PreferencesKeys.EINK_MODE] ?: legacyEink,
                 spoilerBlurEnabled = prefs[PreferencesKeys.SPOILER_BLUR_ENABLED] ?: false,
                 reduceMotion = motionPref.equals("Reduced", ignoreCase = true),
@@ -244,6 +245,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val AUTO_CLEAN_NAMES_ENABLED = booleanPreferencesKey("auto_clean_names_enabled")
         val AUTO_DELETE_TRASHED_ITEMS_ENABLED = booleanPreferencesKey("auto_delete_trashed_items_enabled")
         val SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = booleanPreferencesKey("show_cloud_download_remaining_in_add_link")
+        val SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU = booleanPreferencesKey("show_storage_usage_pie_in_account_menu")
         val SETTINGS_SYNC_ENABLED = booleanPreferencesKey("settings_sync_enabled")
         val SYNC_PLAY_HISTORY_ENABLED = booleanPreferencesKey("sync_play_history_enabled")
         val NAME_PARSING_ENABLED = booleanPreferencesKey("name_parsing_enabled")
@@ -654,6 +656,16 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {
         cachedMainPreferences = context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK] = show
+        }
+    }
+
+    override val showStorageUsagePieInAccountMenuFlow: Flow<Boolean> = preference { preferences ->
+        preferences[PreferencesKeys.SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU] ?: true
+    }
+
+    override suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU] = show
         }
     }
 

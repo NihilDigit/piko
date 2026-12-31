@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material.icons.outlined.TextFields
@@ -164,7 +165,8 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchOnlineSubtitles = services.onlineSubtitles != null &&
         match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
-    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
+    val matchAccountMenu = match("账号菜单容量图", "Account menu storage usage", "account menu", "storage pie", "ストレージ使用量", "계정 메뉴 저장 공간", "帳號選單空間用量")
+    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchAccountMenu ||
         matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 }
 
@@ -207,6 +209,7 @@ internal fun BrowseSettingsSection(
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     val foldersFirst by sessionManager.foldersFirstFlow.collectAsStateWithLifecycle(initialValue = true)
     val isPerFolderSortEnabled by sessionManager.perFolderSortFlow.collectAsStateWithLifecycle(initialValue = false)
+    val showStorageUsagePie by sessionManager.showStorageUsagePieInAccountMenuFlow.collectAsStateWithLifecycle(initialValue = true)
     val isHardwareDecodingEnabled by sessionManager.hardwareDecodingFlow.collectAsStateWithLifecycle(initialValue = true)
     val isResumePlaybackEnabled by sessionManager.resumePlaybackEnabledFlow.collectAsStateWithLifecycle(
         initialValue = sessionManager.currentSnapshot.resumePlaybackEnabled,
@@ -258,9 +261,10 @@ internal fun BrowseSettingsSection(
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchOnlineSubtitles = services.onlineSubtitles != null &&
         match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
+    val matchAccountMenu = match("账号菜单容量图", "Account menu storage usage", "account menu", "storage pie", "ストレージ使用量", "계정 메뉴 저장 공간", "帳號選單空間用量")
     val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 
-    if (matchFilesGroup || matchPlayGroup) {
+    if (matchFilesGroup || matchPlayGroup || matchAccountMenu) {
         SettingsSectionBlock(
             section = SettingsSection.Browse,
             first = firstSection == SettingsSection.Browse,
@@ -452,6 +456,23 @@ internal fun BrowseSettingsSection(
                             onCheckedChange = { confirm -> scope.launch { sessionManager.setSkipFeedExitConfirm(!confirm) } },
                         )
                     }
+                }
+            }
+            if (matchAccountMenu) {
+                SettingsGroup(tr("导航", "Navigation", "ナビゲーション", "탐색", "導覽")) {
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.PieChart,
+                        title = tr("在账号菜单旁显示容量用量", "Show storage usage beside the account menu", "アカウントメニューの横に容量の使用状況を表示", "계정 메뉴 옆에 저장 공간 사용량 표시", "在帳號選單旁顯示空間用量"),
+                        supporting = tr(
+                            "在底部标签旁显示当前账号的网盘容量比例",
+                            "Show the active account's drive usage beside the bottom tabs",
+                            "下部タブの横に現在のアカウントの容量使用率を表示します",
+                            "하단 탭 옆에 현재 계정의 드라이브 사용량을 표시합니다",
+                            "在底部標籤旁顯示目前帳號的雲端硬碟容量比例",
+                        ),
+                        checked = showStorageUsagePie,
+                        onCheckedChange = { scope.launch { sessionManager.setShowStorageUsagePieInAccountMenu(it) } },
+                    )
                 }
             }
         }

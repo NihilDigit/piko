@@ -120,6 +120,7 @@ data class PikoPreferencesSnapshot(
     val pureBlack: Boolean = false,
     val autoDeleteTrashedItems: Boolean = false,
     val showCloudDownloadRemainingInAddLink: Boolean = true,
+    val showStorageUsagePieInAccountMenu: Boolean = true,
     val einkMode: Boolean = false,
     val spoilerBlurEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -213,6 +214,10 @@ interface PikoUserPreferences {
     /** Show the active account's remaining cloud downloads above the add-link field. Device-local, on by default. */
     val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> get() = flowOf(true)
     suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {}
+
+    /** Show the active account's storage usage indicator beside the account menu. Device-local, on by default. */
+    val showStorageUsagePieInAccountMenuFlow: Flow<Boolean> get() = flowOf(true)
+    suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {}
 
     /** 把部分设置同步到网盘根目录的 .piko 文件夹，换设备登录时带过去，默认开。见 PikoSettingsSync。 */
     val settingsSyncFlow: Flow<Boolean>

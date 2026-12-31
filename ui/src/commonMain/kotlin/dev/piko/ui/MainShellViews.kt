@@ -2,9 +2,11 @@ package dev.piko.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
@@ -38,12 +41,14 @@ import androidx.compose.material.icons.filled.SwapVerticalCircle
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.PushPin
@@ -52,6 +57,9 @@ import androidx.compose.material.icons.outlined.SwapVerticalCircle
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +68,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
 import androidx.compose.material3.ShortNavigationBarDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
@@ -85,6 +94,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -93,8 +104,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.auth.SnailMode
 import dev.piko.shared.data.DriveLibrary
+import dev.piko.shared.data.PikoClientManager
 import dev.piko.shared.data.PikoFileSortOrder
 import dev.piko.shared.data.PikoPathBreadcrumb
+import dev.piko.shared.data.SavedAccount
 import dev.piko.shared.data.isDriveFolderId
 import dev.piko.shared.data.isPikoInternalFolder
 import dev.piko.shared.i18n.tr
@@ -135,6 +148,7 @@ import dev.piko.ui.screens.drive.icon
 import dev.piko.ui.screens.drive.selectedIcon
 import dev.piko.ui.screens.files.FilesScreen
 import dev.piko.ui.screens.settings.ProfileScreen
+import dev.piko.ui.screens.settings.Avatar
 import dev.piko.ui.screens.transfers.TransfersScreen
 import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.ThemeMode
@@ -231,9 +245,12 @@ internal fun MainHomeContent(
     onLogout: () -> Unit,
     onOpenProfilePane: (Screen) -> Unit,
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
+    onSwitchAccount: (String) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
     val appearance = LocalAppearance.current
+    val accountMenu = rememberAccountMenuUiState()
+    var accountMenuExpanded by remember { mutableStateOf(false) }
     val pureBlackNavigation = appearance.pureBlack && appearance.isDark()
     val renderer = LocalNativeHomeNavigation.current
     val useNative = if (renderer == null || sidebarMode || heightCompact || appearance.isEInk || pureBlackNavigation) {
@@ -354,6 +371,13 @@ internal fun MainHomeContent(
                     },
                 ),
                 navigationItems = {
+                    AccountNavigationItem(
+                        state = accountMenu,
+                        expanded = accountMenuExpanded,
+                        navigationSuiteType = navigationSuiteType,
+                        onExpandedChange = { accountMenuExpanded = it },
+                        onSwitchAccount = onSwitchAccount,
+                    )
                     MainTab.entries.forEach { tab ->
                         val selected = currentTab == tab
                         val badgeText = transferBadge(activeTransferCount, selected || tab != MainTab.TRANSFERS)
@@ -379,14 +403,24 @@ internal fun MainHomeContent(
         }
 
         if (showBar && renderer != null) {
-            renderer.Bar(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(barHeight),
-                selected = currentTab,
-                badge = transferBadge(activeTransferCount, currentTab == MainTab.TRANSFERS),
-                onClick = onTabClick,
-            )
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(barHeight)) {
+                renderer.Bar(
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(barHeight)
+                        .padding(start = 72.dp),
+                    selected = currentTab,
+                    badge = transferBadge(activeTransferCount, currentTab == MainTab.TRANSFERS),
+                    onClick = onTabClick,
+                )
+                NativeAccountMenuButton(
+                    state = accountMenu,
+                    expanded = accountMenuExpanded,
+                    onExpandedChange = { accountMenuExpanded = it },
+                    onSwitchAccount = onSwitchAccount,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+                )
+            }
         }
 
         BackHandler(enabled = feedFullScreen, onBack = onRequestCloseFeed)
@@ -409,6 +443,157 @@ internal fun MainHomeContent(
                 onPopOut = onPopOutFeed,
             )
         }
+    }
+}
+
+private class AccountMenuUiState(
+    val clientManager: PikoClientManager,
+    val accounts: List<SavedAccount>,
+    val currentAccount: String?,
+    val currentSaved: SavedAccount?,
+    val expiredAccounts: Set<String>,
+    val showUsage: Boolean,
+    val usageFraction: Float?,
+)
+
+@Composable
+private fun rememberAccountMenuUiState(): AccountMenuUiState {
+    val services = LocalPikoServices.current
+    val clientManager = services.clientManager
+    val savedAccounts by clientManager.accounts.collectAsStateWithLifecycle()
+    val client by clientManager.currentClient.collectAsStateWithLifecycle()
+    val expired by clientManager.expiredAccounts.collectAsStateWithLifecycle()
+    val showUsage by services.preferences.showStorageUsagePieInAccountMenuFlow.collectAsStateWithLifecycle(initialValue = true)
+    val liveQuota by services.driveRepository.quotaFlow.collectAsStateWithLifecycle()
+    val currentAccount = client?.account
+    val saved = currentAccount?.let(savedAccounts::find)
+    val quota = liveQuota?.quota?.takeIf { it.limitBytes > 0 }
+        ?: saved?.quota?.quota?.takeIf { it.limitBytes > 0 }
+    val usageFraction = quota?.let { (it.usageBytes.toFloat() / it.limitBytes.toFloat()).coerceIn(0f, 1f) }
+        ?: saved?.takeIf { it.limitBytes > 0 }?.let { (it.usageBytes.toFloat() / it.limitBytes.toFloat()).coerceIn(0f, 1f) }
+    return AccountMenuUiState(
+        clientManager = clientManager,
+        accounts = savedAccounts.accounts,
+        currentAccount = currentAccount,
+        currentSaved = saved,
+        expiredAccounts = expired,
+        showUsage = showUsage,
+        usageFraction = usageFraction,
+    )
+}
+
+@Composable
+private fun AccountNavigationItem(
+    state: AccountMenuUiState,
+    expanded: Boolean,
+    navigationSuiteType: NavigationSuiteType,
+    onExpandedChange: (Boolean) -> Unit,
+    onSwitchAccount: (String) -> Unit,
+) {
+    Box {
+        NavigationSuiteItem(
+            selected = false,
+            onClick = { onExpandedChange(!expanded) },
+            navigationSuiteType = navigationSuiteType,
+            icon = { AccountMenuIcon(state) },
+            label = { Text(tr("账号", "Account", "アカウント", "계정", "帳號")) },
+        )
+        AccountMenuDropdown(state, expanded, onExpandedChange, onSwitchAccount)
+    }
+}
+
+@Composable
+private fun NativeAccountMenuButton(
+    state: AccountMenuUiState,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.clickable { onExpandedChange(!expanded) },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (state.showUsage) StorageUsagePie(state.usageFraction)
+                Avatar(state.currentSaved?.displayName, state.currentSaved?.avatarUrl, size = 24.dp)
+            }
+        }
+        AccountMenuDropdown(state, expanded, onExpandedChange, onSwitchAccount)
+    }
+}
+
+@Composable
+private fun AccountMenuIcon(state: AccountMenuUiState) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.showUsage) StorageUsagePie(state.usageFraction)
+        Avatar(state.currentSaved?.displayName, state.currentSaved?.avatarUrl, size = 25.dp)
+    }
+}
+
+@Composable
+private fun StorageUsagePie(fraction: Float?) {
+    val colors = MaterialTheme.colorScheme
+    val label = fraction?.let { value ->
+        val percent = (value * 100).toInt()
+        tr("容量使用率 $percent%", "Storage used $percent%", "容量使用率 $percent%", "저장 공간 사용률 $percent%", "容量使用率 $percent%")
+    } ?: tr("容量使用率を読み込み中", "Storage usage loading", "容量使用率を読み込み中", "저장 공간 사용량 불러오는 중", "容量使用率載入中")
+    Canvas(Modifier.size(20.dp).semantics { contentDescription = label }) {
+        val radius = size.minDimension / 2f
+        val track = colors.onSurfaceVariant.copy(alpha = 0.2f)
+        drawCircle(track, radius)
+        fraction?.let { value ->
+            if (value > 0f) drawArc(
+                color = if (value >= 0.95f) colors.error else colors.primary,
+                startAngle = -90f,
+                sweepAngle = value * 360f,
+                useCenter = true,
+            )
+        }
+        drawCircle(colors.surface, radius * 0.42f)
+    }
+}
+
+@Composable
+private fun AccountMenuDropdown(
+    state: AccountMenuUiState,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSwitchAccount: (String) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+        state.accounts.forEach { saved ->
+            DropdownMenuItem(
+                text = { Text(saved.displayName, maxLines = 1) },
+                leadingIcon = { Avatar(saved.displayName, saved.avatarUrl, size = 24.dp) },
+                trailingIcon = if (saved.account == state.currentAccount) {
+                    { Icon(Icons.Outlined.Check, contentDescription = tr("当前账号", "Current account", "現在のアカウント", "현재 계정", "目前帳號")) }
+                } else null,
+                onClick = {
+                    onExpandedChange(false)
+                    when {
+                        saved.account == state.currentAccount -> Unit
+                        saved.account in state.expiredAccounts -> state.clientManager.beginAddingAccount(saved.account)
+                        else -> onSwitchAccount(saved.account)
+                    }
+                },
+            )
+        }
+        if (state.accounts.isNotEmpty()) HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text(tr("添加账号", "Add account", "アカウントを追加", "계정 추가", "新增帳號")) },
+            leadingIcon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null) },
+            onClick = {
+                onExpandedChange(false)
+                state.clientManager.beginAddingAccount()
+            },
+        )
     }
 }
 
