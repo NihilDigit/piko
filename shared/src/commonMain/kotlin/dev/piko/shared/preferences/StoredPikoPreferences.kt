@@ -237,6 +237,7 @@ class StoredPikoPreferences(
     private val bundleSubtitles = MutableStateFlow(settings.get(KEY_BUNDLE_SUBTITLES, "true").toBoolean())
     private val autoCleanNames = MutableStateFlow(settings.get(KEY_AUTO_CLEAN_NAMES, "false").toBoolean())
     private val autoDeleteTrashedItems = MutableStateFlow(settings.get(KEY_AUTO_DELETE_TRASHED_ITEMS) == "true")
+    private val showCloudDownloadRemainingInAddLink = MutableStateFlow(settings.get(KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK, "true").toBoolean())
     private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean())
     private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean())
     private val themeMode = MutableStateFlow(settings.get(KEY_THEME_MODE).ifEmpty { null })
@@ -441,6 +442,12 @@ class StoredPikoPreferences(
         autoDeleteTrashedItems.value = enabled
     }
 
+    override val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> = showCloudDownloadRemainingInAddLink.asStateFlow()
+    override suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {
+        settings.set(KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK, show.toString())
+        showCloudDownloadRemainingInAddLink.value = show
+    }
+
     override val settingsSyncFlow: Flow<Boolean> = settingsSync.asStateFlow()
     override suspend fun setSettingsSyncEnabled(enabled: Boolean) {
         settings.set(KEY_SETTINGS_SYNC, enabled.toString())
@@ -485,6 +492,7 @@ class StoredPikoPreferences(
             themeSeed = themeSeed.value,
             pureBlack = pureBlack.value,
             autoDeleteTrashedItems = autoDeleteTrashedItems.value,
+            showCloudDownloadRemainingInAddLink = showCloudDownloadRemainingInAddLink.value,
             einkMode = einkMode.value,
             spoilerBlurEnabled = spoiler.value,
             reduceMotion = reduceMotion.value,
@@ -931,6 +939,7 @@ class StoredPikoPreferences(
         const val KEY_BUNDLE_SUBTITLES = "ui.bundleSubtitles"
         const val KEY_AUTO_CLEAN_NAMES = "drive.autoCleanNames"
         const val KEY_AUTO_DELETE_TRASHED_ITEMS = "drive.autoDeleteTrashedItems"
+        const val KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = "drive.showCloudDownloadRemainingInAddLink"
         const val KEY_SETTINGS_SYNC = "sync.settings"
         const val KEY_SYNC_PLAY_HISTORY = "player.syncPlayHistory"
         const val KEY_NAME_PARSING = "ui.nameParsing"

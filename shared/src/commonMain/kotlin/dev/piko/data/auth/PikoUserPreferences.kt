@@ -119,6 +119,7 @@ data class PikoPreferencesSnapshot(
     val themeSeed: String? = null,
     val pureBlack: Boolean = false,
     val autoDeleteTrashedItems: Boolean = false,
+    val showCloudDownloadRemainingInAddLink: Boolean = true,
     val einkMode: Boolean = false,
     val spoilerBlurEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -208,6 +209,10 @@ interface PikoUserPreferences {
     /** Permanently delete cloud items when sending them to trash. Device-local and off by default. */
     val autoDeleteTrashedItemsFlow: Flow<Boolean> get() = flowOf(false)
     suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {}
+
+    /** Show the active account's remaining cloud downloads above the add-link field. Device-local, on by default. */
+    val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> get() = flowOf(true)
+    suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {}
 
     /** 把部分设置同步到网盘根目录的 .piko 文件夹，换设备登录时带过去，默认开。见 PikoSettingsSync。 */
     val settingsSyncFlow: Flow<Boolean>

@@ -6,6 +6,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
@@ -60,6 +61,18 @@ private fun matchesAutoDeleteTrashedItemsQuery(searchQuery: String): Boolean = m
     "휴지통",
     "自動永久刪除移至資源回收筒的項目",
     "資源回收筒",
+)
+
+private fun matchesCloudDownloadRemainingQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "显示云端下载剩余次数",
+    "链接剩余次数",
+    "Show remaining cloud downloads",
+    "cloud download quota",
+    "remaining downloads",
+    "クラウドダウンロード残り回数を表示",
+    "클라우드 다운로드 남은 횟수 표시",
+    "顯示雲端下載剩餘次數",
 )
 
 internal fun replacePlayerWindowSupporting(): String = tr(
@@ -170,9 +183,10 @@ internal fun hasSavingSectionMatches(searchQuery: String): Boolean {
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
     val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
+    val matchCloudDownloadRemaining = matchesCloudDownloadRemainingQuery(searchQuery)
     val matchMetaTube = services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
     val matchMetadataSources = matchesMetadataSourceQuery(searchQuery)
-    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchMetaTube || matchMetadataSources
+    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchCloudDownloadRemaining || matchMetaTube || matchMetadataSources
 }
 
 @Composable
@@ -464,6 +478,7 @@ internal fun SavingSettingsSection(
     val isBundleSubtitlesEnabled by sessionManager.bundleSubtitlesFlow.collectAsStateWithLifecycle(initialValue = true)
     val isAutoCleanNamesEnabled by sessionManager.autoCleanNamesFlow.collectAsStateWithLifecycle(initialValue = false)
     val isAutoDeleteTrashedItemsEnabled by sessionManager.autoDeleteTrashedItemsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val showCloudDownloadRemaining by sessionManager.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
 
     val metaTube = services.metaTube
     val metaTubeUrl by sessionManager.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
@@ -530,7 +545,8 @@ internal fun SavingSettingsSection(
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
     val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
-    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash
+    val matchCloudDownloadRemaining = matchesCloudDownloadRemainingQuery(searchQuery)
+    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchCloudDownloadRemaining
     val matchMetadataGroup = (metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")) ||
         matchesMetadataSourceQuery(searchQuery)
 
@@ -623,6 +639,21 @@ internal fun SavingSettingsSection(
                             ),
                             checked = isAutoDeleteTrashedItemsEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setAutoDeleteTrashedItems(it) } },
+                        )
+                    }
+                    if (matchCloudDownloadRemaining) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.CloudDownload,
+                            title = tr("显示云端下载剩余次数", "Show remaining cloud downloads", "クラウドダウンロードの残り回数を表示", "클라우드 다운로드 남은 횟수 표시", "顯示雲端下載剩餘次數"),
+                            supporting = tr(
+                                "在添加链接的输入框上方显示当前账号今日剩余次数",
+                                "Show today's remaining count above the link field for the active account",
+                                "アカウントの本日の残り回数をリンク入力欄の上に表示します",
+                                "현재 계정의 오늘 남은 횟수를 링크 입력란 위에 표시합니다",
+                                "在新增連結的輸入欄上方顯示目前帳號今日剩餘次數",
+                            ),
+                            checked = showCloudDownloadRemaining,
+                            onCheckedChange = { scope.launch { sessionManager.setShowCloudDownloadRemainingInAddLink(it) } },
                         )
                     }
                 }
