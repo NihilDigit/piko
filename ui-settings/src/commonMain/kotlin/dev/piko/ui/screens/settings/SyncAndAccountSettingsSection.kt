@@ -643,7 +643,7 @@ private fun SettingsBackupRow(
                             runCatching { backup.apply(preferences) }
                                 .onSuccess { count ->
                                     snackbarHostState.showBrief(
-                                        tr("已导入 $count 项设置", "Imported $count settings", "${count} 項目の設定をインポートしました", "설정 $count개를 가져왔습니다", "已匯入 $count 項設定"),
+                                        tr("已导入 $count 项设置", "Imported $count settings", "${count} 項目の設定をインポートしました", "설정 ${count}개를 가져왔습니다", "已匯入 $count 項設定"),
                                     )
                                 }
                                 .onFailure {

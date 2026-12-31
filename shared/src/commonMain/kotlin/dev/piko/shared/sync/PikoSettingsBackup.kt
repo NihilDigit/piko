@@ -40,7 +40,7 @@ object PikoSettingsBackup {
                 },
                 valid = { it in setOf("SYSTEM", "LIGHT", "DARK") },
             ),
-            string("appLanguage", { it.appLanguageFlow.map(AppLanguage::tag) }, { raw -> setAppLanguage(AppLanguage.fromStorage(raw)) }),
+            string("appLanguage", { it.appLanguageFlow.map { language -> language.tag } }, { raw -> setAppLanguage(AppLanguage.fromStorage(raw)) }),
             bool("einkMode", { it.einkModeFlow }, { setEinkMode(it) }),
             bool("spoilerBlur", { it.spoilerBlurFlow }, { setSpoilerBlurEnabled(it) }),
             bool("settingsSync", { it.settingsSyncFlow }, { setSettingsSyncEnabled(it) }),
