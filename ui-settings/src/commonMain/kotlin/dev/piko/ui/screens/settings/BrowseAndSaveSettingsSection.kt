@@ -77,6 +77,24 @@ private fun matchesMoveToTrashBesideStarQuery(searchQuery: String): Boolean = ma
     "星標旁顯示移至資源回收筒",
 )
 
+private fun matchesFileActionMenuQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "文件和文件夹菜单",
+    "菜单项目顺序",
+    "隐藏菜单项目",
+    "File and folder menus",
+    "file actions",
+    "reorder actions",
+    "hide actions",
+    "action menu",
+    "ファイルとフォルダーのメニュー",
+    "操作メニュー",
+    "파일 및 폴더 메뉴",
+    "작업 메뉴",
+    "檔案與資料夾選單",
+    "選單排序",
+)
+
 private fun matchesCloudDownloadRemainingQuery(searchQuery: String): Boolean = matchesSettingsQuery(
     searchQuery,
     "显示云端下载剩余次数",
@@ -169,6 +187,7 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
     val matchFoldersFirst = match("文件夹置顶", "Folders on top", "sort", "フォルダーを上部に固定", "폴더 상단 고정", "資料夾置頂")
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
+    val matchFileActionMenu = matchesFileActionMenuQuery(searchQuery)
     val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
@@ -179,7 +198,7 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchOnlineSubtitles = services.onlineSubtitles != null &&
         match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
     val matchAccountMenu = match("账号菜单容量图", "Account menu storage usage", "account menu", "storage pie", "ストレージ使用量", "계정 메뉴 저장 공간", "帳號選單空間用量")
-    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchAccountMenu ||
+    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchFileActionMenu || matchAccountMenu ||
         matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 }
 
@@ -222,6 +241,7 @@ internal fun BrowseSettingsSection(
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     val foldersFirst by sessionManager.foldersFirstFlow.collectAsStateWithLifecycle(initialValue = true)
     val isPerFolderSortEnabled by sessionManager.perFolderSortFlow.collectAsStateWithLifecycle(initialValue = false)
+    val fileActionMenuCustomization by sessionManager.driveActionMenuCustomizationFlow.collectAsStateWithLifecycle(initialValue = "")
     val showStorageUsagePie by sessionManager.showStorageUsagePieInAccountMenuFlow.collectAsStateWithLifecycle(initialValue = true)
     val isHardwareDecodingEnabled by sessionManager.hardwareDecodingFlow.collectAsStateWithLifecycle(initialValue = true)
     val isResumePlaybackEnabled by sessionManager.resumePlaybackEnabledFlow.collectAsStateWithLifecycle(
@@ -236,6 +256,7 @@ internal fun BrowseSettingsSection(
         initialValue = sessionManager.currentSnapshot.playbackMaxHeight,
     )
     var showOnlineSubtitleSettings by remember { mutableStateOf(false) }
+    var showFileActionMenuSettings by remember { mutableStateOf(false) }
     val onlineSubtitlePrefs by sessionManager.onlineSubtitlePrefsFlow.collectAsStateWithLifecycle(
         initialValue = sessionManager.currentSnapshot.onlineSubtitlePrefs,
     )
@@ -255,6 +276,13 @@ internal fun BrowseSettingsSection(
             onDismiss = { showOnlineSubtitleSettings = false },
         )
     }
+    if (showFileActionMenuSettings) {
+        FileActionMenuSettingsDialog(
+            value = fileActionMenuCustomization,
+            onSave = { value -> scope.launch { sessionManager.setDriveActionMenuCustomization(value) } },
+            onDismiss = { showFileActionMenuSettings = false },
+        )
+    }
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
@@ -263,7 +291,8 @@ internal fun BrowseSettingsSection(
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
     val matchFoldersFirst = match("文件夹置顶", "Folders on top", "sort", "フォルダーを上部に固定", "폴더 상단 고정", "資料夾置頂")
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
-    val matchFilesGroup = matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort
+    val matchFileActionMenu = matchesFileActionMenuQuery(searchQuery)
+    val matchFilesGroup = matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchFileActionMenu
 
     val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
@@ -361,6 +390,21 @@ internal fun BrowseSettingsSection(
                             ),
                             checked = isPerFolderSortEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setPerFolderSort(it) } },
+                        )
+                    }
+                    if (matchFileActionMenu) {
+                        SettingsNavigationRow(
+                            icon = Icons.AutoMirrored.Outlined.Sort,
+                            title = tr("文件和文件夹菜单", "File and folder menus", "ファイルとフォルダーのメニュー", "파일 및 폴더 메뉴", "檔案與資料夾選單"),
+                            supporting = tr(
+                                "调整操作顺序或隐藏不需要的项目",
+                                "Reorder actions or hide the ones you do not use",
+                                "操作の順番を変えたり、使わない項目を非表示にしたりできます",
+                                "작업 순서를 바꾸거나 사용하지 않는 항목을 숨길 수 있습니다",
+                                "調整操作順序或隱藏不需要的項目",
+                            ),
+                            onClick = { showFileActionMenuSettings = true },
+                            trailingIcon = null,
                         )
                     }
                 }

@@ -240,6 +240,7 @@ class StoredPikoPreferences(
     private val showMoveToTrashBesideStar = MutableStateFlow(settings.get(KEY_SHOW_MOVE_TO_TRASH_BESIDE_STAR) == "true")
     private val showCloudDownloadRemainingInAddLink = MutableStateFlow(settings.get(KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK, "true").toBoolean())
     private val showStorageUsagePieInAccountMenu = MutableStateFlow(settings.get(KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU, "true").toBoolean())
+    private val driveActionMenuCustomization = MutableStateFlow(settings.get(KEY_DRIVE_ACTION_MENU_CUSTOMIZATION))
     private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean())
     private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean())
     private val themeMode = MutableStateFlow(settings.get(KEY_THEME_MODE).ifEmpty { null })
@@ -460,6 +461,12 @@ class StoredPikoPreferences(
     override suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {
         settings.set(KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU, show.toString())
         showStorageUsagePieInAccountMenu.value = show
+    }
+
+    override val driveActionMenuCustomizationFlow: Flow<String> = driveActionMenuCustomization.asStateFlow()
+    override suspend fun setDriveActionMenuCustomization(value: String) {
+        settings.set(KEY_DRIVE_ACTION_MENU_CUSTOMIZATION, value)
+        driveActionMenuCustomization.value = value
     }
 
     override val settingsSyncFlow: Flow<Boolean> = settingsSync.asStateFlow()
@@ -958,6 +965,7 @@ class StoredPikoPreferences(
         const val KEY_SHOW_MOVE_TO_TRASH_BESIDE_STAR = "drive.showMoveToTrashBesideStar"
         const val KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = "drive.showCloudDownloadRemainingInAddLink"
         const val KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU = "ui.showStorageUsagePieInAccountMenu"
+        const val KEY_DRIVE_ACTION_MENU_CUSTOMIZATION = "drive.actionMenuCustomization"
         const val KEY_SETTINGS_SYNC = "sync.settings"
         const val KEY_SYNC_PLAY_HISTORY = "player.syncPlayHistory"
         const val KEY_NAME_PARSING = "ui.nameParsing"

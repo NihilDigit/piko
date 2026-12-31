@@ -224,6 +224,10 @@ interface PikoUserPreferences {
     val showStorageUsagePieInAccountMenuFlow: Flow<Boolean> get() = flowOf(true)
     suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {}
 
+    /** Serialized device-local order and hidden actions for file and folder menus. */
+    val driveActionMenuCustomizationFlow: Flow<String> get() = flowOf("")
+    suspend fun setDriveActionMenuCustomization(value: String) {}
+
     /** 把部分设置同步到网盘根目录的 .piko 文件夹，换设备登录时带过去，默认开。见 PikoSettingsSync。 */
     val settingsSyncFlow: Flow<Boolean>
     suspend fun setSettingsSyncEnabled(enabled: Boolean)

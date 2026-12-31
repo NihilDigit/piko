@@ -248,6 +248,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val SHOW_MOVE_TO_TRASH_BESIDE_STAR = booleanPreferencesKey("show_move_to_trash_beside_star")
         val SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = booleanPreferencesKey("show_cloud_download_remaining_in_add_link")
         val SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU = booleanPreferencesKey("show_storage_usage_pie_in_account_menu")
+        val DRIVE_ACTION_MENU_CUSTOMIZATION = stringPreferencesKey("drive_action_menu_customization")
         val SETTINGS_SYNC_ENABLED = booleanPreferencesKey("settings_sync_enabled")
         val SYNC_PLAY_HISTORY_ENABLED = booleanPreferencesKey("sync_play_history_enabled")
         val NAME_PARSING_ENABLED = booleanPreferencesKey("name_parsing_enabled")
@@ -678,6 +679,17 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {
         cachedMainPreferences = context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU] = show
+        }
+    }
+
+    override val driveActionMenuCustomizationFlow: Flow<String> = preference { preferences ->
+        preferences[PreferencesKeys.DRIVE_ACTION_MENU_CUSTOMIZATION].orEmpty()
+    }
+
+    override suspend fun setDriveActionMenuCustomization(value: String) {
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            if (value.isEmpty()) preferences.remove(PreferencesKeys.DRIVE_ACTION_MENU_CUSTOMIZATION)
+            else preferences[PreferencesKeys.DRIVE_ACTION_MENU_CUSTOMIZATION] = value
         }
     }
 

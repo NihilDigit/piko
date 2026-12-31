@@ -216,10 +216,13 @@ private fun placeAlong(pointer: Int, size: Int, window: Int): Int = when {
 @Composable
 private fun ActionMenu(actions: List<SheetAction>, positionProvider: DropdownMenuPopupPositionProvider, onDismiss: () -> Unit) {
     val showMoveToTrashBesideStar by LocalPikoServices.current.preferences.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
+    val customizationValue by LocalPikoServices.current.preferences.driveActionMenuCustomizationFlow.collectAsStateWithLifecycle(initialValue = "")
+    val customization = remember(customizationValue) { ActionMenuCustomization.decode(customizationValue) }
     val layout = layoutActions(
         actions,
         quickLimit = MenuQuickLimit,
         promoteDestructiveToQuick = showMoveToTrashBesideStar,
+        customization = customization,
     )
     val firstItem = remember { FocusRequester() }
     DropdownMenuPopup(

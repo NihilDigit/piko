@@ -86,6 +86,8 @@ fun ItemDetailsContent(
     onAction: (() -> Unit) -> Unit = { it() },
 ) {
     val showMoveToTrashBesideStar by LocalPikoServices.current.preferences.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
+    val customizationValue by LocalPikoServices.current.preferences.driveActionMenuCustomizationFlow.collectAsStateWithLifecycle(initialValue = "")
+    val customization = androidx.compose.runtime.remember(customizationValue) { ActionMenuCustomization.decode(customizationValue) }
     // 矮屏上放不下全部操作，整块可滚动
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         Row(
@@ -115,7 +117,11 @@ fun ItemDetailsContent(
             }
         }
         DetailActions(
-            layoutActions(actions, promoteDestructiveToQuick = showMoveToTrashBesideStar),
+            layoutActions(
+                actions,
+                promoteDestructiveToQuick = showMoveToTrashBesideStar,
+                customization = customization,
+            ),
             onAction = onAction,
         )
     }
