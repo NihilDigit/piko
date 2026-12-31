@@ -1077,8 +1077,13 @@ class AndroidPikoPlatform(
             val scope = rememberCoroutineScope()
             val latestOnPicked by rememberUpdatedState(onPicked)
             val latestOnFailure by rememberUpdatedState(onFailure)
-            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
+                if (!uri.scheme.equals("content", ignoreCase = true) || uri.authority.isNullOrBlank()) {
+                    PikoLog.w(TAG, "Torrent picker returned a URI outside the content:// scheme")
+                    latestOnFailure()
+                    return@rememberLauncherForActivityResult
+                }
                 scope.launch {
                     val magnet = try {
                         val bytes = withContext(Dispatchers.IO) {
@@ -1095,7 +1100,7 @@ class AndroidPikoPlatform(
                     if (magnet == null) latestOnFailure() else latestOnPicked(magnet)
                 }
             }
-            return { launcher.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }
+            return { launcher.launch("*/*") }
         }
     }
 
