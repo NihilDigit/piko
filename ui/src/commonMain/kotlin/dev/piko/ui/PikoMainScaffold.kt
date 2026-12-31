@@ -831,7 +831,7 @@ fun PikoMainScaffold(
                                             onLogout = onLogout,
                                             onOpenProfilePane = nav::openProfilePane,
                                             onOpenLibraryFromProfile = nav::pushLibrary,
-                                            onSwitchAccount = { target -> coroutineScope.launch { services.clientManager.switchTo(target) } },
+                                            onSwitchAccount = services::openDriveAccount,
                                         )
                                     }
                                     entry<Screen.Library> { screen ->

@@ -43,6 +43,7 @@ import dev.piko.data.repository.isPlayableVideo
 import dev.piko.data.repository.isPreviewableImage
 import dev.piko.data.repository.isReadableTextDocument
 import dev.piko.shared.data.ArchiveEntryId
+import dev.piko.shared.data.AccountDriveLocation
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.data.isDriveFolderId
@@ -67,6 +68,7 @@ import dev.piko.ui.components.PanelAnchor
 import dev.piko.ui.components.PointerSource
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.previewImageCoverUrl
+import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.ShortcutModifier
 import dev.piko.ui.workbench.TaskSlot
@@ -91,6 +93,7 @@ internal fun rememberDriveItemCallbacks(
     onShowProperties: (List<FileStat>, PanelAnchor) -> Unit,
 ): Pair<DriveItemCallbacks, (FileStat, List<FileStat>, Boolean) -> List<SheetAction>> {
     val platform = LocalPikoPlatform.current
+    val services = LocalPikoServices.current
     val scope = rememberCoroutineScope()
     val latestIntents by rememberUpdatedState(actionIntents)
     val latestEvents by rememberUpdatedState(events)
@@ -140,7 +143,17 @@ internal fun rememberDriveItemCallbacks(
     val callbacks = remember(state) {
         DriveItemCallbacks(
             onOpen = { file ->
+                val accountTarget = AccountDriveLocation.accountOf(file.id)
                 when {
+                    accountTarget != null -> {
+                        state.exitSelection()
+                        if (file.id == AccountDriveLocation.accountFolderId(accountTarget)) {
+                            services.openDriveAccountFolder(accountTarget)
+                        } else {
+                            services.openDriveAccount(accountTarget)
+                        }
+                        if (!latestSnapshot.isWorkspaceBrowser) latestEvents.onLibraryLeft?.invoke()
+                    }
                     state.libraryView == DriveLibrary.TRASH -> latestEvents.onOpenSingleItemSheet(file)
                     file.isFolder -> state.openFolder(file.id, file.name)
                     file.isUploading -> scope.launch {
@@ -153,29 +166,40 @@ internal fun rememberDriveItemCallbacks(
                 }
             },
             onRename = { file ->
-                if (!file.isLocal && !file.isUploading && !file.isImportPreview && state.libraryView != DriveLibrary.TRASH) {
+                if (AccountDriveLocation.accountOf(file.id) == null && !file.isLocal && !file.isUploading && !file.isImportPreview && state.libraryView != DriveLibrary.TRASH) {
                     latestEvents.onRequestRename(file)
                 }
             },
-            onMore = { latestEvents.onOpenSingleItemSheet(it) },
-            onProperties = { latestShowProperties(targetsOf(it), propertiesAnchors.beside(it.id)) },
+            onMore = { file ->
+                if (AccountDriveLocation.accountOf(file.id) == null) latestEvents.onOpenSingleItemSheet(file)
+            },
+            onProperties = { file ->
+                if (AccountDriveLocation.accountOf(file.id) == null) {
+                    latestShowProperties(targetsOf(file), propertiesAnchors.beside(file.id))
+                }
+            },
             onPlaced = { file, coordinates -> propertiesAnchors.placed(file.id, coordinates) },
-            onStartSelection = { state.enterSelection(it.id) },
+            onStartSelection = { file -> if (AccountDriveLocation.accountOf(file.id) == null) state.enterSelection(file.id) },
             onLongClick = { file ->
-                if (state.libraryView == DriveLibrary.DUPLICATES && file.isFolder) latestEvents.onOpenSingleItemSheet(file)
+                if (AccountDriveLocation.accountOf(file.id) != null) Unit
+                else if (state.libraryView == DriveLibrary.DUPLICATES && file.isFolder) latestEvents.onOpenSingleItemSheet(file)
                 else if (state.isSelectionMode) state.setSelected(file.id, file.id !in state.selectedIdSet)
                 else state.enterSelection(file.id)
             },
-            onSelect = { file, selected -> state.setSelected(file.id, selected) },
+            onSelect = { file, selected ->
+                if (AccountDriveLocation.accountOf(file.id) == null) state.setSelected(file.id, selected)
+            },
             onToggleSelect = { id ->
-                if (latestIntents.galleryActive) {
+                if (AccountDriveLocation.accountOf(id) != null) Unit
+                else if (latestIntents.galleryActive) {
                     val select = id !in state.selectedIdSet
                     state.setSelected(id, select)
                     if (!select && state.selectedFileIds.isEmpty()) state.exitSelection()
                 } else state.toggleSelected(id)
             },
             onExtendSelect = { id ->
-                if (latestIntents.galleryActive) {
+                if (AccountDriveLocation.accountOf(id) != null) Unit
+                else if (latestIntents.galleryActive) {
                     val files = latestIntents.displayedFiles
                     val to = files.indexOfFirst { it.id == id }
                     val anchorId = state.selectedFileIds.lastOrNull() ?: latestCommandFile()?.id
@@ -194,15 +218,15 @@ internal fun rememberDriveItemCallbacks(
                 state.selectBoxed(base, boxed)
             },
             onMiddleClick = { file ->
-                if (file.isFolder && !file.isImportPreview && state.libraryView != DriveLibrary.TRASH) latestIntents.onOpenInNewTab?.invoke(file)
+                if (AccountDriveLocation.accountOf(file.id) == null && file.isFolder && !file.isImportPreview && state.libraryView != DriveLibrary.TRASH) latestIntents.onOpenInNewTab?.invoke(file)
             },
             dragPayload = dragPayload@{ file ->
-                if (state.libraryView == DriveLibrary.TRASH || state.archiveView != null) return@dragPayload null
+                if (AccountDriveLocation.accountOf(file.id) != null || state.libraryView == DriveLibrary.TRASH || state.archiveView != null) return@dragPayload null
                 val batch = if (state.isSelectionMode && file.id in state.selectedIdSet) {
                     latestIntents.displayedFiles.filter { it.id in state.selectedIdSet }
                 } else {
                     listOf(file)
-                }.filterNot { it.isLocal || it.isUploading || it.isVaulted || it.isImportPreview }
+                }.filterNot { AccountDriveLocation.accountOf(it.id) != null || it.isLocal || it.isUploading || it.isVaulted || it.isImportPreview }
                 if (batch.isEmpty()) null else FileDragPayload(
                     ids = batch.map { it.id },
                     parentIds = batch.mapTo(HashSet()) { it.parentId },
@@ -230,7 +254,10 @@ internal fun rememberDriveItemCallbacks(
                     latestOnFocusedChange(null)
                 }
             },
-            contextActions = { file -> latestItemActions(file, targetsOf(file), true) },
+            contextActions = { file ->
+                if (AccountDriveLocation.accountOf(file.id) != null) emptyList()
+                else latestItemActions(file, targetsOf(file), true)
+            },
             onToggleSection = state::toggleSection,
             onFolderVisible = state::onFolderVisible,
         )

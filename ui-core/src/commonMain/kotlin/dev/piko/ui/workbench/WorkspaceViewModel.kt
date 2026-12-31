@@ -418,6 +418,7 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
             receiving = services.receivingActivity,
             instantSession = services.instantSession,
             addLinkOwnerTabId = { services.addLink.ownerTabId },
+            clientManager = services.clientManager,
         )
     }
     val tabs = DriveBrowserStore { id -> createBrowser(null, null, driveWorkspace.navigationForTab(id)) }

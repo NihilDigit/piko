@@ -842,7 +842,7 @@ internal class DriveListingProjection(
         }
         DriveLibrary.RECENT -> ctx.driveRepo.recentlyAdded().map(::eventListing)
         DriveLibrary.HISTORY -> ctx.driveRepo.playHistory().map(::eventListing)
-        DriveLibrary.DUPLICATES -> error("${library.title}的内容来自会话，不经网络")
+        DriveLibrary.DUPLICATES, DriveLibrary.ACCOUNTS -> error("${library.title}的内容来自会话，不经网络")
     }
 
     private fun showSession(library: DriveLibrary) {
