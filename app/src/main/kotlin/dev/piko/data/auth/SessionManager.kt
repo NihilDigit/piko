@@ -163,6 +163,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
                 themeSeed = rawSeed?.takeUnless { it.equals("EINK", ignoreCase = true) },
                 pureBlack = prefs[PreferencesKeys.PURE_BLACK] ?: false,
                 autoDeleteTrashedItems = prefs[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] ?: false,
+                showMoveToTrashBesideStar = prefs[PreferencesKeys.SHOW_MOVE_TO_TRASH_BESIDE_STAR] ?: false,
                 showCloudDownloadRemainingInAddLink = prefs[PreferencesKeys.SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK] ?: true,
                 showStorageUsagePieInAccountMenu = prefs[PreferencesKeys.SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU] ?: true,
                 einkMode = prefs[PreferencesKeys.EINK_MODE] ?: legacyEink,
@@ -244,6 +245,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val BUNDLE_SUBTITLES_ENABLED = booleanPreferencesKey("bundle_subtitles_enabled")
         val AUTO_CLEAN_NAMES_ENABLED = booleanPreferencesKey("auto_clean_names_enabled")
         val AUTO_DELETE_TRASHED_ITEMS_ENABLED = booleanPreferencesKey("auto_delete_trashed_items_enabled")
+        val SHOW_MOVE_TO_TRASH_BESIDE_STAR = booleanPreferencesKey("show_move_to_trash_beside_star")
         val SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = booleanPreferencesKey("show_cloud_download_remaining_in_add_link")
         val SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU = booleanPreferencesKey("show_storage_usage_pie_in_account_menu")
         val SETTINGS_SYNC_ENABLED = booleanPreferencesKey("settings_sync_enabled")
@@ -646,6 +648,16 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {
         cachedMainPreferences = context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] = enabled
+        }
+    }
+
+    override val showMoveToTrashBesideStarFlow: Flow<Boolean> = preference { preferences ->
+        preferences[PreferencesKeys.SHOW_MOVE_TO_TRASH_BESIDE_STAR] ?: false
+    }
+
+    override suspend fun setShowMoveToTrashBesideStar(show: Boolean) {
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.SHOW_MOVE_TO_TRASH_BESIDE_STAR] = show
         }
     }
 

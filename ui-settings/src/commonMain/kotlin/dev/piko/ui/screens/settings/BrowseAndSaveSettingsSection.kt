@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
@@ -62,6 +63,18 @@ private fun matchesAutoDeleteTrashedItemsQuery(searchQuery: String): Boolean = m
     "휴지통",
     "自動永久刪除移至資源回收筒的項目",
     "資源回收筒",
+)
+
+private fun matchesMoveToTrashBesideStarQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "在星标旁显示移入回收站",
+    "ゴミ箱をスターの横に表示",
+    "Show Move to trash beside Star",
+    "Move to trash beside Star",
+    "スターの横",
+    "휴지통을 별표 옆에 표시",
+    "在星標旁顯示移至資源回收筒",
+    "星標旁顯示移至資源回收筒",
 )
 
 private fun matchesCloudDownloadRemainingQuery(searchQuery: String): Boolean = matchesSettingsQuery(
@@ -499,6 +512,7 @@ internal fun SavingSettingsSection(
     val isBundleSubtitlesEnabled by sessionManager.bundleSubtitlesFlow.collectAsStateWithLifecycle(initialValue = true)
     val isAutoCleanNamesEnabled by sessionManager.autoCleanNamesFlow.collectAsStateWithLifecycle(initialValue = false)
     val isAutoDeleteTrashedItemsEnabled by sessionManager.autoDeleteTrashedItemsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val showMoveToTrashBesideStar by sessionManager.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
     val showCloudDownloadRemaining by sessionManager.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
 
     val metaTube = services.metaTube
@@ -566,8 +580,9 @@ internal fun SavingSettingsSection(
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
     val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
+    val matchMoveToTrashBesideStar = matchesMoveToTrashBesideStarQuery(searchQuery)
     val matchCloudDownloadRemaining = matchesCloudDownloadRemainingQuery(searchQuery)
-    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchCloudDownloadRemaining
+    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchMoveToTrashBesideStar || matchCloudDownloadRemaining
     val matchMetadataGroup = (metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")) ||
         matchesMetadataSourceQuery(searchQuery)
 
@@ -660,6 +675,21 @@ internal fun SavingSettingsSection(
                             ),
                             checked = isAutoDeleteTrashedItemsEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setAutoDeleteTrashedItems(it) } },
+                        )
+                    }
+                    if (matchMoveToTrashBesideStar) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.Delete,
+                            title = tr("在星标旁显示移入回收站", "Show Move to trash beside Star", "スターの横に「ゴミ箱に移動」を表示", "별표 옆에 휴지통으로 이동 표시", "在星標旁顯示移至資源回收筒"),
+                            supporting = tr(
+                                "在文件和文件夹的操作菜单顶部，将移入回收站放在星标右侧",
+                                "Place Move to trash beside Star at the top of file and folder action menus",
+                                "ファイルとフォルダーの操作メニュー上部で、「ゴミ箱に移動」をスターの右に表示します",
+                                "파일 및 폴더 작업 메뉴 상단에서 휴지통으로 이동을 별표 오른쪽에 표시합니다",
+                                "在檔案與資料夾操作選單頂端，將移至資源回收筒放在星標右側",
+                            ),
+                            checked = showMoveToTrashBesideStar,
+                            onCheckedChange = { scope.launch { sessionManager.setShowMoveToTrashBesideStar(it) } },
                         )
                     }
                     if (matchCloudDownloadRemaining) {

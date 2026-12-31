@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
@@ -71,6 +72,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import dev.piko.ui.adaptive.isDesktopLayout
+import dev.piko.ui.LocalPikoServices
 
 /**
  * 在指针处弹出的右键菜单，包住一个条目。菜单项与该条目的操作面板相同，只是换成桌面上
@@ -213,7 +215,12 @@ private fun placeAlong(pointer: Int, size: Int, window: Int): Int = when {
  */
 @Composable
 private fun ActionMenu(actions: List<SheetAction>, positionProvider: DropdownMenuPopupPositionProvider, onDismiss: () -> Unit) {
-    val layout = layoutActions(actions, quickLimit = MenuQuickLimit)
+    val showMoveToTrashBesideStar by LocalPikoServices.current.preferences.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
+    val layout = layoutActions(
+        actions,
+        quickLimit = MenuQuickLimit,
+        promoteDestructiveToQuick = showMoveToTrashBesideStar,
+    )
     val firstItem = remember { FocusRequester() }
     DropdownMenuPopup(
         expanded = true,
@@ -299,7 +306,7 @@ private fun MenuIconRow(actions: List<SheetAction>, firstItem: FocusRequester?, 
                     },
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .weight(1f)
                         .focusIndication(MaterialTheme.shapes.medium)
@@ -315,7 +322,7 @@ private fun MenuIconRow(actions: List<SheetAction>, firstItem: FocusRequester?, 
                         Icon(
                             imageVector = action.icon,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(MenuIconSize),
                         )
                         Text(

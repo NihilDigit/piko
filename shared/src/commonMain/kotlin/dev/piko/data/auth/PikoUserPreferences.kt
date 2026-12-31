@@ -119,6 +119,7 @@ data class PikoPreferencesSnapshot(
     val themeSeed: String? = null,
     val pureBlack: Boolean = false,
     val autoDeleteTrashedItems: Boolean = false,
+    val showMoveToTrashBesideStar: Boolean = false,
     val showCloudDownloadRemainingInAddLink: Boolean = true,
     val showStorageUsagePieInAccountMenu: Boolean = true,
     val einkMode: Boolean = false,
@@ -210,6 +211,10 @@ interface PikoUserPreferences {
     /** Permanently delete cloud items when sending them to trash. Device-local and off by default. */
     val autoDeleteTrashedItemsFlow: Flow<Boolean> get() = flowOf(false)
     suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {}
+
+    /** Put the cloud trash action beside Star in file and folder menus. Device-local and off by default. */
+    val showMoveToTrashBesideStarFlow: Flow<Boolean> get() = flowOf(false)
+    suspend fun setShowMoveToTrashBesideStar(show: Boolean) {}
 
     /** Show the active account's remaining cloud downloads above the add-link field and in the plus menu. Device-local, on by default. */
     val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> get() = flowOf(true)

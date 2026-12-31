@@ -26,12 +26,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.piko.ui.LocalPikoServices
 
 
 /**
@@ -83,6 +85,7 @@ fun ItemDetailsContent(
     showIcon: Boolean = true,
     onAction: (() -> Unit) -> Unit = { it() },
 ) {
+    val showMoveToTrashBesideStar by LocalPikoServices.current.preferences.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
     // 矮屏上放不下全部操作，整块可滚动
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         Row(
@@ -111,7 +114,10 @@ fun ItemDetailsContent(
                 }
             }
         }
-        DetailActions(layoutActions(actions), onAction = onAction)
+        DetailActions(
+            layoutActions(actions, promoteDestructiveToQuick = showMoveToTrashBesideStar),
+            onAction = onAction,
+        )
     }
 
 }
@@ -199,7 +205,7 @@ fun ActionIconRow(
                 onClick = { onAction(action) },
                 shape = MaterialTheme.shapes.large,
                 color = containerColor,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentColor = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).prepareOnPointer(action),
             ) {
                 Column(
