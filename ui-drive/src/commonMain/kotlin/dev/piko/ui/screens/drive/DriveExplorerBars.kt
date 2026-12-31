@@ -149,6 +149,7 @@ internal fun ExplorerNavBar(
     onForward: () -> Unit,
     onUp: () -> Unit,
     address: @Composable () -> Unit,
+    accountSwitcher: @Composable () -> Unit,
     search: @Composable () -> Unit,
     /** 目录图关着时打开它的按钮，放在搜索旁；开着时为 null，关掉它的 × 在面板上。 */
     showFolderMap: (() -> Unit)? = null,
@@ -171,6 +172,7 @@ internal fun ExplorerNavBar(
             if (showFolderMap != null) {
                 TooltipIconButton(Icons.Outlined.AccountTree, tr("目录图", "Folder map", "フォルダーマップ", "폴더 맵", "目錄圖"), showFolderMap, shortcut = if (mac) "⌘⇧E" else "Ctrl+Shift+E")
             }
+            accountSwitcher()
             // 搜索收起时只是一个图标，地址栏占走让出的宽度
             Box(Modifier.widthIn(max = SearchFieldWidth).animateContentSize()) { search() }
         }

@@ -110,6 +110,7 @@ import dev.piko.shared.state.DuplicateFinderState
 import dev.piko.shared.state.DuplicateKind
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.AccountSwitcherMenu
 import dev.piko.ui.components.AdaptiveBar
 import dev.piko.ui.components.BarItem
 import dev.piko.ui.components.ContributePaletteItems
@@ -253,6 +254,7 @@ internal fun DriveDesktopHeader(
             onUp = state::navigateUp,
             showFolderMap = if (folderMapClosed) onOpenFolderMap else null,
             address = addressBar,
+            accountSwitcher = { AccountSwitcherMenu() },
             search = {
                 ExplorerSearchField(
                     query = state.searchQuery,
@@ -472,6 +474,7 @@ internal fun DriveCompactHeader(
                     else -> null
                 },
                 actions = listOf(
+                    BarItem(key = "account-switcher", priority = PinnedPriority) { AccountSwitcherMenu() },
                     iconBarItem(Icons.Outlined.Search, tr("搜索", "Search", "検索", "검색", "搜尋"), state::openSearch, priority = 30, shortcut = shortcuts.label("F"), key = "search"),
                 ),
             )

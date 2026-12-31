@@ -831,7 +831,6 @@ fun PikoMainScaffold(
                                             onLogout = onLogout,
                                             onOpenProfilePane = nav::openProfilePane,
                                             onOpenLibraryFromProfile = nav::pushLibrary,
-                                            onSwitchAccount = services::openDriveAccount,
                                         )
                                     }
                                     entry<Screen.Library> { screen ->
