@@ -1,6 +1,9 @@
 package dev.piko.ui.screens.settings
 
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -11,8 +14,13 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VisibilityOff
 import dev.piko.ui.platform.LocalPikoPlatform
+import dev.piko.ui.platform.ExportFileResult
+import dev.piko.ui.platform.SettingsBackupFiles
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
 import dev.piko.ui.components.showBrief
 import dev.piko.ui.components.showError
 import androidx.compose.runtime.Composable
@@ -23,10 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.sync.EncryptedSyncStatus
 import dev.piko.shared.sync.PikoSettingsSync
+import dev.piko.shared.sync.PikoSettingsBackup
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.PassphraseUpdateResult
 import dev.piko.ui.components.TooltipIconButton
@@ -55,6 +66,9 @@ internal fun hasDataSectionMatches(searchQuery: String): Boolean {
 
     val matchSyncSettings = match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
     val matchSyncHistory = match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
+    val matchSettingsBackup = platform.settingsBackupFiles != null && match(
+        "设置备份", "Settings backup", "設定バックアップ", "설정 백업", "設定備份", "export settings", "import settings",
+    )
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
     val matchEncSync = services.supportsEncryptedSync &&
         match("加密同步口令", "Encrypted sync passphrase", "passphrase", "encrypt", "暗号化同期", "암호화 동기화")
@@ -64,7 +78,7 @@ internal fun hasDataSectionMatches(searchQuery: String): Boolean {
         "privacy", "security", "biometric", "lock", "Hide in recents", "screenshot", "防截屏",
         "アプリロック", "画面オフ", "プライバシー", "앱 잠금", "최근 앱 숨기기", "應用程式鎖",
     )
-    return matchSyncSettings || matchSyncHistory || matchArchivePw || matchEncSync || matchWebDav || matchPrivacy
+    return matchSyncSettings || matchSyncHistory || matchSettingsBackup || matchArchivePw || matchEncSync || matchWebDav || matchPrivacy
 }
 
 internal fun hasAboutSectionMatches(searchQuery: String): Boolean {
@@ -262,7 +276,10 @@ internal fun SyncAndDataSettingsSection(
 
     val matchSyncSettings = match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
     val matchSyncHistory = match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
-    val matchSyncGroup = matchSyncSettings || matchSyncHistory
+    val matchSettingsBackup = platform.settingsBackupFiles != null && match(
+        "设置备份", "Settings backup", "設定バックアップ", "설정 백업", "設定備份", "export settings", "import settings",
+    )
+    val matchSyncGroup = matchSyncSettings || matchSyncHistory || matchSettingsBackup
 
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
     val matchEncSync = services.supportsEncryptedSync &&
@@ -285,6 +302,15 @@ internal fun SyncAndDataSettingsSection(
         ) {
             if (matchSyncGroup) {
                 SettingsGroup(tr("同步", "Sync", "同期", "동기화", "同步")) {
+                    if (matchSettingsBackup) {
+                        platform.settingsBackupFiles?.let { files ->
+                            SettingsBackupRow(
+                                files = files,
+                                preferences = sessionManager,
+                                snackbarHostState = snackbarHostState,
+                            )
+                        }
+                    }
                     if (matchSyncSettings) {
                         SettingsSyncRow(
                             enabled = isSettingsSyncEnabled,
@@ -543,6 +569,135 @@ private fun SettingsSyncRow(
             { TooltipIconButton(Icons.Outlined.Sync, tr("立即同步", "Sync now", "今すぐ同期", "지금 동기화", "立即同步"), onSyncNow) }
         } else {
             null
+        },
+    )
+}
+
+@Composable
+private fun SettingsBackupRow(
+    files: SettingsBackupFiles,
+    preferences: dev.piko.data.auth.PikoUserPreferences,
+    snackbarHostState: SnackbarHostState,
+) {
+    val scope = rememberCoroutineScope()
+    var pendingImport by remember { mutableStateOf<PikoSettingsBackup.ParsedPikoSettingsBackup?>(null) }
+
+    val exportLauncher = files.rememberExportLauncher { result ->
+        scope.launch {
+            when (result) {
+                ExportFileResult.Saved, ExportFileResult.HandedOff -> snackbarHostState.showBrief(
+                    tr("设置备份已导出", "Settings backup exported", "設定バックアップをエクスポートしました", "설정 백업을 내보냈습니다", "設定備份已匯出"),
+                )
+                ExportFileResult.Failed -> snackbarHostState.showError(
+                    tr("无法导出设置备份", "Could not export settings backup", "設定バックアップをエクスポートできませんでした", "설정 백업을 내보내지 못했습니다", "無法匯出設定備份"),
+                )
+                ExportFileResult.Cancelled -> Unit
+            }
+        }
+    }
+    val importLauncher = files.rememberImportLauncher { result ->
+        result.fold(
+            onSuccess = { bytes ->
+                val parsed = runCatching {
+                    PikoSettingsBackup.parse(bytes.decodeToString(throwOnInvalidSequence = true))
+                }
+                parsed.onSuccess { pendingImport = it }
+                    .onFailure {
+                        scope.launch {
+                            snackbarHostState.showError(
+                                tr("无法读取此设置备份文件", "This settings backup could not be read", "設定バックアップを読み込めませんでした", "설정 백업 파일을 읽을 수 없습니다", "無法讀取此設定備份檔案"),
+                            )
+                        }
+                    }
+            },
+            onFailure = {
+                scope.launch {
+                    snackbarHostState.showError(
+                        tr("无法读取此设置备份文件", "This settings backup could not be read", "設定バックアップを読み込めませんでした", "설정 백업 파일을 읽을 수 없습니다", "無法讀取此設定備份檔案"),
+                    )
+                }
+            },
+        )
+    }
+
+    pendingImport?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(tr("导入设置备份？", "Import settings backup?", "設定バックアップをインポートしますか？", "설정 백업을 가져올까요?", "匯入設定備份？")) },
+            text = {
+                Text(
+                    tr(
+                        "将应用备份中的 ${backup.settingCount} 项设置，覆盖对应的当前值。登录信息、密码和本机文件路径不在备份中。",
+                        "Apply ${backup.settingCount} settings from this file, replacing matching current values. Sign-ins, passwords, and local file paths are not included.",
+                        "バックアップ内の ${backup.settingCount} 項目を適用し、同じ項目の現在値を置き換えます。ログイン情報、パスワード、本機のファイルパスは含まれません。",
+                        "백업의 ${backup.settingCount}개 설정을 적용하여 해당 현재 값을 바꿉니다. 로그인 정보, 비밀번호, 로컬 파일 경로는 포함되지 않습니다.",
+                        "將套用備份中的 ${backup.settingCount} 項設定，並取代對應的目前值。登入資訊、密碼和本機檔案路徑不會包含在內。",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingImport = null
+                        scope.launch {
+                            runCatching { backup.apply(preferences) }
+                                .onSuccess { count ->
+                                    snackbarHostState.showBrief(
+                                        tr("已导入 $count 项设置", "Imported $count settings", "${count} 項目の設定をインポートしました", "설정 $count개를 가져왔습니다", "已匯入 $count 項設定"),
+                                    )
+                                }
+                                .onFailure {
+                                    snackbarHostState.showError(
+                                        tr("导入设置时发生错误", "An error occurred while importing settings", "設定のインポート中にエラーが発生しました", "설정을 가져오는 중 오류가 발생했습니다", "匯入設定時發生錯誤"),
+                                    )
+                                }
+                        }
+                    },
+                ) { Text(tr("导入", "Import", "インポート", "가져오기", "匯入")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text(tr("取消", "Cancel", "キャンセル", "취소", "取消"))
+                }
+            },
+        )
+    }
+
+    SettingsRow(
+        icon = Icons.Outlined.CloudSync,
+        title = tr("设置备份", "Settings backup", "設定バックアップ", "설정 백업", "設定備份"),
+        supporting = tr(
+            "导出或导入设置文件；不包含账号登录信息、密码或本机保存路径",
+            "Export or import a settings file. Account sign-ins, passwords, and local save paths are excluded.",
+            "設定ファイルをエクスポートまたはインポートします。ログイン情報、パスワード、本機の保存先は含まれません。",
+            "설정 파일을 내보내거나 가져옵니다. 계정 로그인 정보, 비밀번호, 로컬 저장 경로는 제외됩니다.",
+            "匯出或匯入設定檔；不包含帳號登入資訊、密碼或本機儲存路徑",
+        ),
+        below = {
+            Row(
+                modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                SettingsRowButton(
+                    label = tr("导入", "Import", "インポート", "가져오기", "匯入"),
+                    onClick = importLauncher,
+                    primary = false,
+                )
+                SettingsRowButton(
+                    label = tr("导出", "Export", "エクスポート", "내보내기", "匯出"),
+                    onClick = {
+                        scope.launch {
+                            val exported = runCatching { PikoSettingsBackup.encode(preferences).encodeToByteArray() }
+                            exported.onSuccess { bytes -> exportLauncher("piko-settings-backup.json", bytes) }
+                                .onFailure {
+                                    snackbarHostState.showError(
+                                        tr("无法创建设置备份", "Could not create settings backup", "設定バックアップを作成できませんでした", "설정 백업을 만들지 못했습니다", "無法建立設定備份"),
+                                    )
+                                }
+                        }
+                    },
+                )
+            }
         },
     )
 }

@@ -73,6 +73,7 @@ import dev.piko.ui.platform.ExternalVideoPlayer
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LocalFileActions
 import dev.piko.ui.platform.PikoPlatform
+import dev.piko.ui.platform.SettingsBackupFiles
 import dev.piko.ui.platform.PlayerNetworkType
 import dev.piko.ui.platform.PlayerSystemStatusInfo
 import dev.piko.ui.platform.PlatformToggle
@@ -553,6 +554,74 @@ class DesktopPikoPlatform(
                 val owner = activeWindow()
                 scope.launch {
                     pickFolder(owner, null, tr("选择要上传的文件夹", "Choose folder to upload", "アップロードするフォルダーを選択", "업로드할 폴더 선택", "選擇要上傳的資料夾"))?.let { onPicked(it.absolutePath) }
+                }
+            }
+        }
+    }
+
+    override val settingsBackupFiles: SettingsBackupFiles = object : SettingsBackupFiles {
+        @Composable
+        override fun rememberExportLauncher(onExported: (ExportFileResult) -> Unit): (String, ByteArray) -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnExported by rememberUpdatedState(onExported)
+            return remember(scope) {
+                { fileName, bytes ->
+                    val owner = activeWindow()
+                    scope.launch {
+                        val title = tr("导出设置备份", "Export settings backup", "設定バックアップをエクスポート", "설정 백업 내보내기", "匯出設定備份")
+                        val target = when (
+                            val picked = SaveFilePicker.pickSaveFile(
+                                owner,
+                                settings.downloadDirectory,
+                                fileName,
+                                title,
+                                tr("JSON 文件", "JSON files", "JSON ファイル", "JSON 파일", "JSON 檔案"),
+                                "*.json",
+                            )
+                        ) {
+                            is FolderPickResult.Picked -> picked.folder
+                            FolderPickResult.Cancelled -> null
+                            FolderPickResult.Unavailable -> AwtDialogs.chooseSaveFile(owner, title, settings.downloadDirectory, fileName)
+                        }
+                        if (target == null) {
+                            latestOnExported(ExportFileResult.Cancelled)
+                            return@launch
+                        }
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { target.writeBytes(bytes) }
+                                .onFailure { PikoLog.w("Platform", "Failed to write settings backup", it) }
+                                .fold({ ExportFileResult.Saved }, { ExportFileResult.Failed })
+                        }
+                        latestOnExported(result)
+                    }
+                }
+            }
+        }
+
+        @Composable
+        override fun rememberImportLauncher(onImported: (Result<ByteArray>) -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnImported by rememberUpdatedState(onImported)
+            return remember(scope) {
+                {
+                    val owner = activeWindow()
+                    scope.launch {
+                        val picked = AwtDialogs.chooseFiles(
+                            owner = owner,
+                            title = tr("导入设置备份", "Import settings backup", "設定バックアップをインポート", "설정 백업 가져오기", "匯入設定備份"),
+                            multiple = false,
+                            pattern = "*.json",
+                            filter = { it.endsWith(".json", ignoreCase = true) },
+                        ).firstOrNull()
+                        if (picked == null) return@launch
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                require(picked.length() <= 2_000_000L) { "Settings backup is too large" }
+                                picked.readBytes()
+                            }
+                        }
+                        latestOnImported(result)
+                    }
                 }
             }
         }

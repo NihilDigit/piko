@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
@@ -76,6 +77,7 @@ import dev.piko.ui.platform.LandscapeLock
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LocalFileActions
 import dev.piko.ui.platform.PikoPlatform
+import dev.piko.ui.platform.SettingsBackupFiles
 import dev.piko.ui.platform.PlatformToggle
 import dev.piko.ui.platform.PlayerNetworkType
 import dev.piko.ui.platform.PlayerSystemStatusInfo
@@ -91,6 +93,7 @@ import dev.piko.ui.screens.player.MpvVideoSurface
 import dev.piko.ui.screens.player.findActivity
 import dev.piko.update.AppUpdateService
 import java.io.File
+import java.io.ByteArrayOutputStream
 import android.graphics.Bitmap
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
@@ -298,6 +301,8 @@ class AndroidPikoPlatform(
     override val uploadPicker: UploadPicker = AndroidUploadPicker()
 
     override val torrentPicker: TorrentPicker = AndroidTorrentPicker()
+
+    override val settingsBackupFiles: SettingsBackupFiles = AndroidSettingsBackupFiles()
 
     @Composable
     override fun rememberLocalFolderLauncher(onPicked: (String, String) -> Unit): () -> Unit {
@@ -1101,6 +1106,71 @@ class AndroidPikoPlatform(
                 }
             }
             return { launcher.launch("*/*") }
+        }
+    }
+
+    private inner class AndroidSettingsBackupFiles : SettingsBackupFiles {
+        @Composable
+        override fun rememberExportLauncher(onExported: (ExportFileResult) -> Unit): (String, ByteArray) -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnExported by rememberUpdatedState(onExported)
+            val pendingBytes = remember { mutableStateOf<ByteArray?>(null) }
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                val bytes = pendingBytes.value
+                pendingBytes.value = null
+                if (uri == null || bytes == null) {
+                    latestOnExported(ExportFileResult.Cancelled)
+                    return@rememberLauncherForActivityResult
+                }
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                                ?: error("Unable to open the selected backup destination")
+                        }.isSuccess
+                    }
+                    latestOnExported(if (saved) ExportFileResult.Saved else ExportFileResult.Failed)
+                }
+            }
+            return remember(launcher) {
+                { fileName, bytes ->
+                    pendingBytes.value = bytes
+                    launcher.launch(fileName)
+                }
+            }
+        }
+
+        @Composable
+        override fun rememberImportLauncher(onImported: (Result<ByteArray>) -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnImported by rememberUpdatedState(onImported)
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                val output = ByteArrayOutputStream()
+                                val buffer = ByteArray(8 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    require(total <= 2_000_000) { "Settings backup is too large" }
+                                    output.write(buffer, 0, count)
+                                }
+                                output.toByteArray()
+                            }
+                                ?: error("Unable to read the selected backup")
+                        }
+                    }
+                    latestOnImported(result)
+                }
+            }
+            return remember(launcher) {
+                { launcher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+            }
         }
     }
 
