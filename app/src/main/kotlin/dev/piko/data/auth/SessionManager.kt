@@ -162,6 +162,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
                 themeMode = prefs[PreferencesKeys.THEME_MODE],
                 themeSeed = rawSeed?.takeUnless { it.equals("EINK", ignoreCase = true) },
                 pureBlack = prefs[PreferencesKeys.PURE_BLACK] ?: false,
+                autoDeleteTrashedItems = prefs[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] ?: false,
                 einkMode = prefs[PreferencesKeys.EINK_MODE] ?: legacyEink,
                 spoilerBlurEnabled = prefs[PreferencesKeys.SPOILER_BLUR_ENABLED] ?: false,
                 reduceMotion = motionPref.equals("Reduced", ignoreCase = true),
@@ -240,6 +241,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
         val HEURISTIC_FILTER_ENABLED = booleanPreferencesKey("heuristic_filter_enabled")
         val BUNDLE_SUBTITLES_ENABLED = booleanPreferencesKey("bundle_subtitles_enabled")
         val AUTO_CLEAN_NAMES_ENABLED = booleanPreferencesKey("auto_clean_names_enabled")
+        val AUTO_DELETE_TRASHED_ITEMS_ENABLED = booleanPreferencesKey("auto_delete_trashed_items_enabled")
         val SETTINGS_SYNC_ENABLED = booleanPreferencesKey("settings_sync_enabled")
         val SYNC_PLAY_HISTORY_ENABLED = booleanPreferencesKey("sync_play_history_enabled")
         val NAME_PARSING_ENABLED = booleanPreferencesKey("name_parsing_enabled")
@@ -630,6 +632,16 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override suspend fun setAutoCleanNamesEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.AUTO_CLEAN_NAMES_ENABLED] = enabled
+        }
+    }
+
+    override val autoDeleteTrashedItemsFlow: Flow<Boolean> = preference { preferences ->
+        preferences[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] ?: false
+    }
+
+    override suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {
+        cachedMainPreferences = context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.AUTO_DELETE_TRASHED_ITEMS_ENABLED] = enabled
         }
     }
 

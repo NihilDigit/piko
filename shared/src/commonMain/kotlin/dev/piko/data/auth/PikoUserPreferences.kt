@@ -118,6 +118,7 @@ data class PikoPreferencesSnapshot(
     val themeMode: String? = null,
     val themeSeed: String? = null,
     val pureBlack: Boolean = false,
+    val autoDeleteTrashedItems: Boolean = false,
     val einkMode: Boolean = false,
     val spoilerBlurEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -203,6 +204,10 @@ interface PikoUserPreferences {
      */
     val autoCleanNamesFlow: Flow<Boolean>
     suspend fun setAutoCleanNamesEnabled(enabled: Boolean)
+
+    /** Permanently delete cloud items when sending them to trash. Device-local and off by default. */
+    val autoDeleteTrashedItemsFlow: Flow<Boolean> get() = flowOf(false)
+    suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {}
 
     /** 把部分设置同步到网盘根目录的 .piko 文件夹，换设备登录时带过去，默认开。见 PikoSettingsSync。 */
     val settingsSyncFlow: Flow<Boolean>

@@ -59,6 +59,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
+import androidx.compose.material3.ShortNavigationBarDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
@@ -138,6 +140,7 @@ import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.ThemeMode
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
+import dev.piko.ui.theme.isDark
 import dev.piko.ui.theme.frame
 import kotlinx.coroutines.launch
 import dev.piko.ui.workbench.ClaimDialog
@@ -230,8 +233,10 @@ internal fun MainHomeContent(
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
+    val appearance = LocalAppearance.current
+    val pureBlackNavigation = appearance.pureBlack && appearance.isDark()
     val renderer = LocalNativeHomeNavigation.current
-    val useNative = if (renderer == null || sidebarMode || heightCompact || LocalAppearance.current.isEInk) {
+    val useNative = if (renderer == null || sidebarMode || heightCompact || appearance.isEInk || pureBlackNavigation) {
         false
     } else {
         val size = LocalWindowInfo.current.containerSize
@@ -341,6 +346,13 @@ internal fun MainHomeContent(
             NavigationSuiteScaffold(
                 modifier = if (showBar && !underlap) Modifier.padding(bottom = clearance) else Modifier,
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
+                navigationSuiteColors = NavigationSuiteDefaults.colors(
+                    shortNavigationBarContainerColor = if (pureBlackNavigation) {
+                        MaterialTheme.colorScheme.background
+                    } else {
+                        ShortNavigationBarDefaults.containerColor
+                    },
+                ),
                 navigationItems = {
                     MainTab.entries.forEach { tab ->
                         val selected = currentTab == tab

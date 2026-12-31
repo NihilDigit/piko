@@ -6,6 +6,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
@@ -43,6 +44,22 @@ internal fun replacePlayerWindowTitle(): String = tr(
     "新しい動画を既存のプレーヤーウィンドウで開く",
     "새 동영상을 기존 플레이어 창에서 열기",
     "開啟新影片時覆蓋現有播放視窗",
+)
+
+private fun matchesAutoDeleteTrashedItemsQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "自动彻底删除移入回收站的项目",
+    "回收站自动删除",
+    "移入回收站",
+    "Automatically delete trashed items",
+    "trash",
+    "permanently delete",
+    "ゴミ箱に移動した項目を自動削除",
+    "ゴミ箱",
+    "휴지통으로 이동한 항목 자동 삭제",
+    "휴지통",
+    "自動永久刪除移至資源回收筒的項目",
+    "資源回收筒",
 )
 
 internal fun replacePlayerWindowSupporting(): String = tr(
@@ -152,9 +169,10 @@ internal fun hasSavingSectionMatches(searchQuery: String): Boolean {
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
+    val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
     val matchMetaTube = services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
     val matchMetadataSources = matchesMetadataSourceQuery(searchQuery)
-    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube || matchMetadataSources
+    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchMetaTube || matchMetadataSources
 }
 
 @Composable
@@ -445,6 +463,7 @@ internal fun SavingSettingsSection(
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     val isBundleSubtitlesEnabled by sessionManager.bundleSubtitlesFlow.collectAsStateWithLifecycle(initialValue = true)
     val isAutoCleanNamesEnabled by sessionManager.autoCleanNamesFlow.collectAsStateWithLifecycle(initialValue = false)
+    val isAutoDeleteTrashedItemsEnabled by sessionManager.autoDeleteTrashedItemsFlow.collectAsStateWithLifecycle(initialValue = false)
 
     val metaTube = services.metaTube
     val metaTubeUrl by sessionManager.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
@@ -510,7 +529,8 @@ internal fun SavingSettingsSection(
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
-    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames
+    val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
+    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash
     val matchMetadataGroup = (metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")) ||
         matchesMetadataSourceQuery(searchQuery)
 
@@ -588,6 +608,21 @@ internal fun SavingSettingsSection(
                             ),
                             checked = isAutoCleanNamesEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setAutoCleanNamesEnabled(it) } },
+                        )
+                    }
+                    if (matchAutoDeleteTrash) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.DeleteForever,
+                            title = tr("自动彻底删除移入回收站的项目", "Automatically delete trashed items", "ゴミ箱に移動した項目を自動削除", "휴지통으로 이동한 항목 자동 삭제", "自動永久刪除移至資源回收筒的項目"),
+                            supporting = tr(
+                                "从此设备移入 PikPak 回收站的文件和文件夹会立即永久删除",
+                                "Files and folders sent to the PikPak trash from this device are permanently deleted right away",
+                                "この端末からPikPakのゴミ箱に移動したファイルとフォルダーをすぐに完全削除します",
+                                "이 기기에서 PikPak 휴지통으로 이동한 파일과 폴더를 바로 영구 삭제합니다",
+                                "從此裝置移入 PikPak 資源回收筒的檔案與資料夾會立即永久刪除",
+                            ),
+                            checked = isAutoDeleteTrashedItemsEnabled,
+                            onCheckedChange = { scope.launch { sessionManager.setAutoDeleteTrashedItems(it) } },
                         )
                     }
                 }

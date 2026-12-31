@@ -236,6 +236,7 @@ class StoredPikoPreferences(
     private val nameParsing = MutableStateFlow(settings.get(KEY_NAME_PARSING, "true").toBoolean())
     private val bundleSubtitles = MutableStateFlow(settings.get(KEY_BUNDLE_SUBTITLES, "true").toBoolean())
     private val autoCleanNames = MutableStateFlow(settings.get(KEY_AUTO_CLEAN_NAMES, "false").toBoolean())
+    private val autoDeleteTrashedItems = MutableStateFlow(settings.get(KEY_AUTO_DELETE_TRASHED_ITEMS) == "true")
     private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean())
     private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean())
     private val themeMode = MutableStateFlow(settings.get(KEY_THEME_MODE).ifEmpty { null })
@@ -434,6 +435,12 @@ class StoredPikoPreferences(
         autoCleanNames.value = enabled
     }
 
+    override val autoDeleteTrashedItemsFlow: Flow<Boolean> = autoDeleteTrashedItems.asStateFlow()
+    override suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {
+        settings.set(KEY_AUTO_DELETE_TRASHED_ITEMS, enabled.toString())
+        autoDeleteTrashedItems.value = enabled
+    }
+
     override val settingsSyncFlow: Flow<Boolean> = settingsSync.asStateFlow()
     override suspend fun setSettingsSyncEnabled(enabled: Boolean) {
         settings.set(KEY_SETTINGS_SYNC, enabled.toString())
@@ -477,6 +484,7 @@ class StoredPikoPreferences(
             themeMode = themeMode.value,
             themeSeed = themeSeed.value,
             pureBlack = pureBlack.value,
+            autoDeleteTrashedItems = autoDeleteTrashedItems.value,
             einkMode = einkMode.value,
             spoilerBlurEnabled = spoiler.value,
             reduceMotion = reduceMotion.value,
@@ -922,6 +930,7 @@ class StoredPikoPreferences(
         const val KEY_HEURISTIC = "ui.heuristicFilter"
         const val KEY_BUNDLE_SUBTITLES = "ui.bundleSubtitles"
         const val KEY_AUTO_CLEAN_NAMES = "drive.autoCleanNames"
+        const val KEY_AUTO_DELETE_TRASHED_ITEMS = "drive.autoDeleteTrashedItems"
         const val KEY_SETTINGS_SYNC = "sync.settings"
         const val KEY_SYNC_PLAY_HISTORY = "player.syncPlayHistory"
         const val KEY_NAME_PARSING = "ui.nameParsing"

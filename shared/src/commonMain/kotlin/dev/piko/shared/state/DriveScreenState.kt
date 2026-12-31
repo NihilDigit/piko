@@ -502,6 +502,7 @@ class DriveScreenState(
 
     fun moveToTrash(ids: List<String>) {
         if (!canAcceptAction || refusedInArchive(ids)) return
+        val autoDeleteTrashedItems = preferences.currentSnapshot.autoDeleteTrashedItems
         val distinct = ids.distinct().filter(selectionController::canSelect)
         val (importPreviewIds, nonPreviewIds) = distinct.partition { ImportPreviewEntryId.isEntry(it) || ImportPreviewLocation.of(it) != null }
         val (localIds, cloudCandidateIds) = nonPreviewIds.partition(LocalLocation::isLocal)
@@ -536,7 +537,10 @@ class DriveScreenState(
             if (!submitVaultEdit(removal, clearSelection = false)) return
         }
         if (importPreviewIds.isNotEmpty()) removeFromImportPreview(importPreviewIds)
-        if (real.isNotEmpty()) submitFileAction(FileWriteCommand.Trash(real), clearSelection = false)
+        if (real.isNotEmpty()) {
+            val command = if (autoDeleteTrashedItems) FileWriteCommand.Delete(real) else FileWriteCommand.Trash(real)
+            submitFileAction(command, clearSelection = false)
+        }
         exitSelection()
     }
 
