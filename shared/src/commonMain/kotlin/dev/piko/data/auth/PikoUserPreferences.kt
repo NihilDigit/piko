@@ -118,6 +118,10 @@ data class PikoPreferencesSnapshot(
     val themeMode: String? = null,
     val themeSeed: String? = null,
     val pureBlack: Boolean = false,
+    val autoDeleteTrashedItems: Boolean = false,
+    val showMoveToTrashBesideStar: Boolean = false,
+    val showCloudDownloadRemainingInAddLink: Boolean = true,
+    val showStorageUsagePieInAccountMenu: Boolean = true,
     val einkMode: Boolean = false,
     val spoilerBlurEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -203,6 +207,26 @@ interface PikoUserPreferences {
      */
     val autoCleanNamesFlow: Flow<Boolean>
     suspend fun setAutoCleanNamesEnabled(enabled: Boolean)
+
+    /** Permanently delete cloud items when sending them to trash. Device-local and off by default. */
+    val autoDeleteTrashedItemsFlow: Flow<Boolean> get() = flowOf(false)
+    suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {}
+
+    /** Put the cloud trash action beside Star in file and folder menus. Device-local and off by default. */
+    val showMoveToTrashBesideStarFlow: Flow<Boolean> get() = flowOf(false)
+    suspend fun setShowMoveToTrashBesideStar(show: Boolean) {}
+
+    /** Show the active account's remaining cloud downloads above the add-link field and in the plus menu. Device-local, on by default. */
+    val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> get() = flowOf(true)
+    suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {}
+
+    /** Show the active account's storage usage indicator beside the account menu. Device-local, on by default. */
+    val showStorageUsagePieInAccountMenuFlow: Flow<Boolean> get() = flowOf(true)
+    suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {}
+
+    /** Serialized device-local order and hidden actions for file and folder menus. */
+    val driveActionMenuCustomizationFlow: Flow<String> get() = flowOf("")
+    suspend fun setDriveActionMenuCustomization(value: String) {}
 
     /** 把部分设置同步到网盘根目录的 .piko 文件夹，换设备登录时带过去，默认开。见 PikoSettingsSync。 */
     val settingsSyncFlow: Flow<Boolean>

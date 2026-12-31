@@ -6,11 +6,15 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material.icons.outlined.TextFields
@@ -43,6 +47,64 @@ internal fun replacePlayerWindowTitle(): String = tr(
     "新しい動画を既存のプレーヤーウィンドウで開く",
     "새 동영상을 기존 플레이어 창에서 열기",
     "開啟新影片時覆蓋現有播放視窗",
+)
+
+private fun matchesAutoDeleteTrashedItemsQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "自动彻底删除移入回收站的项目",
+    "回收站自动删除",
+    "移入回收站",
+    "Automatically delete trashed items",
+    "trash",
+    "permanently delete",
+    "ゴミ箱に移動した項目を自動削除",
+    "ゴミ箱",
+    "휴지통으로 이동한 항목 자동 삭제",
+    "휴지통",
+    "自動永久刪除移至資源回收筒的項目",
+    "資源回收筒",
+)
+
+private fun matchesMoveToTrashBesideStarQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "在星标旁显示移入回收站",
+    "ゴミ箱をスターの横に表示",
+    "Show Move to trash beside Star",
+    "Move to trash beside Star",
+    "スターの横",
+    "휴지통을 별표 옆에 표시",
+    "在星標旁顯示移至資源回收筒",
+    "星標旁顯示移至資源回收筒",
+)
+
+private fun matchesFileActionMenuQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "文件和文件夹菜单",
+    "菜单项目顺序",
+    "隐藏菜单项目",
+    "File and folder menus",
+    "file actions",
+    "reorder actions",
+    "hide actions",
+    "action menu",
+    "ファイルとフォルダーのメニュー",
+    "操作メニュー",
+    "파일 및 폴더 메뉴",
+    "작업 메뉴",
+    "檔案與資料夾選單",
+    "選單排序",
+)
+
+private fun matchesCloudDownloadRemainingQuery(searchQuery: String): Boolean = matchesSettingsQuery(
+    searchQuery,
+    "显示云端下载剩余次数",
+    "链接剩余次数",
+    "Show remaining cloud downloads",
+    "cloud download quota",
+    "remaining downloads",
+    "クラウドダウンロード残り回数を表示",
+    "클라우드 다운로드 남은 횟수 표시",
+    "顯示雲端下載剩餘次數",
 )
 
 internal fun replacePlayerWindowSupporting(): String = tr(
@@ -125,6 +187,7 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
     val matchFoldersFirst = match("文件夹置顶", "Folders on top", "sort", "フォルダーを上部に固定", "폴더 상단 고정", "資料夾置頂")
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
+    val matchFileActionMenu = matchesFileActionMenuQuery(searchQuery)
     val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
@@ -134,7 +197,8 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchOnlineSubtitles = services.onlineSubtitles != null &&
         match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
-    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
+    val matchAccountMenu = match("账号菜单容量图", "Account menu storage usage", "account menu", "storage pie", "ストレージ使用量", "계정 메뉴 저장 공간", "帳號選單空間用量")
+    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchFileActionMenu || matchAccountMenu ||
         matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 }
 
@@ -152,9 +216,11 @@ internal fun hasSavingSectionMatches(searchQuery: String): Boolean {
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
+    val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
+    val matchCloudDownloadRemaining = matchesCloudDownloadRemainingQuery(searchQuery)
     val matchMetaTube = services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
     val matchMetadataSources = matchesMetadataSourceQuery(searchQuery)
-    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube || matchMetadataSources
+    return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchCloudDownloadRemaining || matchMetaTube || matchMetadataSources
 }
 
 @Composable
@@ -175,6 +241,8 @@ internal fun BrowseSettingsSection(
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     val foldersFirst by sessionManager.foldersFirstFlow.collectAsStateWithLifecycle(initialValue = true)
     val isPerFolderSortEnabled by sessionManager.perFolderSortFlow.collectAsStateWithLifecycle(initialValue = false)
+    val fileActionMenuCustomization by sessionManager.driveActionMenuCustomizationFlow.collectAsStateWithLifecycle(initialValue = "")
+    val showStorageUsagePie by sessionManager.showStorageUsagePieInAccountMenuFlow.collectAsStateWithLifecycle(initialValue = true)
     val isHardwareDecodingEnabled by sessionManager.hardwareDecodingFlow.collectAsStateWithLifecycle(initialValue = true)
     val isResumePlaybackEnabled by sessionManager.resumePlaybackEnabledFlow.collectAsStateWithLifecycle(
         initialValue = sessionManager.currentSnapshot.resumePlaybackEnabled,
@@ -188,6 +256,7 @@ internal fun BrowseSettingsSection(
         initialValue = sessionManager.currentSnapshot.playbackMaxHeight,
     )
     var showOnlineSubtitleSettings by remember { mutableStateOf(false) }
+    var showFileActionMenuSettings by remember { mutableStateOf(false) }
     val onlineSubtitlePrefs by sessionManager.onlineSubtitlePrefsFlow.collectAsStateWithLifecycle(
         initialValue = sessionManager.currentSnapshot.onlineSubtitlePrefs,
     )
@@ -207,6 +276,13 @@ internal fun BrowseSettingsSection(
             onDismiss = { showOnlineSubtitleSettings = false },
         )
     }
+    if (showFileActionMenuSettings) {
+        FileActionMenuSettingsDialog(
+            value = fileActionMenuCustomization,
+            onSave = { value -> scope.launch { sessionManager.setDriveActionMenuCustomization(value) } },
+            onDismiss = { showFileActionMenuSettings = false },
+        )
+    }
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
@@ -215,7 +291,8 @@ internal fun BrowseSettingsSection(
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
     val matchFoldersFirst = match("文件夹置顶", "Folders on top", "sort", "フォルダーを上部に固定", "폴더 상단 고정", "資料夾置頂")
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
-    val matchFilesGroup = matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort
+    val matchFileActionMenu = matchesFileActionMenuQuery(searchQuery)
+    val matchFilesGroup = matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort || matchFileActionMenu
 
     val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
     val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
@@ -226,9 +303,10 @@ internal fun BrowseSettingsSection(
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchOnlineSubtitles = services.onlineSubtitles != null &&
         match("在线字幕", "Online subtitles", "subtitle", "迅雷", "SubtitleCat", "番号", "字幕", "자막")
+    val matchAccountMenu = match("账号菜单容量图", "Account menu storage usage", "account menu", "storage pie", "ストレージ使用量", "계정 메뉴 저장 공간", "帳號選單空間用量")
     val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchVideoRenderCompat || matchOnlineSubtitles || matchClipAuto || matchExitConfirm
 
-    if (matchFilesGroup || matchPlayGroup) {
+    if (matchFilesGroup || matchPlayGroup || matchAccountMenu) {
         SettingsSectionBlock(
             section = SettingsSection.Browse,
             first = firstSection == SettingsSection.Browse,
@@ -312,6 +390,21 @@ internal fun BrowseSettingsSection(
                             ),
                             checked = isPerFolderSortEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setPerFolderSort(it) } },
+                        )
+                    }
+                    if (matchFileActionMenu) {
+                        SettingsNavigationRow(
+                            icon = Icons.AutoMirrored.Outlined.Sort,
+                            title = tr("文件和文件夹菜单", "File and folder menus", "ファイルとフォルダーのメニュー", "파일 및 폴더 메뉴", "檔案與資料夾選單"),
+                            supporting = tr(
+                                "调整操作顺序或隐藏不需要的项目",
+                                "Reorder actions or hide the ones you do not use",
+                                "操作の順番を変えたり、使わない項目を非表示にしたりできます",
+                                "작업 순서를 바꾸거나 사용하지 않는 항목을 숨길 수 있습니다",
+                                "調整操作順序或隱藏不需要的項目",
+                            ),
+                            onClick = { showFileActionMenuSettings = true },
+                            trailingIcon = null,
                         )
                     }
                 }
@@ -422,6 +515,23 @@ internal fun BrowseSettingsSection(
                     }
                 }
             }
+            if (matchAccountMenu) {
+                SettingsGroup(tr("导航", "Navigation", "ナビゲーション", "탐색", "導覽")) {
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.PieChart,
+                        title = tr("在账号菜单旁显示容量用量", "Show storage usage beside the account menu", "アカウントメニューの横に容量の使用状況を表示", "계정 메뉴 옆에 저장 공간 사용량 표시", "在帳號選單旁顯示空間用量"),
+                        supporting = tr(
+                            "在底部标签旁显示当前账号的网盘容量比例",
+                            "Show the active account's drive usage beside the bottom tabs",
+                            "下部タブの横に現在のアカウントの容量使用率を表示します",
+                            "하단 탭 옆에 현재 계정의 드라이브 사용량을 표시합니다",
+                            "在底部標籤旁顯示目前帳號的雲端硬碟容量比例",
+                        ),
+                        checked = showStorageUsagePie,
+                        onCheckedChange = { scope.launch { sessionManager.setShowStorageUsagePieInAccountMenu(it) } },
+                    )
+                }
+            }
         }
     }
 }
@@ -445,6 +555,9 @@ internal fun SavingSettingsSection(
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     val isBundleSubtitlesEnabled by sessionManager.bundleSubtitlesFlow.collectAsStateWithLifecycle(initialValue = true)
     val isAutoCleanNamesEnabled by sessionManager.autoCleanNamesFlow.collectAsStateWithLifecycle(initialValue = false)
+    val isAutoDeleteTrashedItemsEnabled by sessionManager.autoDeleteTrashedItemsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val showMoveToTrashBesideStar by sessionManager.showMoveToTrashBesideStarFlow.collectAsStateWithLifecycle(initialValue = false)
+    val showCloudDownloadRemaining by sessionManager.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
 
     val metaTube = services.metaTube
     val metaTubeUrl by sessionManager.metaTubeUrlFlow.collectAsStateWithLifecycle(initialValue = "")
@@ -510,7 +623,10 @@ internal fun SavingSettingsSection(
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
     val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
     val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
-    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames
+    val matchAutoDeleteTrash = matchesAutoDeleteTrashedItemsQuery(searchQuery)
+    val matchMoveToTrashBesideStar = matchesMoveToTrashBesideStarQuery(searchQuery)
+    val matchCloudDownloadRemaining = matchesCloudDownloadRemainingQuery(searchQuery)
+    val matchSavingGroup = matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchAutoDeleteTrash || matchMoveToTrashBesideStar || matchCloudDownloadRemaining
     val matchMetadataGroup = (metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")) ||
         matchesMetadataSourceQuery(searchQuery)
 
@@ -588,6 +704,51 @@ internal fun SavingSettingsSection(
                             ),
                             checked = isAutoCleanNamesEnabled,
                             onCheckedChange = { scope.launch { sessionManager.setAutoCleanNamesEnabled(it) } },
+                        )
+                    }
+                    if (matchAutoDeleteTrash) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.DeleteForever,
+                            title = tr("自动彻底删除移入回收站的项目", "Automatically delete trashed items", "ゴミ箱に移動した項目を自動削除", "휴지통으로 이동한 항목 자동 삭제", "自動永久刪除移至資源回收筒的項目"),
+                            supporting = tr(
+                                "从此设备移入 PikPak 回收站的文件和文件夹会立即永久删除",
+                                "Files and folders sent to the PikPak trash from this device are permanently deleted right away",
+                                "この端末からPikPakのゴミ箱に移動したファイルとフォルダーをすぐに完全削除します",
+                                "이 기기에서 PikPak 휴지통으로 이동한 파일과 폴더를 바로 영구 삭제합니다",
+                                "從此裝置移入 PikPak 資源回收筒的檔案與資料夾會立即永久刪除",
+                            ),
+                            checked = isAutoDeleteTrashedItemsEnabled,
+                            onCheckedChange = { scope.launch { sessionManager.setAutoDeleteTrashedItems(it) } },
+                        )
+                    }
+                    if (matchMoveToTrashBesideStar) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.Delete,
+                            title = tr("在星标旁显示移入回收站", "Show Move to trash beside Star", "スターの横に「ゴミ箱に移動」を表示", "별표 옆에 휴지통으로 이동 표시", "在星標旁顯示移至資源回收筒"),
+                            supporting = tr(
+                                "在文件和文件夹的操作菜单顶部，将移入回收站放在星标右侧",
+                                "Place Move to trash beside Star at the top of file and folder action menus",
+                                "ファイルとフォルダーの操作メニュー上部で、「ゴミ箱に移動」をスターの右に表示します",
+                                "파일 및 폴더 작업 메뉴 상단에서 휴지통으로 이동을 별표 오른쪽에 표시합니다",
+                                "在檔案與資料夾操作選單頂端，將移至資源回收筒放在星標右側",
+                            ),
+                            checked = showMoveToTrashBesideStar,
+                            onCheckedChange = { scope.launch { sessionManager.setShowMoveToTrashBesideStar(it) } },
+                        )
+                    }
+                    if (matchCloudDownloadRemaining) {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.CloudDownload,
+                            title = tr("显示云端下载剩余次数", "Show remaining cloud downloads", "クラウドダウンロードの残り回数を表示", "클라우드 다운로드 남은 횟수 표시", "顯示雲端下載剩餘次數"),
+                            supporting = tr(
+                                "在添加链接的输入框上方和＋菜单的种子文件选项中显示当前账号今日剩余次数",
+                                "Show today's remaining count above the link field and in the plus menu for the active account",
+                                "アカウントの本日の残り回数をリンク入力欄の上と＋メニューに表示します",
+                                "현재 계정의 오늘 남은 횟수를 링크 입력란 위와 + 메뉴에 표시합니다",
+                                "在新增連結的輸入欄上方與＋選單中顯示目前帳號今日剩餘次數",
+                            ),
+                            checked = showCloudDownloadRemaining,
+                            onCheckedChange = { scope.launch { sessionManager.setShowCloudDownloadRemainingInAddLink(it) } },
                         )
                     }
                 }

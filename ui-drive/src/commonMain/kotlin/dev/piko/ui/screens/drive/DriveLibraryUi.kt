@@ -37,7 +37,7 @@ import io.github.nihildigit.pikpak.FileStat
  * 避免用空格硬拼导致时间读数跳动或被按路径从头截断。
  */
 internal fun libraryNoteParts(library: DriveLibrary, file: FileStat, event: DriveEvent?): List<String> = when (library) {
-    DriveLibrary.STARRED, DriveLibrary.DUPLICATES -> emptyList()
+    DriveLibrary.STARRED, DriveLibrary.DUPLICATES, DriveLibrary.ACCOUNTS -> emptyList()
     DriveLibrary.TRASH -> file.deleteTime.takeIf { it.isNotEmpty() }?.let {
         listOf(
             tr(
@@ -102,6 +102,11 @@ internal val DriveLibrary.empty: LibraryEmpty
             tr("未发现重复文件", "No duplicate files found", "重複ファイルはありません", "중복 파일이 없습니다", "未發現重複檔案"),
             "",
             Icons.Outlined.FolderOpen,
+        )
+        DriveLibrary.ACCOUNTS -> LibraryEmpty(
+            tr("暂无已保存的账号", "No saved accounts", "保存済みアカウントはありません", "저장된 계정이 없습니다", "尚無已儲存的帳號"),
+            tr("添加或登录账号后，可从这里浏览对应的网盘", "Add or sign in to an account to browse its drive here", "アカウントを追加またはログインすると、ここからドライブを表示できます", "계정을 추가하거나 로그인하면 여기에서 드라이브를 볼 수 있습니다", "新增或登入帳號後，可在此瀏覽對應的雲端硬碟"),
+            icon,
         )
     }
 

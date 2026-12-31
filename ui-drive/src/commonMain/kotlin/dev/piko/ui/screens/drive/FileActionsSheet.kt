@@ -32,6 +32,7 @@ import dev.piko.shared.data.FolderUsage
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFolder
 import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.DriveActionMenuKeys
 import dev.piko.shared.state.DriveItemName
 import dev.piko.ui.components.ActionTier
 import dev.piko.ui.components.FileListLeadingVisual
@@ -206,6 +207,7 @@ internal fun fileActions(file: FileStat, commands: ItemCommands, on: FileActionH
                 },
                 onClick = open,
                 group = ActionGroup.Open,
+                menuCustomizationKey = DriveActionMenuKeys.OPEN_DOCUMENT,
             ),
         )
     }

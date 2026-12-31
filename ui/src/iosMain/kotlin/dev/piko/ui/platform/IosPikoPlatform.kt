@@ -29,6 +29,7 @@ import dev.piko.data.auth.AppLanguage
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.storage.IosAppDirectories
+import dev.piko.shared.state.TorrentMagnetParser
 import dev.piko.shared.upload.importIosUploadDocument
 import dev.piko.shared.upload.importIosUploadFolder
 import dev.piko.ui.adaptive.FormFactor
@@ -49,6 +50,7 @@ import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.channels.awaitClose
@@ -391,6 +393,80 @@ class IosPikoPlatform(
                 delegate.directories = directories
                 delegate.limitBytes = uploadImportLimitBytes
                 delegate.totalLimitBytes = uploadImportLimitBytes * folderImportFiles
+            }
+        }
+    }
+
+    override val settingsBackupFiles: SettingsBackupFiles = object : SettingsBackupFiles {
+        @Composable
+        override fun rememberExportLauncher(onExported: (ExportFileResult) -> Unit): (String, ByteArray) -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnExported by androidx.compose.runtime.rememberUpdatedState(onExported)
+            return remember(scope) {
+                { fileName, bytes ->
+                    scope.launch {
+                        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "piko-settings-backup.json" }
+                        val target = Path(directories.caches, "exports/$safeName")
+                        val wrote = withContext(Dispatchers.IO) {
+                            runCatching {
+                                target.parent?.let { SystemFileSystem.createDirectories(it) }
+                                SystemFileSystem.sink(target).buffered().use { it.write(bytes) }
+                            }.isSuccess
+                        }
+                        if (!wrote) {
+                            latestOnExported(ExportFileResult.Failed)
+                        } else {
+                            val shared = withContext(Dispatchers.Main) { shareItems(listOf(NSURL.fileURLWithPath(target.toString()))) }
+                            latestOnExported(if (shared) ExportFileResult.HandedOff else ExportFileResult.Failed)
+                        }
+                    }
+                }
+            }
+        }
+
+        @Composable
+        override fun rememberImportLauncher(onImported: (Result<ByteArray>) -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnImported by androidx.compose.runtime.rememberUpdatedState(onImported)
+            val delegate = remember { IosSettingsBackupPickerDelegate() }
+            return remember(scope, delegate) {
+                present@{
+                    val host = IosHostBridge.topViewController() ?: return@present
+                    val picker = UIDocumentPickerViewController(
+                        documentTypes = listOf("public.json", "public.text"),
+                        inMode = UIDocumentPickerMode.UIDocumentPickerModeOpen,
+                    )
+                    picker.allowsMultipleSelection = false
+                    delegate.scope = scope
+                    delegate.onImported = { result -> latestOnImported(result) }
+                    picker.delegate = delegate
+                    host.presentViewController(picker, animated = true, completion = null)
+                }
+            }
+        }
+    }
+
+    override val torrentPicker: TorrentPicker = object : TorrentPicker {
+        @Composable
+        override fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnPicked by androidx.compose.runtime.rememberUpdatedState(onPicked)
+            val latestOnFailure by androidx.compose.runtime.rememberUpdatedState(onFailure)
+            val delegate = remember { IosTorrentPickerDelegate() }
+            return remember(scope, delegate) {
+                present@{
+                    val host = IosHostBridge.topViewController() ?: return@present
+                    val picker = UIDocumentPickerViewController(
+                        documentTypes = listOf("public.item"),
+                        inMode = UIDocumentPickerMode.UIDocumentPickerModeOpen,
+                    )
+                    picker.allowsMultipleSelection = false
+                    delegate.scope = scope
+                    delegate.onPicked = { latestOnPicked(it) }
+                    delegate.onFailure = { latestOnFailure() }
+                    picker.delegate = delegate
+                    host.presentViewController(picker, animated = true, completion = null)
+                }
             }
         }
     }
@@ -823,6 +899,65 @@ private class ScopedUrlLease(
         if (accessed && released.compareAndSet(0, 1)) {
             url.stopAccessingSecurityScopedResource()
         }
+    }
+}
+
+/** Reads a selected settings file while holding the security-scoped document URL lease. */
+@OptIn(kotlinx.cinterop.BetaInteropApi::class)
+private class IosSettingsBackupPickerDelegate : NSObject(), UIDocumentPickerDelegateProtocol {
+    var scope: CoroutineScope? = null
+    var onImported: ((Result<ByteArray>) -> Unit)? = null
+
+    override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+        val url = didPickDocumentsAtURLs.filterIsInstance<NSURL>().firstOrNull() ?: return
+        val scope = scope ?: return
+        val lease = ScopedUrlLease(url, url.startAccessingSecurityScopedResource())
+        val job = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val data = NSData.dataWithContentsOfURL(url) ?: error("Unable to read selected settings file")
+                    require(data.length <= 2_000_000uL) { "Settings backup is too large" }
+                    val length = data.length.toInt()
+                    if (length == 0) return@runCatching ByteArray(0)
+                    val source = data.bytes ?: error("Selected settings file is empty")
+                    ByteArray(length).also { bytes ->
+                        bytes.usePinned { pinned -> platform.posix.memcpy(pinned.addressOf(0), source, data.length) }
+                    }
+                }
+            }
+            onImported?.invoke(result)
+        }
+        job.invokeOnCompletion { lease.release() }
+    }
+}
+
+/** Reads a selected `.torrent` document inside its security-scoped URL and computes its v1 infohash. */
+@OptIn(kotlinx.cinterop.BetaInteropApi::class)
+private class IosTorrentPickerDelegate : NSObject(), UIDocumentPickerDelegateProtocol {
+    var scope: CoroutineScope? = null
+    var onPicked: ((String) -> Unit)? = null
+    var onFailure: (() -> Unit)? = null
+
+    override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+        val url = didPickDocumentsAtURLs.filterIsInstance<NSURL>().firstOrNull() ?: return
+        val scope = scope ?: return
+        val lease = ScopedUrlLease(url, url.startAccessingSecurityScopedResource())
+        val job = scope.launch {
+            val magnet = withContext(Dispatchers.IO) {
+                runCatching {
+                    require(url.pathExtension?.equals("torrent", ignoreCase = true) == true) { "Selected file is not a .torrent" }
+                    val data = NSData.dataWithContentsOfURL(url) ?: error("Unable to read selected torrent")
+                    require(data.length in 1uL..TorrentMagnetParser.MAX_TORRENT_BYTES.toULong()) { "Torrent file size is invalid" }
+                    val length = data.length.toInt()
+                    val source = data.bytes ?: error("Selected torrent is empty")
+                    val bytes = ByteArray(length)
+                    bytes.usePinned { pinned -> platform.posix.memcpy(pinned.addressOf(0), source, data.length) }
+                    TorrentMagnetParser.fromBytes(bytes)
+                }.getOrNull()
+            }
+            if (magnet == null) onFailure?.invoke() else onPicked?.invoke(magnet)
+        }
+        job.invokeOnCompletion { lease.release() }
     }
 }
 

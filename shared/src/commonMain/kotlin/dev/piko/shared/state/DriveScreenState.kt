@@ -16,6 +16,7 @@ import dev.piko.shared.data.ArchiveLocation
 import dev.piko.shared.data.DriveChange
 import dev.piko.shared.data.DriveClipboard
 import dev.piko.shared.data.DriveLibrary
+import dev.piko.shared.data.AccountDriveLocation
 import dev.piko.shared.data.DriveNames
 import dev.piko.shared.data.HistoryKind
 import dev.piko.shared.data.ImportPreviewEntryId
@@ -137,11 +138,19 @@ class DriveScreenState(
 
     val libraryView: DriveLibrary? by derivedStateOf {
         if (ArchiveLocation.of(activeFolderId) != null) null
+        else if (isInsideAccountDrive(activeFolderStack)) null
         else activeFolderStack.library?.takeIf { it.isSession } ?: DriveLibrary.of(activeFolderId)
     }
 
     private val usesFolderStructure: Boolean by derivedStateOf {
         libraryView?.let(sessionListing)?.usesFolderStructure == true
+    }
+
+    private fun isInsideAccountDrive(stack: List<PikoPathBreadcrumb>): Boolean {
+        if (stack.size < 3 || stack.firstOrNull()?.id != DriveLibrary.ACCOUNTS.id) return false
+        val accountFolder = stack.getOrNull(1)?.id ?: return false
+        val account = AccountDriveLocation.accountOf(accountFolder) ?: return false
+        return accountFolder == AccountDriveLocation.accountFolderId(account)
     }
 
     val archiveView: ArchiveLocation? by derivedStateOf { ArchiveLocation.of(activeFolderId) }
@@ -502,6 +511,7 @@ class DriveScreenState(
 
     fun moveToTrash(ids: List<String>) {
         if (!canAcceptAction || refusedInArchive(ids)) return
+        val autoDeleteTrashedItems = preferences.currentSnapshot.autoDeleteTrashedItems
         val distinct = ids.distinct().filter(selectionController::canSelect)
         val (importPreviewIds, nonPreviewIds) = distinct.partition { ImportPreviewEntryId.isEntry(it) || ImportPreviewLocation.of(it) != null }
         val (localIds, cloudCandidateIds) = nonPreviewIds.partition(LocalLocation::isLocal)
@@ -536,7 +546,10 @@ class DriveScreenState(
             if (!submitVaultEdit(removal, clearSelection = false)) return
         }
         if (importPreviewIds.isNotEmpty()) removeFromImportPreview(importPreviewIds)
-        if (real.isNotEmpty()) submitFileAction(FileWriteCommand.Trash(real), clearSelection = false)
+        if (real.isNotEmpty()) {
+            val command = if (autoDeleteTrashedItems) FileWriteCommand.Delete(real) else FileWriteCommand.Trash(real)
+            submitFileAction(command, clearSelection = false)
+        }
         exitSelection()
     }
 

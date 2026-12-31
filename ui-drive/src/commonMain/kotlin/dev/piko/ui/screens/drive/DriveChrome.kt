@@ -82,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -109,6 +110,7 @@ import dev.piko.shared.state.DuplicateFinderState
 import dev.piko.shared.state.DuplicateKind
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.AccountSwitcherMenu
 import dev.piko.ui.components.AdaptiveBar
 import dev.piko.ui.components.BarItem
 import dev.piko.ui.components.ContributePaletteItems
@@ -118,6 +120,8 @@ import dev.piko.ui.components.PinnedPriority
 import dev.piko.ui.components.PrimaryActionFab
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.TooltipIconButton
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.components.iconBarItem
 import dev.piko.ui.components.islandTopStart
 import dev.piko.ui.i18n.stringResource
@@ -249,6 +253,7 @@ internal fun DriveDesktopHeader(
             onUp = state::navigateUp,
             showFolderMap = if (folderMapClosed) onOpenFolderMap else null,
             address = addressBar,
+            accountSwitcher = { AccountSwitcherMenu() },
             search = {
                 ExplorerSearchField(
                     query = state.searchQuery,
@@ -468,6 +473,7 @@ internal fun DriveCompactHeader(
                     else -> null
                 },
                 actions = listOf(
+                    BarItem(key = "account-switcher", priority = PinnedPriority) { AccountSwitcherMenu() },
                     iconBarItem(Icons.Outlined.Search, tr("搜索", "Search", "検索", "검색", "搜尋"), state::openSearch, priority = 30, shortcut = shortcuts.label("F"), key = "search"),
                 ),
             )
@@ -699,10 +705,27 @@ internal fun DriveAddFabMenu(
     isLocalPlace: Boolean = false,
     onPaste: () -> Unit,
     onOpenAddLink: () -> Unit,
+    onOpenLink: (String) -> Unit,
     onNewFolder: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
+    val services = LocalPikoServices.current
+    val torrentPicker = LocalPikoPlatform.current.torrentPicker
+    val quota by services.driveRepository.quotaFlow.collectAsStateWithLifecycle()
+    val showRemaining by services.preferences.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
+    val remaining = quota?.quotas?.cloudDownload?.remaining
     var expanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(torrentPicker, services.driveRepository.currentAccount, showRemaining, expanded) {
+        if (expanded && torrentPicker != null && showRemaining && services.driveRepository.currentAccount != null) {
+            services.driveRepository.getQuota()
+        }
+    }
+    val pickTorrent = torrentPicker?.rememberLauncher(
+        onPicked = onOpenLink,
+        onFailure = {
+            services.postAppNotice(tr("无法读取种子文件", "Unable to read torrent file", "トレントファイルを読み込めません", "토렌트 파일을 읽을 수 없습니다", "無法讀取種子檔案"))
+        },
+    )
     BackHandler(enabled = acceptsNavigation && expanded) { expanded = false }
 
     if (placePrimaryAction != null) {
@@ -744,6 +767,35 @@ internal fun DriveAddFabMenu(
                     icon = { PendingBadge(shown = hasCollapsedAddLinkWork) { Icon(Icons.Outlined.Bolt, contentDescription = null) } },
                     text = { Text(if (hasActiveInstantDraft) tr("继续添加链接", "Add more links", "リンクを追加する", "링크 계속 추가", "繼續新增連結") else tr("添加链接", "Add link", "リンクを追加", "링크 추가", "新增連結")) },
                 )
+            }
+            if (commands.addLink) {
+                pickTorrent?.let { launchPicker ->
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            expanded = false
+                            launchPicker()
+                        },
+                        icon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(tr("从种子文件下载", "Download from .torrent", "トレントファイルからダウンロード", ".torrent 파일에서 다운로드", "從種子檔案下載"))
+                                if (showRemaining && remaining != null) {
+                                    Text(
+                                        tr(
+                                            "今日剩余 $remaining 次云端下载",
+                                            "$remaining cloud downloads remaining today",
+                                            "本日のクラウドダウンロード残り $remaining 回",
+                                            "오늘 클라우드 다운로드 ${remaining}회 남음",
+                                            "今日剩餘 $remaining 次雲端下載",
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
             }
             if (commands.create) {
                 FloatingActionButtonMenuItem(

@@ -121,7 +121,7 @@ internal fun DriveScreenContent(
     var searchFocusRequests by remember { mutableIntStateOf(0) }
     var addressEditRequests by remember { mutableIntStateOf(0) }
 
-    fun goHome() = navigation.updateFolderStack(listOf(PikoDriveRepository.ROOT_BREADCRUMB))
+    fun goHome() = navigation.updateFolderStack(listOf(DriveLibrary.ACCOUNTS.crumb))
     fun backInBrowser(): Boolean {
         if (snapshot.galleryActive) { events.onRequestCloseGallery(); return true }
         if (snapshot.canLeaveOrigin && events.onLibraryLeft != null) { events.onLibraryLeft.invoke(); return true }
@@ -266,7 +266,7 @@ internal fun DriveScreenContent(
     fun newTab(stack: List<PathBreadcrumb>, activate: Boolean = true) { desktopWorkspace?.openTab(stack, activate) }
     fun newRootTab() {
         if (contexts != null) contexts.newFileContext()
-        else newTab(listOf(PikoDriveRepository.ROOT_BREADCRUMB))
+        else newTab(listOf(DriveLibrary.ACCOUNTS.crumb))
     }
     fun cycleTab(step: Int) { if (contexts != null) contexts.cycleContext(step) else desktopWorkspace?.cycleTab(step) }
     val tabsAvailable = desktopWorkspace != null && snapshot.isWorkspaceBrowser
@@ -746,6 +746,7 @@ internal fun DriveScreenContent(
                             isLocalPlace = state.isLocalPlace,
                             onPaste = state::paste,
                             onOpenAddLink = events.onOpenAddLink,
+                            onOpenLink = events.onOpenLink,
                             onNewFolder = events.onRequestNewFolder,
                             onPickFiles = events.onPickFiles,
                         )

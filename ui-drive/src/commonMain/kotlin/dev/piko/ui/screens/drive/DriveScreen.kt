@@ -31,6 +31,7 @@ import dev.piko.data.repository.isPreviewableImage
 import dev.piko.shared.data.ArchiveEntryId
 import dev.piko.shared.data.DriveClipboard
 import dev.piko.shared.data.DriveLibrary
+import dev.piko.shared.state.AccountFolderSessionListing
 import dev.piko.shared.data.LastFolderStack
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.ScrollAnchor
@@ -252,6 +253,9 @@ fun DriveScreen(
     val downloads = rememberDownloadLauncher()
 
     val navigation = browserSession?.navigation ?: workspace
+    val accountListing = remember(navigation, services.clientManager, scope) {
+        AccountFolderSessionListing(navigation, services.clientManager, scope)
+    }
     val isWorkspaceBrowser = navigation is TabNavigation || navigation === workspace
     val duplicateSession = browserSession?.duplicates ?: services.duplicateSession
     val duplicateReport = browserSession?.duplicateReport ?: remember { DuplicateReportViewModel() }
@@ -262,6 +266,7 @@ fun DriveScreen(
             sessionListing = { place ->
                 when (place) {
                     DriveLibrary.DUPLICATES -> duplicateSession.state?.let(duplicateReport::listing)
+                    DriveLibrary.ACCOUNTS -> accountListing
                     else -> null
                 }
             },

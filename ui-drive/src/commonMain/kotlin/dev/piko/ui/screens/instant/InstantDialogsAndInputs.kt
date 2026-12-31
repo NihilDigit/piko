@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +50,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.repository.PathBreadcrumb
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
+import dev.piko.ui.LocalPikoServices
 import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.state.InstantActionKind
 import dev.piko.shared.state.InstantFallback
@@ -127,6 +130,27 @@ internal fun NoticeBanner(notice: PanelNotice) {
 @Composable
 internal fun LinkInput(state: InstantSheetState) {
     val platform = LocalPikoPlatform.current
+    val services = LocalPikoServices.current
+    val quota by services.driveRepository.quotaFlow.collectAsStateWithLifecycle()
+    val showRemaining by services.preferences.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
+    LaunchedEffect(services.driveRepository, services.driveRepository.currentAccount) {
+        if (services.driveRepository.currentAccount != null) services.driveRepository.getQuota()
+    }
+    val remaining = quota?.quotas?.cloudDownload?.remaining ?: state.offlineLeft
+    if (showRemaining && remaining != null) {
+        Text(
+            text = tr(
+                "云端下载今日剩余 $remaining 次",
+                "$remaining cloud downloads remaining today",
+                "クラウドダウンロードの本日の残り $remaining 回",
+                "오늘 클라우드 다운로드 ${remaining}회 남음",
+                "雲端下載今日剩餘 $remaining 次",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     LinkInputField(
         value = state.input,
         hasResolution = state.resolution != null,
