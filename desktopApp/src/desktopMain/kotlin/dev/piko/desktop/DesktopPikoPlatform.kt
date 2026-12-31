@@ -2,6 +2,7 @@ package dev.piko.desktop
 
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.state.TorrentMagnet
 
 import dev.piko.desktop.winrt.WindowsLaunchAtStartup
 import dev.piko.ui.platform.LaunchAtStartup
@@ -82,6 +83,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import dev.piko.ui.platform.PreviewBackend
 import dev.piko.ui.platform.ShortcutModifier
 import dev.piko.ui.platform.UploadPicker
+import dev.piko.ui.platform.TorrentPicker
 import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
@@ -551,6 +553,31 @@ class DesktopPikoPlatform(
                 val owner = activeWindow()
                 scope.launch {
                     pickFolder(owner, null, tr("选择要上传的文件夹", "Choose folder to upload", "アップロードするフォルダーを選択", "업로드할 폴더 선택", "選擇要上傳的資料夾"))?.let { onPicked(it.absolutePath) }
+                }
+            }
+        }
+    }
+
+    override val torrentPicker: TorrentPicker = object : TorrentPicker {
+        @Composable
+        override fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnPicked by rememberUpdatedState(onPicked)
+            val latestOnFailure by rememberUpdatedState(onFailure)
+            return {
+                val owner = activeWindow()
+                scope.launch {
+                    val file = AwtDialogs.chooseFiles(
+                        owner = owner,
+                        title = tr("选择种子文件", "Choose a torrent file", "トレントファイルを選択", "토렌트 파일 선택", "選擇種子檔案"),
+                        multiple = false,
+                        pattern = "*.torrent",
+                        filter = { name -> name.endsWith(".torrent", ignoreCase = true) },
+                    ).singleOrNull()
+                    if (file != null) {
+                        val magnet = withContext(Dispatchers.IO) { TorrentMagnet.fromFile(file) }
+                        if (magnet == null) latestOnFailure() else latestOnPicked(magnet)
+                    }
                 }
             }
         }

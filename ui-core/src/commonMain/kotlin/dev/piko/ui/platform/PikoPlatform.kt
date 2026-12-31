@@ -124,6 +124,9 @@ interface PikoPlatform {
 
     val uploadPicker: UploadPicker
 
+    /** Local .torrent picker that converts the selected file to a BitTorrent v1 magnet link. */
+    val torrentPicker: TorrentPicker? get() = null
+
     /** 只读挂载选择器，返回设备路径或持久化 SAF URI 与展示名。 */
     @Composable
     fun rememberLocalFolderLauncher(onPicked: (String, String) -> Unit): (() -> Unit)? = null
@@ -385,6 +388,12 @@ interface UploadPicker {
 
     @Composable
     fun rememberFolderLauncher(onPicked: (String) -> Unit): () -> Unit
+}
+
+/** Pick a local .torrent file and return its magnet link. Unsupported platforms leave this null. */
+interface TorrentPicker {
+    @Composable
+    fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit
 }
 
 /**

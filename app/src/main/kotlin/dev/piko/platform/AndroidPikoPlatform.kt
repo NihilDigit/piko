@@ -52,6 +52,7 @@ import dev.piko.BuildConfig
 import dev.piko.data.auth.AppLanguage
 import dev.piko.data.auth.SessionManager
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.state.TorrentMagnet
 import java.util.concurrent.ConcurrentHashMap
 import dev.piko.shared.media.player.ImportedSubtitleFontStore
 import dev.piko.shared.media.player.OpenTypeFontParser
@@ -80,6 +81,7 @@ import dev.piko.ui.platform.PlayerNetworkType
 import dev.piko.ui.platform.PlayerSystemStatusInfo
 import dev.piko.ui.platform.PreviewBackend
 import dev.piko.ui.platform.UploadPicker
+import dev.piko.ui.platform.TorrentPicker
 import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
@@ -294,6 +296,8 @@ class AndroidPikoPlatform(
     override val downloadLocation: DownloadLocationPicker = AndroidDownloadLocation()
 
     override val uploadPicker: UploadPicker = AndroidUploadPicker()
+
+    override val torrentPicker: TorrentPicker = AndroidTorrentPicker()
 
     @Composable
     override fun rememberLocalFolderLauncher(onPicked: (String, String) -> Unit): () -> Unit {
@@ -1064,6 +1068,34 @@ class AndroidPikoPlatform(
         private fun persistReadPermission(uri: Uri) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 .onFailure { PikoLog.w(TAG, "Failed to persist upload read URI permission (authority=${uri.authority})", it) }
+        }
+    }
+
+    private inner class AndroidTorrentPicker : TorrentPicker {
+        @Composable
+        override fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnPicked by rememberUpdatedState(onPicked)
+            val latestOnFailure by rememberUpdatedState(onFailure)
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val magnet = try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                TorrentMagnet.readBoundedBytes(stream, TorrentMagnet.MAX_TORRENT_BYTES)
+                            }
+                        }
+                        bytes?.let(TorrentMagnet::fromBytes)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (magnet == null) latestOnFailure() else latestOnPicked(magnet)
+                }
+            }
+            return { launcher.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }
         }
     }
 

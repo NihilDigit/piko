@@ -211,7 +211,7 @@ interface PikoUserPreferences {
     val autoDeleteTrashedItemsFlow: Flow<Boolean> get() = flowOf(false)
     suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {}
 
-    /** Show the active account's remaining cloud downloads above the add-link field. Device-local, on by default. */
+    /** Show the active account's remaining cloud downloads above the add-link field and in the plus menu. Device-local, on by default. */
     val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> get() = flowOf(true)
     suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {}
 

@@ -746,6 +746,7 @@ internal fun DriveScreenContent(
                             isLocalPlace = state.isLocalPlace,
                             onPaste = state::paste,
                             onOpenAddLink = events.onOpenAddLink,
+                            onOpenLink = events.onOpenLink,
                             onNewFolder = events.onRequestNewFolder,
                             onPickFiles = events.onPickFiles,
                         )
