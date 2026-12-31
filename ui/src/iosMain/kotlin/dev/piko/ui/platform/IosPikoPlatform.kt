@@ -29,6 +29,7 @@ import dev.piko.data.auth.AppLanguage
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.storage.IosAppDirectories
+import dev.piko.shared.state.TorrentMagnetParser
 import dev.piko.shared.upload.importIosUploadDocument
 import dev.piko.shared.upload.importIosUploadFolder
 import dev.piko.ui.adaptive.FormFactor
@@ -438,6 +439,31 @@ class IosPikoPlatform(
                     picker.allowsMultipleSelection = false
                     delegate.scope = scope
                     delegate.onImported = { result -> latestOnImported(result) }
+                    picker.delegate = delegate
+                    host.presentViewController(picker, animated = true, completion = null)
+                }
+            }
+        }
+    }
+
+    override val torrentPicker: TorrentPicker = object : TorrentPicker {
+        @Composable
+        override fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnPicked by androidx.compose.runtime.rememberUpdatedState(onPicked)
+            val latestOnFailure by androidx.compose.runtime.rememberUpdatedState(onFailure)
+            val delegate = remember { IosTorrentPickerDelegate() }
+            return remember(scope, delegate) {
+                present@{
+                    val host = IosHostBridge.topViewController() ?: return@present
+                    val picker = UIDocumentPickerViewController(
+                        documentTypes = listOf("public.item"),
+                        inMode = UIDocumentPickerMode.UIDocumentPickerModeOpen,
+                    )
+                    picker.allowsMultipleSelection = false
+                    delegate.scope = scope
+                    delegate.onPicked = { latestOnPicked(it) }
+                    delegate.onFailure = { latestOnFailure() }
                     picker.delegate = delegate
                     host.presentViewController(picker, animated = true, completion = null)
                 }
@@ -900,6 +926,36 @@ private class IosSettingsBackupPickerDelegate : NSObject(), UIDocumentPickerDele
                 }
             }
             onImported?.invoke(result)
+        }
+        job.invokeOnCompletion { lease.release() }
+    }
+}
+
+/** Reads a selected `.torrent` document inside its security-scoped URL and computes its v1 infohash. */
+@OptIn(kotlinx.cinterop.BetaInteropApi::class)
+private class IosTorrentPickerDelegate : NSObject(), UIDocumentPickerDelegateProtocol {
+    var scope: CoroutineScope? = null
+    var onPicked: ((String) -> Unit)? = null
+    var onFailure: (() -> Unit)? = null
+
+    override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+        val url = didPickDocumentsAtURLs.filterIsInstance<NSURL>().firstOrNull() ?: return
+        val scope = scope ?: return
+        val lease = ScopedUrlLease(url, url.startAccessingSecurityScopedResource())
+        val job = scope.launch {
+            val magnet = withContext(Dispatchers.IO) {
+                runCatching {
+                    require(url.pathExtension?.equals("torrent", ignoreCase = true) == true) { "Selected file is not a .torrent" }
+                    val data = NSData.dataWithContentsOfURL(url) ?: error("Unable to read selected torrent")
+                    require(data.length in 1uL..TorrentMagnetParser.MAX_TORRENT_BYTES.toULong()) { "Torrent file size is invalid" }
+                    val length = data.length.toInt()
+                    val source = data.bytes ?: error("Selected torrent is empty")
+                    val bytes = ByteArray(length)
+                    bytes.usePinned { pinned -> platform.posix.memcpy(pinned.addressOf(0), source, data.length) }
+                    TorrentMagnetParser.fromBytes(bytes)
+                }.getOrNull()
+            }
+            if (magnet == null) onFailure?.invoke() else onPicked?.invoke(magnet)
         }
         job.invokeOnCompletion { lease.release() }
     }

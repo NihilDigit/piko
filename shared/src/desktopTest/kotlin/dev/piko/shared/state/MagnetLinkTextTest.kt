@@ -108,10 +108,9 @@ class MagnetLinkTextTest {
 
     @Test
     fun `torrent file bytes derive infohash magnet and reject malformed input`() {
-        assertEquals(
-            "magnet:?xt=urn:btih:500a68f42941ca214ba78490c1f5aafbaec5581e&dn=%E7%95%AA%E5%89%A7%20S01",
-            TorrentMagnet.fromBytes(torrent),
-        )
+        val expected = "magnet:?xt=urn:btih:500a68f42941ca214ba78490c1f5aafbaec5581e&dn=%E7%95%AA%E5%89%A7%20S01"
+        assertEquals(expected, TorrentMagnetParser.fromBytes(torrent))
+        assertEquals(expected, TorrentMagnet.fromBytes(torrent))
         assertNull(TorrentMagnet.fromBytes("hello".toByteArray()))
         assertNull(TorrentMagnet.fromBytes(torrent.copyOf(40)))
         assertNull(TorrentMagnet.fromBytes("d4:infod4:name2147483647:aee".toByteArray()))

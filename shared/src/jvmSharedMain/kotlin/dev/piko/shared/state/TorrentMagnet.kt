@@ -4,8 +4,6 @@ import dev.piko.shared.log.PikoLog
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.net.URLEncoder
-import java.security.MessageDigest
 
 /**
  * 把 .torrent 文件换成磁力链接。离线任务只吃磁力 URL，SDK 也没有上传种子的接口，但 infohash
@@ -16,9 +14,7 @@ import java.security.MessageDigest
  */
 object TorrentMagnet {
     private const val TAG = "TorrentMagnet"
-    const val MAX_TORRENT_BYTES: Int = 16 * 1024 * 1024
-    private const val MAX_BENCODE_DEPTH: Int = 64
-    private const val MAX_LENGTH_DIGITS: Int = 9
+    const val MAX_TORRENT_BYTES: Int = TorrentMagnetParser.MAX_TORRENT_BYTES
 
     fun fromFile(file: File): String? {
         if (!file.isFile) return null
@@ -66,130 +62,7 @@ object TorrentMagnet {
             PikoLog.d(TAG, "Rejected oversized torrent payload (${bytes.size} bytes)")
             return null
         }
-        return runCatching { parse(bytes) }
-            .onFailure { PikoLog.d(TAG, "Failed to parse torrent (${bytes.size} bytes, ${it::class.simpleName}): ${it.message}") }
-            .getOrNull()
+        return TorrentMagnetParser.fromBytes(bytes)
             .also { if (it == null) PikoLog.d(TAG, "Torrent did not yield a valid v1 infohash (${bytes.size} bytes)") }
-    }
-
-    private fun parse(bytes: ByteArray): String? {
-        val scanner = Scanner(bytes)
-        if (bytes.firstOrNull() != 'd'.code.toByte()) return null
-        scanner.pos = 1
-        var infoRange: IntRange? = null
-        var name: String? = null
-        while (scanner.pos < bytes.size && bytes[scanner.pos] != 'e'.code.toByte()) {
-            val key = String(scanner.readString(), Charsets.UTF_8)
-            val start = scanner.pos
-            if (key == "info") {
-                name = scanner.findNameInInfo()
-                scanner.pos = start
-            }
-            scanner.skipValue(depth = 1)
-            if (key == "info") infoRange = start until scanner.pos
-        }
-        require(scanner.pos < bytes.size && bytes[scanner.pos] == 'e'.code.toByte()) {
-            "Unterminated top-level torrent dictionary"
-        }
-        val range = infoRange ?: return null
-        val sha1 = MessageDigest.getInstance("SHA-1")
-        sha1.update(bytes, range.first, range.last - range.first + 1)
-        val hash = sha1.digest()
-        val hex = hash.joinToString("") { "%02x".format(it) }
-        // 按字符集名的重载：取 Charset 的那个 Android 到 API 33 才有，minSdk 是 26
-        val displayName = name?.let { "&dn=" + URLEncoder.encode(it, "UTF-8").replace("+", "%20") }.orEmpty()
-        return "magnet:?xt=urn:btih:$hex$displayName"
-    }
-
-    private class Scanner(val bytes: ByteArray) {
-        var pos = 0
-
-        private fun parseLength(): Pair<Int, Int> {
-            var colon = -1
-            val limit = minOf(bytes.size, pos + MAX_LENGTH_DIGITS + 1)
-            for (i in pos until limit) {
-                if (bytes[i] == ':'.code.toByte()) {
-                    colon = i
-                    break
-                }
-            }
-            require(colon > pos) { "Missing or empty bencode string length" }
-            if (colon - pos > 1 && bytes[pos] == '0'.code.toByte()) {
-                throw IllegalArgumentException("Leading zero in bencode string length")
-            }
-            var length = 0
-            for (i in pos until colon) {
-                val digit = bytes[i].toInt() - '0'.code
-                require(digit in 0..9) { "Invalid bencode string length digit" }
-                length = length * 10 + digit
-            }
-            val start = colon + 1
-            require(length >= 0 && length <= bytes.size - start) { "String length exceeds remaining torrent bytes" }
-            return start to length
-        }
-
-        fun readString(): ByteArray {
-            val (start, length) = parseLength()
-            pos = start + length
-            return bytes.copyOfRange(start, pos)
-        }
-
-        fun skipString() {
-            val (start, length) = parseLength()
-            pos = start + length
-        }
-
-        fun skipValue(depth: Int = 0) {
-            require(depth < MAX_BENCODE_DEPTH) { "Bencode nesting depth exceeds $MAX_BENCODE_DEPTH" }
-            require(pos < bytes.size) { "Unexpected end of torrent while skipping value" }
-            when (bytes[pos].toInt().toChar()) {
-                'i' -> skipInteger()
-                'l', 'd' -> {
-                    pos++
-                    while (pos < bytes.size && bytes[pos] != 'e'.code.toByte()) {
-                        skipValue(depth + 1)
-                    }
-                    require(pos < bytes.size && bytes[pos] == 'e'.code.toByte()) { "Unterminated bencode container" }
-                    pos++
-                }
-                else -> skipString()
-            }
-        }
-
-        private fun skipInteger() {
-            pos++
-            val start = pos
-            if (pos < bytes.size && bytes[pos] == '-'.code.toByte()) pos++
-            val digitStart = pos
-            while (pos < bytes.size && bytes[pos] != 'e'.code.toByte()) {
-                val ch = bytes[pos].toInt().toChar()
-                require(ch in '0'..'9') { "Invalid character in bencode integer" }
-                pos++
-            }
-            require(pos > digitStart && pos < bytes.size && bytes[pos] == 'e'.code.toByte()) {
-                "Malformed or unterminated bencode integer"
-            }
-            if (bytes[start] == '-'.code.toByte()) {
-                require(bytes[digitStart] != '0'.code.toByte()) { "Negative zero in bencode integer" }
-            } else if (pos - digitStart > 1) {
-                require(bytes[digitStart] != '0'.code.toByte()) { "Leading zero in bencode integer" }
-            }
-            pos++
-        }
-
-        /** 当前位置是 info 字典，取它的 name 作显示名，读完位置不复原，由调用方复原。 */
-        fun findNameInInfo(): String? {
-            if (pos >= bytes.size || bytes[pos] != 'd'.code.toByte()) return null
-            pos++
-            while (pos < bytes.size && bytes[pos] != 'e'.code.toByte()) {
-                val key = String(readString(), Charsets.UTF_8)
-                require(pos < bytes.size) { "Unexpected end of info dictionary" }
-                if (key == "name" && bytes[pos].toInt().toChar() in '0'..'9') {
-                    return String(readString(), Charsets.UTF_8)
-                }
-                skipValue(depth = 2)
-            }
-            return null
-        }
     }
 }
