@@ -25,6 +25,8 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoTreeDatabaseFactory
 import dev.piko.shared.data.PikoAccountRepository
 import dev.piko.shared.data.PikoClientManager
+import dev.piko.shared.data.AccountDriveLocation
+import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.PreviewTempFolder
 import dev.piko.shared.data.TaskRepository
 import dev.piko.shared.download.DownloadService
@@ -109,6 +111,7 @@ class PikoServices(
 
     // 不随任何界面结束的后台工作：离线任务的跟踪与 Piko-Temp 的清理
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val accountNavigationScope = CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate)
 
     /** 统一缓存管理引擎（图片、播放分块、雪碧图、信息流、目录树统计与 LRU+TTL 自动清理）。 */
     val cacheManager: dev.piko.shared.media.cache.PikoCacheManager = cacheManager
@@ -156,7 +159,41 @@ class PikoServices(
     val vaultEntryEdits = dev.piko.shared.state.VaultEntryMutations(
         driveRepository, CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate),
     )
-    val driveWorkspace by lazy { dev.piko.shared.presentation.DriveWorkspace(driveRepository, cacheStore, backgroundScope) }
+    val driveWorkspace by lazy {
+        dev.piko.shared.presentation.DriveWorkspace(
+            driveRepository,
+            cacheStore,
+            backgroundScope,
+            homeStack = listOf(DriveLibrary.ACCOUNTS.crumb),
+            accountDisplayName = { account -> clientManager.accounts.value.find(account)?.displayName ?: account },
+        )
+    }
+
+    /** Switch accounts and open that account's virtual My Drive location. This scope survives the screen replacement. */
+    fun openDriveAccount(account: String) {
+        accountNavigationScope.launch {
+            clientManager.switchTo(account)
+                .onSuccess {
+                    driveWorkspace.bindActivatedAccount(account)
+                    val displayName = clientManager.accounts.value.find(account)?.displayName ?: account
+                    driveWorkspace.updateFolderStack(AccountDriveLocation.pathToDriveRoot(account, displayName))
+                }
+                .onFailure { clientManager.beginAddingAccount(account) }
+        }
+    }
+
+    /** Open an account's virtual folder above My Drive so actions there resolve to that account's root. */
+    fun openDriveAccountFolder(account: String) {
+        accountNavigationScope.launch {
+            clientManager.switchTo(account)
+                .onSuccess {
+                    driveWorkspace.bindActivatedAccount(account)
+                    val displayName = clientManager.accounts.value.find(account)?.displayName ?: account
+                    driveWorkspace.updateFolderStack(AccountDriveLocation.pathToAccountFolder(account, displayName))
+                }
+                .onFailure { clientManager.beginAddingAccount(account) }
+        }
+    }
     val libraryCoordinator: LibraryCoordinator = LibraryCoordinator(
         driveRepository = driveRepository,
         preferences = preferences,

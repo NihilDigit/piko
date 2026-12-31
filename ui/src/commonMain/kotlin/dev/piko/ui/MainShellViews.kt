@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
@@ -59,6 +61,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
+import androidx.compose.material3.ShortNavigationBarDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
@@ -133,11 +138,13 @@ import dev.piko.ui.screens.drive.icon
 import dev.piko.ui.screens.drive.selectedIcon
 import dev.piko.ui.screens.files.FilesScreen
 import dev.piko.ui.screens.settings.ProfileScreen
+import dev.piko.ui.screens.settings.Avatar
 import dev.piko.ui.screens.transfers.TransfersScreen
 import dev.piko.ui.theme.LocalPikoMotion
 import dev.piko.ui.theme.ThemeMode
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
+import dev.piko.ui.theme.isDark
 import dev.piko.ui.theme.frame
 import kotlinx.coroutines.launch
 import dev.piko.ui.workbench.ClaimDialog
@@ -230,8 +237,10 @@ internal fun MainHomeContent(
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
+    val appearance = LocalAppearance.current
+    val pureBlackNavigation = appearance.pureBlack && appearance.isDark()
     val renderer = LocalNativeHomeNavigation.current
-    val useNative = if (renderer == null || sidebarMode || heightCompact || LocalAppearance.current.isEInk) {
+    val useNative = if (renderer == null || sidebarMode || heightCompact || appearance.isEInk || pureBlackNavigation) {
         false
     } else {
         val size = LocalWindowInfo.current.containerSize
@@ -341,6 +350,13 @@ internal fun MainHomeContent(
             NavigationSuiteScaffold(
                 modifier = if (showBar && !underlap) Modifier.padding(bottom = clearance) else Modifier,
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
+                navigationSuiteColors = NavigationSuiteDefaults.colors(
+                    shortNavigationBarContainerColor = if (pureBlackNavigation) {
+                        MaterialTheme.colorScheme.background
+                    } else {
+                        ShortNavigationBarDefaults.containerColor
+                    },
+                ),
                 navigationItems = {
                     MainTab.entries.forEach { tab ->
                         val selected = currentTab == tab
@@ -367,14 +383,16 @@ internal fun MainHomeContent(
         }
 
         if (showBar && renderer != null) {
-            renderer.Bar(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(barHeight),
-                selected = currentTab,
-                badge = transferBadge(activeTransferCount, currentTab == MainTab.TRANSFERS),
-                onClick = onTabClick,
-            )
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(barHeight)) {
+                renderer.Bar(
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(barHeight),
+                    selected = currentTab,
+                    badge = transferBadge(activeTransferCount, currentTab == MainTab.TRANSFERS),
+                    onClick = onTabClick,
+                )
+            }
         }
 
         BackHandler(enabled = feedFullScreen, onBack = onRequestCloseFeed)

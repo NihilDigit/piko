@@ -236,6 +236,11 @@ class StoredPikoPreferences(
     private val nameParsing = MutableStateFlow(settings.get(KEY_NAME_PARSING, "true").toBoolean())
     private val bundleSubtitles = MutableStateFlow(settings.get(KEY_BUNDLE_SUBTITLES, "true").toBoolean())
     private val autoCleanNames = MutableStateFlow(settings.get(KEY_AUTO_CLEAN_NAMES, "false").toBoolean())
+    private val autoDeleteTrashedItems = MutableStateFlow(settings.get(KEY_AUTO_DELETE_TRASHED_ITEMS) == "true")
+    private val showMoveToTrashBesideStar = MutableStateFlow(settings.get(KEY_SHOW_MOVE_TO_TRASH_BESIDE_STAR) == "true")
+    private val showCloudDownloadRemainingInAddLink = MutableStateFlow(settings.get(KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK, "true").toBoolean())
+    private val showStorageUsagePieInAccountMenu = MutableStateFlow(settings.get(KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU, "true").toBoolean())
+    private val driveActionMenuCustomization = MutableStateFlow(settings.get(KEY_DRIVE_ACTION_MENU_CUSTOMIZATION))
     private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean())
     private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean())
     private val themeMode = MutableStateFlow(settings.get(KEY_THEME_MODE).ifEmpty { null })
@@ -434,6 +439,36 @@ class StoredPikoPreferences(
         autoCleanNames.value = enabled
     }
 
+    override val autoDeleteTrashedItemsFlow: Flow<Boolean> = autoDeleteTrashedItems.asStateFlow()
+    override suspend fun setAutoDeleteTrashedItems(enabled: Boolean) {
+        settings.set(KEY_AUTO_DELETE_TRASHED_ITEMS, enabled.toString())
+        autoDeleteTrashedItems.value = enabled
+    }
+
+    override val showMoveToTrashBesideStarFlow: Flow<Boolean> = showMoveToTrashBesideStar.asStateFlow()
+    override suspend fun setShowMoveToTrashBesideStar(show: Boolean) {
+        settings.set(KEY_SHOW_MOVE_TO_TRASH_BESIDE_STAR, show.toString())
+        showMoveToTrashBesideStar.value = show
+    }
+
+    override val showCloudDownloadRemainingInAddLinkFlow: Flow<Boolean> = showCloudDownloadRemainingInAddLink.asStateFlow()
+    override suspend fun setShowCloudDownloadRemainingInAddLink(show: Boolean) {
+        settings.set(KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK, show.toString())
+        showCloudDownloadRemainingInAddLink.value = show
+    }
+
+    override val showStorageUsagePieInAccountMenuFlow: Flow<Boolean> = showStorageUsagePieInAccountMenu.asStateFlow()
+    override suspend fun setShowStorageUsagePieInAccountMenu(show: Boolean) {
+        settings.set(KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU, show.toString())
+        showStorageUsagePieInAccountMenu.value = show
+    }
+
+    override val driveActionMenuCustomizationFlow: Flow<String> = driveActionMenuCustomization.asStateFlow()
+    override suspend fun setDriveActionMenuCustomization(value: String) {
+        settings.set(KEY_DRIVE_ACTION_MENU_CUSTOMIZATION, value)
+        driveActionMenuCustomization.value = value
+    }
+
     override val settingsSyncFlow: Flow<Boolean> = settingsSync.asStateFlow()
     override suspend fun setSettingsSyncEnabled(enabled: Boolean) {
         settings.set(KEY_SETTINGS_SYNC, enabled.toString())
@@ -477,6 +512,10 @@ class StoredPikoPreferences(
             themeMode = themeMode.value,
             themeSeed = themeSeed.value,
             pureBlack = pureBlack.value,
+            autoDeleteTrashedItems = autoDeleteTrashedItems.value,
+            showMoveToTrashBesideStar = showMoveToTrashBesideStar.value,
+            showCloudDownloadRemainingInAddLink = showCloudDownloadRemainingInAddLink.value,
+            showStorageUsagePieInAccountMenu = showStorageUsagePieInAccountMenu.value,
             einkMode = einkMode.value,
             spoilerBlurEnabled = spoiler.value,
             reduceMotion = reduceMotion.value,
@@ -922,6 +961,11 @@ class StoredPikoPreferences(
         const val KEY_HEURISTIC = "ui.heuristicFilter"
         const val KEY_BUNDLE_SUBTITLES = "ui.bundleSubtitles"
         const val KEY_AUTO_CLEAN_NAMES = "drive.autoCleanNames"
+        const val KEY_AUTO_DELETE_TRASHED_ITEMS = "drive.autoDeleteTrashedItems"
+        const val KEY_SHOW_MOVE_TO_TRASH_BESIDE_STAR = "drive.showMoveToTrashBesideStar"
+        const val KEY_SHOW_CLOUD_DOWNLOAD_REMAINING_IN_ADD_LINK = "drive.showCloudDownloadRemainingInAddLink"
+        const val KEY_SHOW_STORAGE_USAGE_PIE_IN_ACCOUNT_MENU = "ui.showStorageUsagePieInAccountMenu"
+        const val KEY_DRIVE_ACTION_MENU_CUSTOMIZATION = "drive.actionMenuCustomization"
         const val KEY_SETTINGS_SYNC = "sync.settings"
         const val KEY_SYNC_PLAY_HISTORY = "player.syncPlayHistory"
         const val KEY_NAME_PARSING = "ui.nameParsing"

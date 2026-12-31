@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import dev.piko.shared.data.DriveLibrary
+import dev.piko.shared.data.PikoClientManager
 import dev.piko.shared.presentation.DriveNavigation
 import dev.piko.shared.presentation.LibraryNavigation
 import dev.piko.shared.data.PikoDriveRepository
@@ -37,6 +38,7 @@ class DriveBrowserSession(
     receiving: dev.piko.shared.presentation.ReceivingActivity? = null,
     instantSession: InstantSession? = null,
     addLinkOwnerTabId: () -> Long? = { null },
+    clientManager: PikoClientManager? = null,
 ) {
     val duplicateReport = dev.piko.shared.presentation.DuplicateReportViewModel()
     private val account = repository.currentAccount
@@ -47,12 +49,17 @@ class DriveBrowserSession(
         library != null -> LibraryNavigation(repository, library, scope)
         else -> requireNotNull(fileNavigation) { "文件页需要由工作区提供导航上下文" }
     }
+    private val accountListing = clientManager?.let { AccountFolderSessionListing(navigation, it, scope) }
     val gallery = GallerySession(repository, scope)
     var initialized by mutableStateOf(false)
     val state = DriveScreenState(
         repository, preferences, scope,
         sessionListing = { place ->
-            if (place == DriveLibrary.DUPLICATES) duplicates.state?.let(duplicateReport::listing) else null
+            when (place) {
+                DriveLibrary.DUPLICATES -> duplicates.state?.let(duplicateReport::listing)
+                DriveLibrary.ACCOUNTS -> accountListing
+                else -> null
+            }
         },
         archives = archives,
         navigation = navigation,

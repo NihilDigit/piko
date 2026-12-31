@@ -19,11 +19,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Badge
@@ -71,6 +73,7 @@ val DriveLibrary.icon: ImageVector
         DriveLibrary.HISTORY -> Icons.Outlined.PlayCircle
         DriveLibrary.TRASH -> Icons.Outlined.Delete
         DriveLibrary.DUPLICATES -> Icons.Outlined.FileCopy
+        DriveLibrary.ACCOUNTS -> Icons.Outlined.Person
     }
 
 val DriveLibrary.selectedIcon: ImageVector
@@ -80,6 +83,7 @@ val DriveLibrary.selectedIcon: ImageVector
         DriveLibrary.HISTORY -> Icons.Filled.PlayCircle
         DriveLibrary.TRASH -> Icons.Filled.Delete
         DriveLibrary.DUPLICATES -> Icons.Filled.FileCopy
+        DriveLibrary.ACCOUNTS -> Icons.Filled.Person
     }
 
 /** 侧边栏收起成窄轨：各行只保留图标，名称放入悬停提示，分组标题换为细线。 */

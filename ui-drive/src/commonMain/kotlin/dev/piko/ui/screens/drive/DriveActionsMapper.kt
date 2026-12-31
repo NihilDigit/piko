@@ -55,6 +55,7 @@ import dev.piko.shared.state.DriveScreenState
 import dev.piko.shared.state.FolderStructureMode
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.DriveActionMenuKeys
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.platform.ShortcutModifier
@@ -181,6 +182,7 @@ internal fun buildImportPreviewActions(
             { state.removeFromImportPreview(ids) },
             destructive = true,
             shortLabel = tr("不保存", "Do not save", "保存しない", "저장 안 함", "不儲存"),
+            menuCustomizationKey = DriveActionMenuKeys.SKIP_IMPORT,
         ),
     )
 }
@@ -227,7 +229,7 @@ internal fun buildVirtualFolderActions(
     intents: DriveItemActionIntents,
 ): List<SheetAction> = buildList {
     if (revealAction != null) add(revealAction)
-    add(SheetAction(Icons.Outlined.FolderOpen, tr("打开", "Open", "開く", "열기", "開啟"), { state.openFolder(file.id, file.name) }, group = ActionGroup.Open))
+    add(SheetAction(Icons.Outlined.FolderOpen, tr("打开", "Open", "開く", "열기", "開啟"), { state.openFolder(file.id, file.name) }, group = ActionGroup.Open, menuCustomizationKey = DriveActionMenuKeys.OPEN_FOLDER))
     intents.onOpenInNewTab?.let { open -> add(DriveActions.openInNewTab { open(file) }) }
     add(
         SheetAction(
@@ -235,6 +237,7 @@ internal fun buildVirtualFolderActions(
             tr("以瀑布流浏览", "Browse in gallery", "ギャラリーで表示", "갤러리에서 보기", "以瀑布流瀏覽"),
             { intents.onOpenFolderInGallery(file) },
             group = ActionGroup.Open,
+            menuCustomizationKey = DriveActionMenuKeys.BROWSE_GALLERY,
         ),
     )
     val openFolderFeed = intents.onOpenFolderInFeed
@@ -245,6 +248,7 @@ internal fun buildVirtualFolderActions(
                 tr("以信息流浏览", "Browse in feed", "フィードで表示", "피드에서 보기", "以資訊流瀏覽"),
                 { openFolderFeed(file) },
                 group = ActionGroup.Open,
+                menuCustomizationKey = DriveActionMenuKeys.BROWSE_FEED,
             ),
         )
     }
@@ -310,6 +314,7 @@ internal fun buildSelectionActions(
                 selectedGalleryLabelOf(galleryCandidates, intents.galleryShowImages),
                 { intents.onOpenSelectedGallery(files) },
                 group = ActionGroup.Open,
+                menuCustomizationKey = DriveActionMenuKeys.BROWSE_GALLERY,
             ),
         )
     }
@@ -322,6 +327,7 @@ internal fun buildSelectionActions(
                     tr("以信息流浏览所选视频", "Browse selected in feed", "選択した動画をフィードで表示", "선택한 동영상을 피드에서 보기", "以資訊流瀏覽所選影片"),
                     { openFeed(files) },
                     group = ActionGroup.Open,
+                    menuCustomizationKey = DriveActionMenuKeys.BROWSE_FEED,
                 ),
             )
         }
@@ -383,6 +389,7 @@ internal fun buildDriveOperations(
                     tr("在所在文件夹中显示", "Show in containing folder", "保存先フォルダーで表示", "포함된 폴더에서 보기", "在所在資料夾中顯示"),
                     { intents.onRevealFromGalleryOrLibrary(file) },
                     group = ActionGroup.Open,
+                    menuCustomizationKey = DriveActionMenuKeys.REVEAL_IN_DRIVE,
                 ),
             )
         }
@@ -395,6 +402,7 @@ internal fun buildDriveOperations(
                         selectedGalleryLabelOf(galleryItems, intents.galleryShowImages),
                         { intents.onOpenSelectedGallery(galleryItems) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.BROWSE_GALLERY,
                     ),
                 )
             }
@@ -407,6 +415,7 @@ internal fun buildDriveOperations(
                         tr("以信息流浏览所选视频", "Browse selected videos in feed", "選択した動画をフィードで表示", "선택한 동영상을 피드에서 보기", "以資訊流瀏覽所選影片"),
                         { openFeed(videos) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.BROWSE_FEED,
                     ),
                 )
             }
@@ -423,6 +432,7 @@ internal fun buildDriveOperations(
                         tr("移入系统回收站", "Move to system trash", "システムのゴミ箱へ移動", "시스템 휴지통으로 이동", "移入系統資源回收筒"),
                         { state.moveToTrash(ids) },
                         destructive = true,
+                        menuCustomizationKey = DriveActionMenuKeys.SYSTEM_TRASH,
                     ),
                 )
             }
@@ -440,6 +450,7 @@ internal fun buildDriveOperations(
                             )
                         },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.PLAY,
                     ),
                 )
             }
@@ -450,6 +461,7 @@ internal fun buildDriveOperations(
                         tr("查看图片", "View image", "画像を表示", "이미지 보기", "檢視圖片"),
                         { intents.onPreviewImage(file) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.VIEW_IMAGE,
                     ),
                 )
             }
@@ -460,6 +472,7 @@ internal fun buildDriveOperations(
                         tr("阅读", "Read", "閲覧", "읽기", "閱讀"),
                         { intents.onOpenDocument(file) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.OPEN_DOCUMENT,
                     ),
                 )
             } else if (file.isHtmlDocument()) {
@@ -469,11 +482,12 @@ internal fun buildDriveOperations(
                         tr("打开网页", "Open web page", "ウェブページを開く", "웹 페이지 열기", "開啟網頁"),
                         { intents.onOpenDocument(file) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.OPEN_DOCUMENT,
                     ),
                 )
             }
             if (file.isFolder) {
-                add(SheetAction(Icons.Outlined.FolderOpen, tr("打开", "Open", "開く", "열기", "開啟"), { state.openFolder(file.id, file.name) }, group = ActionGroup.Open))
+                add(SheetAction(Icons.Outlined.FolderOpen, tr("打开", "Open", "開く", "열기", "開啟"), { state.openFolder(file.id, file.name) }, group = ActionGroup.Open, menuCustomizationKey = DriveActionMenuKeys.OPEN_FOLDER))
                 intents.onOpenInNewTab?.let { open -> add(DriveActions.openInNewTab { open(file) }) }
                 add(
                     SheetAction(
@@ -481,6 +495,7 @@ internal fun buildDriveOperations(
                         tr("以瀑布流浏览", "Browse in gallery", "ギャラリーで表示", "갤러리에서 보기", "以瀑布流瀏覽"),
                         { intents.onOpenFolderInGallery(file) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.BROWSE_GALLERY,
                     ),
                 )
                 val openFolderFeed = intents.onOpenFolderInFeed
@@ -491,6 +506,7 @@ internal fun buildDriveOperations(
                             tr("以信息流浏览", "Browse in feed", "フィードで表示", "피드에서 보기", "以資訊流瀏覽"),
                             { openFolderFeed(file) },
                             group = ActionGroup.Open,
+                            menuCustomizationKey = DriveActionMenuKeys.BROWSE_FEED,
                         ),
                     )
                 }
@@ -519,6 +535,7 @@ internal fun buildDriveOperations(
                         tr("在文件管理器中显示", "Show in file manager", "ファイルマネージャーで表示", "파일 관리자에서 표시", "在檔案管理員中顯示"),
                         { intents.onRevealLocalInFileManager(file.id) },
                         group = ActionGroup.Open,
+                        menuCustomizationKey = DriveActionMenuKeys.SHOW_IN_FILE_MANAGER,
                     ),
                 )
             }
@@ -532,6 +549,7 @@ internal fun buildDriveOperations(
                         tr("取消挂载", "Unmount", "マウント解除", "마운트 해제", "取消掛載"),
                         { intents.onUnmountLocal(file.id) },
                         destructive = true,
+                        menuCustomizationKey = DriveActionMenuKeys.UNMOUNT,
                     ),
                 )
             } else if (state.isLocalWritable) {
@@ -543,6 +561,7 @@ internal fun buildDriveOperations(
                         tr("移入系统回收站", "Move to system trash", "システムのゴミ箱へ移動", "시스템 휴지통으로 이동", "移入系統資源回收筒"),
                         { state.moveToTrash(listOf(file.id)) },
                         destructive = true,
+                        menuCustomizationKey = DriveActionMenuKeys.SYSTEM_TRASH,
                     ),
                 )
             }

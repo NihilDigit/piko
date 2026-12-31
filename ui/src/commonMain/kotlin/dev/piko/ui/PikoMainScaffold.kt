@@ -459,7 +459,7 @@ fun PikoMainScaffold(
             return
         }
         if (!nav.leaveFileEntry() && !driveWorkspace.goBack()) {
-            driveWorkspace.updateFolderStack(listOf(PikoDriveRepository.ROOT_BREADCRUMB))
+            driveWorkspace.updateFolderStack(listOf(DriveLibrary.ACCOUNTS.crumb))
         }
     }
 

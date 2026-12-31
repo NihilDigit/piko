@@ -1,6 +1,7 @@
 package dev.piko.shared.presentation
 
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.AccountDriveLocation
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.ImportPreviewLocation
 import dev.piko.shared.data.PikoDriveRepository
@@ -30,6 +31,32 @@ import kotlin.test.assertTrue
 
 class PinnedTabsWorkspaceTest {
     private val root = PikoDriveRepository.ROOT_BREADCRUMB
+
+    @Test
+    fun `account home wraps My Drive and parent navigation keeps the account path`() = smoke { scope ->
+        val provider = FakePikPakServer().provider()
+        val account = provider.currentClient.value!!.account
+        val accountCrumb = AccountDriveLocation.accountCrumb(account, "Personal")
+        val accountHome = listOf(DriveLibrary.ACCOUNTS.crumb)
+        val workspace = DriveWorkspace(
+            PikoDriveRepository(provider, MemoryPreferences()),
+            backgroundScope = scope,
+            homeStack = accountHome,
+            accountDisplayName = { "Personal" },
+        )
+        val folder = PikoPathBreadcrumb("folder", "Folder")
+
+        assertEquals(accountHome, workspace.folderStackFlow.value)
+        workspace.updateFolderStack(listOf(root, folder))
+        assertEquals(accountHome + accountCrumb + root + folder, workspace.folderStackFlow.value)
+        workspace.navigateToFolder(root)
+        assertEquals(accountHome + accountCrumb + root, workspace.folderStackFlow.value)
+        assertEquals(root, workspace.popFolder())
+        assertEquals(accountHome + accountCrumb, workspace.folderStackFlow.value)
+        assertEquals(accountCrumb, workspace.popFolder())
+        assertEquals(accountHome, workspace.folderStackFlow.value)
+        workspace.close()
+    }
 
     @Test
     fun `pin protects every close path and unpin restores closing`() = smoke { scope ->

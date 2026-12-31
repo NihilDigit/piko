@@ -15,6 +15,7 @@ enum class DriveLibrary(val id: String, private val titleText: () -> String) {
     STARRED("piko:starred", { tr("星标", "Starred", "スター付き", "별표", "星號") }),
     HISTORY("piko:history", { tr("播放历史", "Playback history", "再生履歴", "재생 기록", "播放記錄") }),
     TRASH("piko:trash", { tr("回收站", "Trash", "ゴミ箱", "휴지통", "資源回收筒") }),
+    ACCOUNTS("piko:accounts", { tr("账号", "Accounts", "アカウント", "계정", "帳號") }),
 
     /**
      * 查找重复的结果，按组列出，每组一个分区标题。内容来自进程级的 DuplicateSession，不经网络；
@@ -33,7 +34,7 @@ enum class DriveLibrary(val id: String, private val titleText: () -> String) {
     /**
      * 内容来自进程级的会话、不经网络（见 SessionListing）。标签与返回栈只是结果视图，关闭视图不结束会话。
      */
-    val isSession: Boolean get() = this == DUPLICATES
+    val isSession: Boolean get() = this == DUPLICATES || this == ACCOUNTS
 
     companion object {
         fun of(id: String): DriveLibrary? = entries.firstOrNull { it.id == id }

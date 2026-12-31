@@ -1,11 +1,21 @@
 package dev.piko.shared.state
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
 
+import dev.piko.shared.data.AccountDriveLocation
+import dev.piko.shared.data.DriveLibrary
+import dev.piko.shared.data.PikoClientManager
+import dev.piko.shared.presentation.DriveNavigation
 import dev.piko.shared.data.readableSize
 import dev.piko.shared.data.treeEpochMillis
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.FileKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * 网盘页里内容来自进程级会话、不经网络的位置（DriveLibrary.isSession）列出的东西：每组一个分区标题，下面是行。
@@ -20,6 +30,48 @@ interface SessionListing {
 
     /** 列表项。[isExpanded] 按分区 ID 问展开没有，收起的分区只列标题。 */
     fun items(isExpanded: (blockId: String) -> Boolean): List<DriveListItem>
+}
+
+/** Local account folders above My Drive. Its rows are navigation targets and are never written to PikPak. */
+class AccountFolderSessionListing(
+    private val navigation: DriveNavigation,
+    clientManager: PikoClientManager,
+    scope: CoroutineScope,
+) : SessionListing {
+    private var savedAccounts by mutableStateOf(clientManager.accounts.value)
+
+    init {
+        scope.launch { clientManager.accounts.collect { savedAccounts = it } }
+    }
+
+    override val files: List<FileStat>
+        get() {
+            val current = navigation.folderStackFlow.value.lastOrNull()?.id ?: return emptyList()
+            if (current == DriveLibrary.ACCOUNTS.id) {
+                return savedAccounts.accounts.map { account ->
+                    FileStat(
+                        id = AccountDriveLocation.accountFolderId(account.account),
+                        parentId = DriveLibrary.ACCOUNTS.id,
+                        name = account.displayName,
+                        kind = FileKind.FOLDER,
+                    )
+                }
+            }
+            val account = AccountDriveLocation.accountOf(current)
+                ?.takeIf { current == AccountDriveLocation.accountFolderId(it) }
+                ?: return emptyList()
+            return listOf(
+                FileStat(
+                    id = AccountDriveLocation.driveRootEntryId(account),
+                    parentId = current,
+                    name = tr("我的网盘", "My drive", "マイドライブ", "내 드라이브", "我的雲端硬碟"),
+                    kind = FileKind.FOLDER,
+                ),
+            )
+        }
+
+    override fun items(isExpanded: (blockId: String) -> Boolean): List<DriveListItem> =
+        files.map { DriveListItem.File(it, null) }
 }
 
 enum class DuplicateKeepRule {

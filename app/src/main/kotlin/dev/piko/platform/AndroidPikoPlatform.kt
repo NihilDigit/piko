@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
@@ -52,6 +53,7 @@ import dev.piko.BuildConfig
 import dev.piko.data.auth.AppLanguage
 import dev.piko.data.auth.SessionManager
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.state.TorrentMagnet
 import java.util.concurrent.ConcurrentHashMap
 import dev.piko.shared.media.player.ImportedSubtitleFontStore
 import dev.piko.shared.media.player.OpenTypeFontParser
@@ -75,11 +77,13 @@ import dev.piko.ui.platform.LandscapeLock
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LocalFileActions
 import dev.piko.ui.platform.PikoPlatform
+import dev.piko.ui.platform.SettingsBackupFiles
 import dev.piko.ui.platform.PlatformToggle
 import dev.piko.ui.platform.PlayerNetworkType
 import dev.piko.ui.platform.PlayerSystemStatusInfo
 import dev.piko.ui.platform.PreviewBackend
 import dev.piko.ui.platform.UploadPicker
+import dev.piko.ui.platform.TorrentPicker
 import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
@@ -89,6 +93,7 @@ import dev.piko.ui.screens.player.MpvVideoSurface
 import dev.piko.ui.screens.player.findActivity
 import dev.piko.update.AppUpdateService
 import java.io.File
+import java.io.ByteArrayOutputStream
 import android.graphics.Bitmap
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
@@ -294,6 +299,10 @@ class AndroidPikoPlatform(
     override val downloadLocation: DownloadLocationPicker = AndroidDownloadLocation()
 
     override val uploadPicker: UploadPicker = AndroidUploadPicker()
+
+    override val torrentPicker: TorrentPicker = AndroidTorrentPicker()
+
+    override val settingsBackupFiles: SettingsBackupFiles = AndroidSettingsBackupFiles()
 
     @Composable
     override fun rememberLocalFolderLauncher(onPicked: (String, String) -> Unit): () -> Unit {
@@ -1064,6 +1073,104 @@ class AndroidPikoPlatform(
         private fun persistReadPermission(uri: Uri) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 .onFailure { PikoLog.w(TAG, "Failed to persist upload read URI permission (authority=${uri.authority})", it) }
+        }
+    }
+
+    private inner class AndroidTorrentPicker : TorrentPicker {
+        @Composable
+        override fun rememberLauncher(onPicked: (String) -> Unit, onFailure: () -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnPicked by rememberUpdatedState(onPicked)
+            val latestOnFailure by rememberUpdatedState(onFailure)
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                if (!uri.scheme.equals("content", ignoreCase = true) || uri.authority.isNullOrBlank()) {
+                    PikoLog.w(TAG, "Torrent picker returned a URI outside the content:// scheme")
+                    latestOnFailure()
+                    return@rememberLauncherForActivityResult
+                }
+                scope.launch {
+                    val magnet = try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                TorrentMagnet.readBoundedBytes(stream, TorrentMagnet.MAX_TORRENT_BYTES)
+                            }
+                        }
+                        bytes?.let(TorrentMagnet::fromBytes)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (magnet == null) latestOnFailure() else latestOnPicked(magnet)
+                }
+            }
+            return { launcher.launch("*/*") }
+        }
+    }
+
+    private inner class AndroidSettingsBackupFiles : SettingsBackupFiles {
+        @Composable
+        override fun rememberExportLauncher(onExported: (ExportFileResult) -> Unit): (String, ByteArray) -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnExported by rememberUpdatedState(onExported)
+            val pendingBytes = remember { mutableStateOf<ByteArray?>(null) }
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                val bytes = pendingBytes.value
+                pendingBytes.value = null
+                if (uri == null || bytes == null) {
+                    latestOnExported(ExportFileResult.Cancelled)
+                    return@rememberLauncherForActivityResult
+                }
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                                ?: error("Unable to open the selected backup destination")
+                        }.isSuccess
+                    }
+                    latestOnExported(if (saved) ExportFileResult.Saved else ExportFileResult.Failed)
+                }
+            }
+            return remember(launcher) {
+                { fileName, bytes ->
+                    pendingBytes.value = bytes
+                    launcher.launch(fileName)
+                }
+            }
+        }
+
+        @Composable
+        override fun rememberImportLauncher(onImported: (Result<ByteArray>) -> Unit): () -> Unit {
+            val scope = rememberCoroutineScope()
+            val latestOnImported by rememberUpdatedState(onImported)
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                val output = ByteArrayOutputStream()
+                                val buffer = ByteArray(8 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    require(total <= 2_000_000) { "Settings backup is too large" }
+                                    output.write(buffer, 0, count)
+                                }
+                                output.toByteArray()
+                            }
+                                ?: error("Unable to read the selected backup")
+                        }
+                    }
+                    latestOnImported(result)
+                }
+            }
+            return remember(launcher) {
+                { launcher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+            }
         }
     }
 
