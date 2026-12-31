@@ -159,7 +159,15 @@ class PikoServices(
     val vaultEntryEdits = dev.piko.shared.state.VaultEntryMutations(
         driveRepository, CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate),
     )
-    val driveWorkspace by lazy { dev.piko.shared.presentation.DriveWorkspace(driveRepository, cacheStore, backgroundScope) }
+    val driveWorkspace by lazy {
+        dev.piko.shared.presentation.DriveWorkspace(
+            driveRepository,
+            cacheStore,
+            backgroundScope,
+            homeStack = listOf(DriveLibrary.ACCOUNTS.crumb),
+            accountDisplayName = { account -> clientManager.accounts.value.find(account)?.displayName ?: account },
+        )
+    }
 
     /** Switch accounts and open that account's virtual My Drive location. This scope survives the screen replacement. */
     fun openDriveAccount(account: String) {

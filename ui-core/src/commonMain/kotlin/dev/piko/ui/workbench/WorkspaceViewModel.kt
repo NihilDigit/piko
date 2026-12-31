@@ -220,7 +220,7 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
 
     fun newFileContext() {
         if (!available) return
-        val id = driveWorkspace.openTab(listOf(dev.piko.shared.data.PikoDriveRepository.ROOT_BREADCRUMB), activate = false)
+        val id = driveWorkspace.openTab(listOf(DriveLibrary.ACCOUNTS.crumb), activate = false)
         activateContext(id)
     }
 

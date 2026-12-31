@@ -1,6 +1,7 @@
 package dev.piko.shared.presentation
 
 import kotlinx.coroutines.IO
+import dev.piko.shared.data.AccountDriveLocation
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.FolderReferenceSource
 import dev.piko.shared.data.PikoCacheStore
@@ -52,6 +53,8 @@ class DriveWorkspace(
     private val repository: PikoDriveRepository,
     private val cacheStore: PikoCacheStore? = null,
     backgroundScope: CoroutineScope,
+    private val homeStack: List<PikoPathBreadcrumb> = listOf(ROOT_BREADCRUMB),
+    private val accountDisplayName: (String) -> String = { it },
 ) : FileWorkspace, FolderReferenceSource {
     private val job = SupervisorJob(backgroundScope.coroutineContext[Job])
     private val workScope = CoroutineScope(backgroundScope.coroutineContext + job)
@@ -71,7 +74,7 @@ class DriveWorkspace(
     private var nextEntryId = 0L
     private val scrollAnchors = MutableStateFlow<Map<Long, Map<String, ScrollAnchor>>>(emptyMap())
     private val navigations = MutableStateFlow<Set<TabNavigation>>(emptySet())
-    private val _folderStackFlow = MutableStateFlow(listOf(ROOT_BREADCRUMB))
+    private val _folderStackFlow = MutableStateFlow(homeStack)
     override val folderStackFlow: StateFlow<List<PikoPathBreadcrumb>> = _folderStackFlow.asStateFlow()
 
     /**
@@ -88,7 +91,7 @@ class DriveWorkspace(
      * 活动标签在 [_tabs] 中存的是切走之前的旧快照，实时标签列表统一从 [tabsFlow] 读取；
      * 标签位置与固定状态经 [saveTabs] 按账号持久化，各标签内的浏览历史仅在当前进程内保留。
      */
-    private val _tabs = MutableStateFlow(listOf(DriveTab(FIRST_TAB_ID, listOf(ROOT_BREADCRUMB))))
+    private val _tabs = MutableStateFlow(listOf(DriveTab(FIRST_TAB_ID, homeStack)))
     private val _activeTabId = MutableStateFlow(FIRST_TAB_ID)
     val activeTabId: StateFlow<Long> = _activeTabId.asStateFlow()
     private var selectingFileContext = false
@@ -194,7 +197,7 @@ class DriveWorkspace(
             } }
             val activeRecords = records.values.filter { it.pinned }.sortedWith(compareBy({ it.order }, { it.pinId }))
             for (record in activeRecords) {
-                val stack = record.crumbs.map { PikoPathBreadcrumb(it.id, it.name) }
+                val stack = accountScopedStack(account, record.crumbs.map { PikoPathBreadcrumb(it.id, it.name) })
                 if (stack.isEmpty() || stack.library?.isSession == true || stack.any {
                     LocalLocation.isLocal(it.id) || ImportPreviewLocation.of(it.id) != null
                 }) continue
@@ -241,7 +244,7 @@ class DriveWorkspace(
     }
 
     fun activatePrimaryFileBrowser(): Long {
-        val id = _tabs.value.firstOrNull { !it.isPinned }?.id ?: openTab(listOf(ROOT_BREADCRUMB))
+        val id = _tabs.value.firstOrNull { !it.isPinned }?.id ?: openTab(homeStack)
         switchTab(id)
         contexts.activate(id)
         return id
@@ -277,7 +280,7 @@ class DriveWorkspace(
                 forgetFoldersOutsideStack()
                 publishTabs()
             } else {
-                updateFolderStack(listOf(ROOT_BREADCRUMB))
+                updateFolderStack(homeStack)
             }
         }
     }
@@ -414,7 +417,7 @@ class DriveWorkspace(
         val store = cacheStore ?: return false
         val account = repository.currentAccount ?: return false
         enterAccount(account)
-        if (!canRestoreSavedTabs || _tabs.value.any { !it.isPinned && tabSnapshot(it.id)?.stack?.singleOrNull()?.id != ROOT_BREADCRUMB.id }) return false
+        if (!canRestoreSavedTabs || _tabs.value.any { !it.isPinned && tabSnapshot(it.id)?.stack != homeStack }) return false
         val initialHighlightRevision = highlightRequests.value
         if (pendingByTab.value.values.any { it.isNotEmpty() }) return false
         val key = tabsKey(account)
@@ -439,7 +442,8 @@ class DriveWorkspace(
         // so only actual file positions can be restored into this workspace.
         repository.localMounts.all()
         val stacks = saved.tabs.mapIndexedNotNull { index, crumbs ->
-            folderIndex.resolve(repository.localMounts.restoredStack(crumbs.map { PikoPathBreadcrumb(it.id, it.name) }))
+            val restored = repository.localMounts.restoredStack(crumbs.map { PikoPathBreadcrumb(it.id, it.name) })
+            folderIndex.resolve(accountScopedStack(account, restored))
                 .takeIf { it.isNotEmpty() && it.library?.isSession != true }?.let { index to it }
         }
         if (stacks.isEmpty()) return false
@@ -511,7 +515,7 @@ class DriveWorkspace(
             break
         }
         PikoLog.i(TAG, if (account == null) "Cleared workspace on sign-out" else "Reset workspace for account switch")
-        val root = DriveTab(newTabId(), listOf(ROOT_BREADCRUMB))
+        val root = DriveTab(newTabId(), homeStack)
         _tabs.value = listOf(root)
         _activeTabId.value = root.id
         _historyFlow.value = FolderHistory()
@@ -532,7 +536,7 @@ class DriveWorkspace(
     /** 在活动标签后面开一个新标签，停在 [stack]。[activate] 为 false 是在后台开（中键点文件夹）。 */
     fun openTab(stack: List<PikoPathBreadcrumb>, activate: Boolean = true): Long {
         if (!reconcilingPins) canRestoreSavedTabs = false
-        val tab = DriveTab(newTabId(), stack.ifEmpty { listOf(ROOT_BREADCRUMB) })
+        val tab = DriveTab(newTabId(), stack.ifEmpty { homeStack })
         _tabs.update { tabs ->
             val at = tabs.indexOfFirst { it.id == _activeTabId.value }
             tabs.toMutableList().apply { add((at + 1).coerceAtLeast(tabs.count { it.isPinned }), tab) }
@@ -641,7 +645,7 @@ class DriveWorkspace(
         } else null
         val previousStack = existing?.previousStack ?: _folderStackFlow.value
         val previousHistory = existing?.previousHistory ?: _historyFlow.value
-        val resolved = folderIndex.resolve(stack.ifEmpty { listOf(ROOT_BREADCRUMB) })
+        val resolved = folderIndex.resolve(stack.ifEmpty { homeStack })
         updateFolderStack(resolved)
         val id = ++nextEntryId
         val snapshot = EntrySnapshot(tabId, account, _folderStackFlow.value, previousStack, previousHistory)
@@ -707,7 +711,9 @@ class DriveWorkspace(
     /** 把栈换成 [requested]，换了才把原来的位置记进后退、清掉前进。 */
     private fun moveTo(requested: List<PikoPathBreadcrumb>) {
         // 调用方手上的栈可能是改名、移动之前拼的，进栈前先按索引改正，免得旧名字又写回来
-        val next = folderIndex.resolve(requested)
+        val account = repository.currentAccount
+        val scoped = if (account == null) requested else accountScopedStack(account, requested)
+        val next = folderIndex.resolve(scoped)
         val previous = _folderStackFlow.value
         if (next == previous) return
         canRestoreSavedTabs = false
@@ -835,7 +841,10 @@ class DriveWorkspace(
     /** 启动时恢复上次退出时的位置。不记历史：后退不该退到恢复之前那一瞬的根目录。 */
     override fun restoreFolderStack(stack: List<PikoPathBreadcrumb>) {
         if (stack.isEmpty()) return
-        _folderStackFlow.value = folderIndex.resolve(repository.localMounts.restoredStack(stack))
+        val restored = repository.localMounts.restoredStack(stack)
+        val account = repository.currentAccount
+        val scoped = if (account == null) restored else accountScopedStack(account, restored)
+        _folderStackFlow.value = folderIndex.resolve(scoped)
         _historyFlow.update { it.retainingValid(_folderStackFlow.value, repository.localMounts::isMountedCached) }
         stackChanged()
     }
@@ -853,7 +862,16 @@ class DriveWorkspace(
      * 秒传的保存目标可以是根目录，拼成两级会出现两个「网盘」，返回一次还停在原地。
      */
     override fun navigateToFolder(breadcrumb: PikoPathBreadcrumb) {
-        moveTo(if (breadcrumb.id.isEmpty()) listOf(ROOT_BREADCRUMB) else listOf(ROOT_BREADCRUMB, breadcrumb))
+        val current = _folderStackFlow.value
+        val currentIndex = current.indexOfLast { it.id == breadcrumb.id }
+        if (currentIndex >= 0) moveTo(current.take(currentIndex + 1))
+        else moveTo(if (breadcrumb.id.isEmpty()) listOf(ROOT_BREADCRUMB) else listOf(ROOT_BREADCRUMB, breadcrumb))
+    }
+
+    /** Saved paths from earlier versions start directly at My Drive; retain their folder with the account ancestor. */
+    private fun accountScopedStack(account: String, stack: List<PikoPathBreadcrumb>): List<PikoPathBreadcrumb> {
+        if (homeStack.firstOrNull()?.id != DriveLibrary.ACCOUNTS.id || stack.firstOrNull()?.id != ROOT_BREADCRUMB.id) return stack
+        return AccountDriveLocation.pathToDriveRoot(account, accountDisplayName(account)) + stack.drop(1)
     }
 
     override fun popFolder(): PikoPathBreadcrumb? {
