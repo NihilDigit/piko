@@ -55,7 +55,6 @@ import dev.piko.data.repository.PathBreadcrumb
 import dev.piko.shared.i18n.enCount
 import dev.piko.shared.i18n.tr
 import dev.piko.ui.LocalPikoServices
-import kotlin.time.Duration.Companion.seconds
 import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.state.InstantActionKind
 import dev.piko.shared.state.InstantFallback
@@ -135,9 +134,9 @@ internal fun LinkInput(state: InstantSheetState) {
     val quota by services.driveRepository.quotaFlow.collectAsStateWithLifecycle()
     val showRemaining by services.preferences.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
     LaunchedEffect(services.driveRepository, services.driveRepository.currentAccount) {
-        if (services.driveRepository.currentAccount != null) services.driveRepository.getQuota(30.seconds)
+        if (services.driveRepository.currentAccount != null) services.driveRepository.getQuota()
     }
-    val remaining = state.offlineLeft ?: quota?.quotas?.cloudDownload?.remaining
+    val remaining = quota?.quotas?.cloudDownload?.remaining ?: state.offlineLeft
     if (showRemaining && remaining != null) {
         Text(
             text = tr(

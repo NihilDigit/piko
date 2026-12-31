@@ -122,7 +122,6 @@ import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.LocalPikoPlatform
-import kotlin.time.Duration.Companion.seconds
 import dev.piko.ui.components.iconBarItem
 import dev.piko.ui.components.islandTopStart
 import dev.piko.ui.i18n.stringResource
@@ -715,9 +714,10 @@ internal fun DriveAddFabMenu(
     val quota by services.driveRepository.quotaFlow.collectAsStateWithLifecycle()
     val showRemaining by services.preferences.showCloudDownloadRemainingInAddLinkFlow.collectAsStateWithLifecycle(initialValue = true)
     val remaining = quota?.quotas?.cloudDownload?.remaining
-    LaunchedEffect(torrentPicker, services.driveRepository.currentAccount, showRemaining) {
-        if (torrentPicker != null && showRemaining && services.driveRepository.currentAccount != null) {
-            services.driveRepository.getQuota(30.seconds)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(torrentPicker, services.driveRepository.currentAccount, showRemaining, expanded) {
+        if (expanded && torrentPicker != null && showRemaining && services.driveRepository.currentAccount != null) {
+            services.driveRepository.getQuota()
         }
     }
     val pickTorrent = torrentPicker?.rememberLauncher(
@@ -726,7 +726,6 @@ internal fun DriveAddFabMenu(
             services.postAppNotice(tr("无法读取种子文件", "Unable to read torrent file", "トレントファイルを読み込めません", "토렌트 파일을 읽을 수 없습니다", "無法讀取種子檔案"))
         },
     )
-    var expanded by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = acceptsNavigation && expanded) { expanded = false }
 
     if (placePrimaryAction != null) {
